@@ -1,0 +1,15 @@
+[package]
+name = "wt-ui"
+version = "0.1.0"
+edition = "2021"
+license = "PRIVATE"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+wt-core = { path = "../wt-core" }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }

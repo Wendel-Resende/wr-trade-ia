@@ -174,6 +174,34 @@ CREATE TABLE IF NOT EXISTS governance_audit (
         Ok(rows)
     }
 
+    /// Intenções com detalhes da proposta para a UI (mais recentes primeiro).
+    pub fn intent_details(&self, limit: i64) -> Result<Vec<serde_json::Value>, GovernanceError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT i.id, i.symbol, i.side, i.quantity, i.status, i.notional_micros, i.created_at,
+                    p.ref_price_micros, p.rationale, p.source
+             FROM governance_order_intents i
+             LEFT JOIN governance_proposals p ON p.id = i.proposal_id
+             ORDER BY i.created_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map([limit], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, String>(0)?,
+                    "symbol": r.get::<_, String>(1)?,
+                    "side": r.get::<_, String>(2)?,
+                    "quantity": r.get::<_, i64>(3)?,
+                    "status": r.get::<_, String>(4)?.trim_matches('"'),
+                    "notional_micros": r.get::<_, i64>(5)?,
+                    "created_at": r.get::<_, String>(6)?,
+                    "ref_price_micros": r.get::<_, Option<i64>>(7)?,
+                    "rationale": r.get::<_, Option<String>>(8)?,
+                    "source": r.get::<_, Option<String>>(9)?,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// Desafio de aprovação: código de uso único com expiração, compartilhado
     /// entre processos (wt-mcp, wt-ui, CLI) via o mesmo SQLite local.
     pub fn set_challenge(&self, intent_id: &str, code: &str, expires_at: &str) -> Result<(), GovernanceError> {

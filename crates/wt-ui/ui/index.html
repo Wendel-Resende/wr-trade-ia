@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<title>WR Trade IA — Governança</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --line: #21262d; --txt: #e6edf3;
+    --dim: #8b949e; --green: #3fb950; --red: #f85149; --amber: #d29922;
+    --blue: #58a6ff;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--bg); color: var(--txt);
+         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; padding: 16px; }
+  h1 { font-size: 17px; letter-spacing: .3px; }
+  h2 { font-size: 13px; color: var(--dim); text-transform: uppercase;
+       letter-spacing: .8px; margin: 18px 0 8px; }
+  header { display: flex; align-items: center; gap: 14px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--red); }
+  .dot.on { background: var(--green); }
+  button { background: var(--panel); color: var(--txt); border: 1px solid var(--line);
+           border-radius: 6px; padding: 5px 12px; cursor: pointer; font-size: 13px; }
+  button:hover { border-color: var(--blue); }
+  button.primary { border-color: var(--green); color: var(--green); }
+  button.danger { border-color: var(--red); color: var(--red); }
+  input { background: var(--panel); color: var(--txt); border: 1px solid var(--line);
+          border-radius: 6px; padding: 5px 8px; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { color: var(--dim); text-align: left; font-weight: 600; padding: 6px 8px;
+       border-bottom: 1px solid var(--line); }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--line);
+       font-variant-numeric: tabular-nums; }
+  .chip { padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+  .Draft { background: #30260f; color: var(--amber); }
+  .Approved { background: #0f2a1a; color: var(--green); }
+  .Executed { background: #0c2d69; color: var(--blue); }
+  .Rejected { background: #3d1214; color: var(--red); }
+  .muted { color: var(--dim); }
+  #msg { margin-left: auto; font-size: 12px; color: var(--dim); }
+  .book { display: flex; gap: 24px; }
+  .book table { width: 320px; }
+  .bid { color: var(--green); } .ask { color: var(--red); }
+</style>
+</head>
+<body>
+<header>
+  <h1>WR Trade IA — Governança</h1>
+  <span class="dot" id="ks-dot"></span>
+  <span id="ks-label" class="muted">kill switch</span>
+  <button id="ks-toggle">ligar</button>
+  <span id="msg"></span>
+</header>
+
+<h2>Intenções (IA propõe → humano aprova)</h2>
+<table id="intents">
+  <thead><tr>
+    <th>id</th><th>símbolo</th><th>lado</th><th>qtd</th><th>ref</th>
+    <th>nocional</th><th>status</th><th>criada</th><th>ação</th>
+  </tr></thead>
+  <tbody></tbody>
+</table>
+
+<h2>Posições abertas</h2>
+<table id="positions">
+  <thead><tr><th>símbolo</th><th>lado</th><th>volume</th><th>preço médio</th><th>PNL</th></tr></thead>
+  <tbody></tbody>
+</table>
+
+<h2>DOM / fita</h2>
+<div style="margin-bottom:8px">
+  <input id="book-sym" value="WDOF27" size="8" />
+  <button id="book-btn">atualizar DOM</button>
+</div>
+<div class="book">
+  <table id="book-sells"><thead><tr><th class="ask">vendas</th><th>preço</th><th>qtd</th></tr></thead><tbody></tbody></table>
+  <table id="book-buys"><thead><tr><th class="bid">compras</th><th>preço</th><th>qtd</th></tr></thead><tbody></tbody></table>
+</div>
+
+<script>
+const { invoke } = window.__TAURI__.core;
+const $ = (s) => document.querySelector(s);
+const fmt = (micros) => micros == null ? "—" : (micros / 1e6).toFixed(2);
+const esc = (s) => String(s ?? "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+
+function say(m) { $("#msg").textContent = m; setTimeout(() => ($("#msg").textContent = ""), 6000); }
+
+async function refreshKill() {
+  const k = await invoke("killswitch_get");
+  $("#ks-dot").classList.toggle("on", k.enabled);
+  $("#ks-label").textContent = k.enabled ? "kill switch LIGADO" : "kill switch desligado";
+  $("#ks-toggle").textContent = k.enabled ? "desligar" : "ligar";
+}
+
+async function refreshIntents() {
+  const rows = await invoke("intents");
+  const tb = $("#intents tbody");
+  tb.innerHTML = "";
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    let action = "";
+    if (r.status === "Draft") {
+      action = `<input class="code" data-id="${esc(r.id)}" placeholder="código" size="6" maxlength="6" />
+                <button class="primary" data-act="approve" data-id="${esc(r.id)}">aprovar</button>
+                <button class="danger" data-act="reject" data-id="${esc(r.id)}">rejeitar</button>`;
+    } else if (r.status === "Approved") {
+      action = `<button class="primary" data-act="execute" data-id="${esc(r.id)}">executar</button>`;
+    } else action = '<span class="muted">—</span>';
+    tr.innerHTML = `<td class="muted">${esc(r.id.slice(0, 14))}…</td><td>${esc(r.symbol)}</td>
+      <td>${esc(r.side)}</td><td>${r.quantity}</td><td>${fmt(r.ref_price_micros)}</td>
+      <td>${fmt(r.notional_micros)}</td><td><span class="chip ${esc(r.status)}">${esc(r.status)}</span></td>
+      <td class="muted">${esc(r.created_at)}</td><td>${action}</td>`;
+    tb.appendChild(tr);
+  }
+}
+
+async function refreshPositions() {
+  let j;
+  try { j = await invoke("positions"); } catch { return; }
+  const tb = $("#positions tbody");
+  tb.innerHTML = "";
+  const list = j.positions ?? [];
+  if (!list.length) tb.innerHTML = '<tr><td colspan="5" class="muted">nenhuma posição aberta</td></tr>';
+  for (const p of list) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${esc(p.symbol)}</td><td>${esc(p.type ?? p.action ?? "")}</td>
+      <td>${p.volume}</td><td>${p.price ?? p.avg_price ?? "—"}</td><td>${p.profit ?? p.pnl ?? "—"}</td>`;
+    tb.appendChild(tr);
+  }
+}
+
+async function refreshBook() {
+  const sym = $("#book-sym").value.trim();
+  let j;
+  try { j = await invoke("book", { symbol: sym }); } catch (e) { say("DOM: " + e); return; }
+  const levels = (j.symbol_book && j.symbol_book.levels) || j.levels || [];
+  const buys = levels.filter((l) => l.type === "buy").sort((a, b) => b.price - a.price).slice(0, 10);
+  const sells = levels.filter((l) => l.type === "sell").sort((a, b) => a.price - b.price).slice(0, 10);
+  const fill = (sel, rows, cls) => {
+    $(sel + " tbody").innerHTML = rows.map((l) =>
+      `<tr><td class="${cls}">${l.volume_real ?? l.volume}</td><td>${l.price}</td><td>${l.volume ?? ""}</td></tr>`).join("");
+  };
+  fill("#book-buys", buys, "bid");
+  fill("#book-sells", sells, "ask");
+}
+
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-act]");
+  if (!b) return;
+  const id = b.dataset.id;
+  try {
+    if (b.dataset.act === "approve") {
+      const code = document.querySelector(`input.code[data-id="${id}"]`)?.value ?? "";
+      await invoke("approve", { intentId: id, code });
+      say("aprovada " + id);
+    } else if (b.dataset.act === "reject") {
+      await invoke("reject", { intentId: id });
+      say("rejeitada " + id);
+    } else if (b.dataset.act === "execute") {
+      const r = await invoke("execute", { intentId: id });
+      say("executada " + id + " → " + (r.broker_ref ?? ""));
+    }
+  } catch (e) { say(String(e)); }
+  refreshIntents(); refreshPositions();
+});
+
+$("#ks-toggle").addEventListener("click", async () => {
+  const k = await invoke("killswitch_get");
+  await invoke("killswitch_set", { enabled: !k.enabled });
+  refreshKill();
+});
+$("#book-btn").addEventListener("click", refreshBook);
+
+(async function loop() {
+  for (let i = 0; i < 5; i++) {
+    await Promise.all([refreshKill(), refreshIntents(), refreshPositions()]);
+    await new Promise((r) => setTimeout(r, 4000));
+  }
+})();
+</script>
+</body>
+</html>

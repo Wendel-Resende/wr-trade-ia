@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "painel de governança: IPC local",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

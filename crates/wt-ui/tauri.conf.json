@@ -1,0 +1,25 @@
+{
+  "productName": "WR Trade IA",
+  "version": "0.1.0",
+  "identifier": "com.wr.tradeia",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "WR Trade IA — Governança",
+        "width": 1180,
+        "height": 780,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}
