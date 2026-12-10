@@ -9,7 +9,7 @@
 //! - toda transição vai para a trilha de auditoria append-only.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::governance::killswitch::KillSwitch;
 use crate::governance::policy::{PortfolioContext, RiskPolicy};
@@ -19,8 +19,9 @@ use crate::governance::types::*;
 pub struct GovernedWorkflow<'a> {
     store: &'a GovernanceStore,
     policy: RiskPolicy,
-    /// desafios de aprovação pendentes: intent_id -> código (memória apenas)
-    challenges: Mutex<HashMap<String, String>>,
+    /// desafios de aprovação pendentes: intent_id -> código (memória apenas;
+    /// Arc para servidores compartilharem entre chamadas)
+    challenges: Arc<Mutex<HashMap<String, String>>>,
 }
 
 /// O que a submissão produz (para a UI/IA mostrarem ao usuário).
@@ -38,7 +39,22 @@ pub enum Submission {
 
 impl<'a> GovernedWorkflow<'a> {
     pub fn new(store: &'a GovernanceStore, policy: RiskPolicy) -> Self {
-        Self { store, policy, challenges: Mutex::new(HashMap::new()) }
+        Self {
+            store,
+            policy,
+            challenges: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Construtor para servidores de longa duração (wt-mcp): o mapa de
+    /// desafios é compartilhado entre chamadas, para que `trade.approve`
+    /// enxergue o código gerado por `trade.propose` anterior.
+    pub fn with_challenges(
+        store: &'a GovernanceStore,
+        policy: RiskPolicy,
+        challenges: Arc<Mutex<HashMap<String, String>>>,
+    ) -> Self {
+        Self { store, policy, challenges }
     }
 
     fn now() -> String {

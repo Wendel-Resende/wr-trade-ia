@@ -6,7 +6,7 @@
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use tokio::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::datasource::{CandleRequest, MarketDataSource, SourceError, TickRequest};
 use crate::model::{BookLevel, BookSide, BookSnapshot, Candle, Tick};
@@ -29,11 +29,12 @@ pub fn is_allowed_host(hostname: &str) -> bool {
     false
 }
 
+#[derive(Clone)]
 pub struct Mt5McpConnector {
     http: reqwest::Client,
     endpoint: String,
     api_key: String,
-    session: Mutex<Option<String>>,
+    session: Arc<Mutex<Option<String>>>,
 }
 
 impl Mt5McpConnector {
@@ -53,7 +54,7 @@ impl Mt5McpConnector {
             http: reqwest::Client::new(),
             endpoint: endpoint.trim_end_matches('/').to_string(),
             api_key: api_key.trim().to_string(),
-            session: Mutex::new(None),
+            session: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -81,7 +82,7 @@ impl Mt5McpConnector {
             return Err(SourceError::Protocol(format!("HTTP {status}: {}", &text[..text.len().min(200)])));
         }
         if let Some(sid) = sid {
-            *self.session.lock().await = Some(sid);
+            *self.session.lock().unwrap() = Some(sid);
         }
         parse_sse_or_json(&text)
     }
@@ -97,7 +98,7 @@ impl Mt5McpConnector {
             "authorization",
             format!("Bearer {}", self.api_key).parse().unwrap(),
         );
-        if let Some(sid) = self.session.lock().await.as_ref() {
+        if let Some(sid) = self.session.lock().unwrap().as_ref() {
             if let Ok(v) = sid.parse() {
                 h.insert("mcp-session-id", v);
             }
@@ -107,7 +108,7 @@ impl Mt5McpConnector {
 
     /// Garante sessão MCP (initialize + initialized).
     async fn ensure_session(&self) -> Result<(), SourceError> {
-        if self.session.lock().await.is_some() {
+        if self.session.lock().unwrap().is_some() {
             return Ok(());
         }
         let init = json!({
@@ -139,6 +140,12 @@ impl Mt5McpConnector {
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| SourceError::Parse("resposta sem content".into()))
+    }
+
+    /// Chama uma ferramenta MCP e retorna o resultado como Value.
+    /// Público para o executor e para o servidor wt-mcp.
+    pub async fn tool(&self, name: &str, args: Value) -> Result<Value, SourceError> {
+        self.tool_call(name, args).await
     }
 
     /// Chama uma ferramenta e retorna o texto do primeiro content como Value.

@@ -99,5 +99,7 @@ pub enum GovernanceError {
     NotDraft(String),
     #[error("persistência: {0}")]
     Storage(String),
+    #[error("gateway de execução: {0}")]
+    Gateway(String),
 }
 
