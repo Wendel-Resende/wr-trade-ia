@@ -155,6 +155,19 @@ impl GovernanceStore {
         Ok(serde_json::from_str(&s).unwrap_or(IntentStatus::Draft))
     }
 
+    /// Todas as intenções para reconciliação: (id, símbolo, lado, quantidade, status).
+    pub fn list_intents(&self) -> Result<Vec<(String, String, String, i64, String)>, GovernanceError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, symbol, side, quantity, status FROM governance_order_intents")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<Result<Vec<_>, rusqlite::Error>>()?;
+        Ok(rows)
+    }
+
     pub fn set_intent_status(&self, id: &str, status: IntentStatus) -> Result<(), GovernanceError> {
         let s = serde_json::to_string(&status).unwrap_or_default();
         self.conn.execute(
