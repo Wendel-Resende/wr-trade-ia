@@ -75,17 +75,11 @@ fn tools_list() -> Value {
 struct Server {
     store: GovernanceStore,
     connector: Mt5McpConnector,
-    /// desafios de aprovação compartilhados entre chamadas MCP
-    challenges: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
 }
 
 impl Server {
     fn workflow(&self) -> GovernedWorkflow<'_> {
-        GovernedWorkflow::with_challenges(
-            &self.store,
-            RiskPolicy::default(),
-            self.challenges.clone(),
-        )
+        GovernedWorkflow::new(&self.store, RiskPolicy::default())
     }
 
     async fn portfolio(&self) -> PortfolioContext {
@@ -245,7 +239,6 @@ async fn main() {
     let mut server = Server {
         store,
         connector,
-        challenges: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();

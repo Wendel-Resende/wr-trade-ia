@@ -3,13 +3,11 @@
 //! Regras de segurança portadas da WR Trade Pro:
 //! - kill switch desligado = nada passa (fail-closed);
 //! - proposta duplicada é recusada (idempotência);
-//! - código de aprovação de 6 dígitos gerado no ato (desafio em memória:
-//!   reiniciar o processo invalida aprovacoes pendentes — repropor);
-//! - o código NUNCA é persistido;
+//! - código de aprovação de 6 dígitos gerado no ato como desafio de uso
+//!   único com expiração de 15 min, persistido no SQLite local para que
+//!   qualquer processo (wt-mcp, wt-ui, CLI) possa aprovar — expirou,
+//!   fail-closed (repropor);
 //! - toda transição vai para a trilha de auditoria append-only.
-
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 
 use crate::governance::killswitch::KillSwitch;
 use crate::governance::policy::{PortfolioContext, RiskPolicy};
@@ -19,9 +17,6 @@ use crate::governance::types::*;
 pub struct GovernedWorkflow<'a> {
     store: &'a GovernanceStore,
     policy: RiskPolicy,
-    /// desafios de aprovação pendentes: intent_id -> código (memória apenas;
-    /// Arc para servidores compartilharem entre chamadas)
-    challenges: Arc<Mutex<HashMap<String, String>>>,
 }
 
 /// O que a submissão produz (para a UI/IA mostrarem ao usuário).
@@ -32,29 +27,15 @@ pub enum Submission {
     /// Risco aprovou: aguarda aprovação humana com o código de desafio.
     PendingApproval {
         intent: OrderIntent,
-        /// Código de 6 dígitos a ser mostrado ao usuário (nunca persistido).
+        /// Código de 6 dígitos a ser mostrado ao usuário (desafio com
+        /// expiração de 15 min no SQLite local).
         approval_code: String,
     },
 }
 
 impl<'a> GovernedWorkflow<'a> {
     pub fn new(store: &'a GovernanceStore, policy: RiskPolicy) -> Self {
-        Self {
-            store,
-            policy,
-            challenges: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
-    /// Construtor para servidores de longa duração (wt-mcp): o mapa de
-    /// desafios é compartilhado entre chamadas, para que `trade.approve`
-    /// enxergue o código gerado por `trade.propose` anterior.
-    pub fn with_challenges(
-        store: &'a GovernanceStore,
-        policy: RiskPolicy,
-        challenges: Arc<Mutex<HashMap<String, String>>>,
-    ) -> Self {
-        Self { store, policy, challenges }
+        Self { store, policy }
     }
 
     fn now() -> String {
@@ -97,7 +78,7 @@ impl<'a> GovernedWorkflow<'a> {
             return Ok(Submission::RejectedByRisk(decision));
         }
 
-        // 3. intenção Draft + desafio de aprovação (código só em memória)
+        // 3. intenção Draft + desafio de aprovação (15 min, uso único)
         let intent = OrderIntent {
             id: format!("oi-{}", proposal.id),
             proposal_id: proposal.id.clone(),
@@ -110,24 +91,29 @@ impl<'a> GovernedWorkflow<'a> {
         };
         let code = generate_code();
         self.store.insert_intent(&intent)?;
-        self.challenges
-            .lock()
-            .unwrap()
-            .insert(intent.id.clone(), code.clone());
+        let expires = (chrono::Utc::now() + chrono::TimeDelta::minutes(15))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        self.store.set_challenge(&intent.id, &code, &expires)?;
 
         Ok(Submission::PendingApproval { intent, approval_code: code })
     }
 
     /// Etapa 4: aprovação humana com código de 6 dígitos.
     pub fn approve(&self, intent_id: &str, code: &str) -> Result<HumanApprovalReceipt, GovernanceError> {
-        // desafio pendente? (restart = sem desafio = fail-closed)
-        let expected = self
-            .challenges
-            .lock()
-            .unwrap()
-            .get(intent_id)
-            .cloned()
+        // desafio pendente e não expirado? (expirado = fail-closed)
+        let (expected, expires_at) = self
+            .store
+            .get_challenge(intent_id)?
             .ok_or_else(|| GovernanceError::NoPendingChallenge(intent_id.to_string()))?;
+        let expired = chrono::DateTime::parse_from_rfc3339(&expires_at)
+            .map(|d| d.with_timezone(&chrono::Utc) < chrono::Utc::now())
+            .unwrap_or(true);
+        if expired {
+            self.store.clear_challenge(intent_id)?;
+            self.store.audit_public("approval-challenge-expired", intent_id)?;
+            return Err(GovernanceError::NoPendingChallenge(intent_id.to_string()));
+        }
 
         if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) || code != expected {
             self.store.record_approval(intent_id, false)?;
@@ -142,7 +128,7 @@ impl<'a> GovernedWorkflow<'a> {
 
         self.store.set_intent_status(intent_id, IntentStatus::Approved)?;
         self.store.record_approval(intent_id, true)?;
-        self.challenges.lock().unwrap().remove(intent_id);
+        self.store.clear_challenge(intent_id)?;
 
         Ok(HumanApprovalReceipt { intent_id: intent_id.to_string(), approved_at: Self::now() })
     }
@@ -251,18 +237,40 @@ mod tests {
     }
 
     #[test]
-    fn restart_invalida_aprovacao_pendente() {
+    fn desafio_compartilhado_entre_processos() {
         let s = store();
         KillSwitch::new(&s.conn).set_enabled(true).unwrap();
         let wf1 = GovernedWorkflow::new(&s, RiskPolicy::default());
         let sub = wf1.submit(&proposal("p1", 10_000_000), portfolio()).unwrap();
-        let intent = match sub {
+        let (intent, code) = match sub {
             Submission::PendingApproval { intent, approval_code } => (intent, approval_code),
             _ => panic!(),
         };
-        // "restart": novo workflow sem desafios em memória
+        // "outro processo" (outro workflow, mesmo store): aprova com o código
         let wf2 = GovernedWorkflow::new(&s, RiskPolicy::default());
-        let r = wf2.approve(&intent.0.id, &intent.1);
+        let receipt = wf2.approve(&intent.id, &code).unwrap();
+        assert_eq!(receipt.intent_id, intent.id);
+        // uso único: segunda aprovação falha
+        let r = wf2.approve(&intent.id, &code);
+        assert!(matches!(r, Err(GovernanceError::NoPendingChallenge(_))));
+    }
+
+    #[test]
+    fn desafio_expirado_invalida() {
+        let s = store();
+        KillSwitch::new(&s.conn).set_enabled(true).unwrap();
+        let wf = GovernedWorkflow::new(&s, RiskPolicy::default());
+        let sub = wf.submit(&proposal("p1", 10_000_000), portfolio()).unwrap();
+        let (intent, code) = match sub {
+            Submission::PendingApproval { intent, approval_code } => (intent, approval_code),
+            _ => panic!(),
+        };
+        // expira manualmente o desafio
+        s.conn.execute(
+            "UPDATE governance_approval_challenges SET expires_at = '2020-01-01T00:00:00Z' WHERE intent_id = ?1",
+            [&intent.id],
+        ).unwrap();
+        let r = wf.approve(&intent.id, &code);
         assert!(matches!(r, Err(GovernanceError::NoPendingChallenge(_))));
     }
 

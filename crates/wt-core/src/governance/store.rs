@@ -52,7 +52,13 @@ impl GovernanceStore {
                 id      INTEGER PRIMARY KEY,
                 enabled INTEGER NOT NULL DEFAULT 0
             );
-            CREATE TABLE IF NOT EXISTS governance_audit (
+            CREATE TABLE IF NOT EXISTS governance_approval_challenges (
+    intent_id  TEXT PRIMARY KEY,
+    code       TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used       INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS governance_audit (
                 seq    INTEGER PRIMARY KEY AUTOINCREMENT,
                 event  TEXT NOT NULL,
                 detail TEXT NOT NULL,
@@ -166,6 +172,34 @@ impl GovernanceStore {
             })?
             .collect::<Result<Vec<_>, rusqlite::Error>>()?;
         Ok(rows)
+    }
+
+    /// Desafio de aprovação: código de uso único com expiração, compartilhado
+    /// entre processos (wt-mcp, wt-ui, CLI) via o mesmo SQLite local.
+    pub fn set_challenge(&self, intent_id: &str, code: &str, expires_at: &str) -> Result<(), GovernanceError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO governance_approval_challenges (intent_id, code, expires_at, used) VALUES (?1, ?2, ?3, 0)",
+            rusqlite::params![intent_id, code, expires_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_challenge(&self, intent_id: &str) -> Result<Option<(String, String)>, GovernanceError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT code, expires_at FROM governance_approval_challenges WHERE intent_id = ?1",
+                [intent_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        Ok(row)
+    }
+
+    pub fn clear_challenge(&self, intent_id: &str) -> Result<(), GovernanceError> {
+        self.conn
+            .execute("DELETE FROM governance_approval_challenges WHERE intent_id = ?1", [intent_id])?;
+        Ok(())
     }
 
     pub fn set_intent_status(&self, id: &str, status: IntentStatus) -> Result<(), GovernanceError> {
