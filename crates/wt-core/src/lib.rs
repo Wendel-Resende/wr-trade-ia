@@ -6,6 +6,7 @@
 //! Plano: vault hermes-knowledge, `concepts/wr-trade-core-plano-migracao-rust.md`.
 
 pub mod events;
+pub mod governance;
 pub mod instruments;
 pub mod model;
 pub mod datasource;
