@@ -5,6 +5,7 @@
 //! 10/12/2026 contra XPMT5 build 6230 (106 tools).
 
 use async_trait::async_trait;
+use chrono::TimeZone;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -182,10 +183,62 @@ fn f64_field(v: &Value, key: &str) -> Option<f64> {
     v.get(key).and_then(Value::as_f64)
 }
 
-/// "time_ms" pode ser número (ms) ou string (formato real do MT5 6230:
-/// ISO 8601 sem timezone, hora local do servidor GMT-3). Sem offset,
-/// interpretamos como UTC e anotamos: normalização de timezone é ajuste
-/// conhecido da Etapa 1 (gravamos o valor bruto no Parquet também).
+/// Offset do servidor MT5 (Brasília, GMT-3). Configurável via
+/// `WR_MT5_TZ_OFFSET_HOURS` (ex.: "-3"). Verificado ao vivo 10/12/2026:
+/// o servidor ignora o sufixo Z das requisições e devolve times na
+/// hora local do servidor; por isso tudo naive aqui é GMT-3.
+pub fn server_offset() -> chrono::FixedOffset {
+    let h: i32 = std::env::var("WR_MT5_TZ_OFFSET_HOURS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(-3);
+    // h = UTC + h; FixedOffset::west assume offset negativo
+    chrono::FixedOffset::west_opt(-h * 3600)
+        .unwrap_or_else(|| chrono::FixedOffset::west(3 * 3600))
+}
+
+/// Interpreta um datetime naive do MT5 (hora do servidor) e devolve em UTC.
+fn mt5_naive_to_utc_ms(s: &str) -> Option<i64> {
+    for fmt in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S"] {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
+            let off = server_offset();
+            if let Some(dt) = off.from_local_datetime(&naive).earliest() {
+                return Some(dt.with_timezone(&chrono::Utc).timestamp_millis());
+            }
+        }
+    }
+    None
+}
+
+/// Normaliza um timestamp de resposta para string UTC com Z.
+/// Strings com offset explícito passam por UTC sem mudança de valor.
+fn normalize_ts_str(s: &str) -> String {
+    if let Ok(d) = chrono::DateTime::parse_from_rfc3339(s) {
+        return d.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    }
+    if let Some(ms) = mt5_naive_to_utc_ms(s) {
+        return chrono::DateTime::from_timestamp_millis(ms)
+            .map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+            .unwrap_or_else(|| s.to_string());
+    }
+    s.to_string()
+}
+
+/// Converte uma janela de requisição (UTC com Z, ou naive do servidor)
+/// para o formato que o servidor entende: naive na hora do servidor.
+fn window_to_server_naive(s: &str) -> String {
+    let dt = if let Ok(d) = chrono::DateTime::parse_from_rfc3339(s) {
+        d.with_timezone(&chrono::Utc)
+    } else {
+        // sem offset: já é hora do servidor, passa direto
+        return s.to_string();
+    };
+    let server = dt.with_timezone(&server_offset());
+    server.format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+/// "time_ms" pode ser número (ms epoch UTC) ou string (formato real do
+/// MT5: ISO 8601 sem timezone, hora local do servidor GMT-3).
 fn parse_time_ms(v: Option<&Value>) -> i64 {
     match v {
         Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
@@ -193,13 +246,7 @@ fn parse_time_ms(v: Option<&Value>) -> i64 {
             if let Ok(d) = chrono::DateTime::parse_from_rfc3339(s) {
                 return d.timestamp_millis();
             }
-            // naive: tenta com fração, depois sem
-            for fmt in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S"] {
-                if let Ok(d) = chrono::NaiveDateTime::parse_from_str(s, fmt) {
-                    return d.and_utc().timestamp_millis();
-                }
-            }
-            0
+            mt5_naive_to_utc_ms(s).unwrap_or(0)
         }
         _ => 0,
     }
@@ -207,15 +254,41 @@ fn parse_time_ms(v: Option<&Value>) -> i64 {
 
 #[cfg(test)]
 mod time_tests {
-    use super::parse_time_ms;
+    use super::{normalize_ts_str, parse_time_ms, window_to_server_naive};
     use serde_json::json;
 
     #[test]
     fn iso_sem_timezone_vira_millis() {
+        // naive = hora do servidor (GMT-3): 13:00 local = 16:00 UTC
         let v = parse_time_ms(Some(&json!("2026-12-09T13:00:00.240")));
-        assert!(v > 0);
+        let utc16 = chrono::DateTime::parse_from_rfc3339("2026-12-09T16:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(v, utc16 + 240);
         let v2 = parse_time_ms(Some(&json!("2026-12-09T13:00:00Z")));
-        assert_eq!(v, v2 + 240); // mesma parede, +240ms
+        let utc13 = chrono::DateTime::parse_from_rfc3339("2026-12-09T13:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(v2, utc13); // com offset explícito, passa direto
+    }
+
+    #[test]
+    fn naive_servidor_vira_utc() {
+        // 13:00 no servidor GMT-3 = 16:00 UTC
+        let v = parse_time_ms(Some(&json!("2026-12-09T13:00:00")));
+        let utc = chrono::DateTime::parse_from_rfc3339("2026-12-09T16:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(v, utc);
+        assert_eq!(normalize_ts_str("2026-12-09T13:00:00"), "2026-12-09T16:00:00Z");
+    }
+
+    #[test]
+    fn janela_requisicao_vira_naive_servidor() {
+        // 16:00 UTC = 13:00 no servidor
+        assert_eq!(window_to_server_naive("2026-12-09T16:00:00Z"), "2026-12-09T13:00:00");
+        // sem offset passa direto
+        assert_eq!(window_to_server_naive("2026-12-09T13:00:00"), "2026-12-09T13:00:00");
     }
 
     #[test]
@@ -235,8 +308,8 @@ impl MarketDataSource for Mt5McpConnector {
         let mut args = json!({
             "symbol": req.instrument.ticker,
             "period": req.period.as_str(),
-            "datetime_from": req.from,
-            "datetime_to": req.to,
+            "datetime_from": window_to_server_naive(&req.from),
+            "datetime_to": window_to_server_naive(&req.to),
         });
         if let Some(limit) = req.limit {
             args["limit"] = json!(limit);
@@ -258,7 +331,7 @@ impl MarketDataSource for Mt5McpConnector {
                 continue;
             };
             out.push(Candle {
-                time: t.to_string(),
+                time: normalize_ts_str(t),
                 open_micros: crate::model::to_micros(o),
                 high_micros: crate::model::to_micros(h),
                 low_micros: crate::model::to_micros(l),
@@ -274,8 +347,8 @@ impl MarketDataSource for Mt5McpConnector {
     async fn ticks(&self, req: &TickRequest) -> Result<Vec<Tick>, SourceError> {
         let mut args = json!({
             "symbol": req.instrument.ticker,
-            "datetime_from": req.from,
-            "datetime_to": req.to,
+            "datetime_from": window_to_server_naive(&req.from),
+            "datetime_to": window_to_server_naive(&req.to),
         });
         if let Some(limit) = req.limit {
             args["limit"] = json!(limit);
@@ -312,13 +385,18 @@ impl MarketDataSource for Mt5McpConnector {
         let mut levels = Vec::new();
         if let Some(arr) = v.get("levels").and_then(Value::as_array) {
             for lv in arr {
-                let side = match lv.get("side").and_then(Value::as_str) {
+                let side = match lv.get("type").or_else(|| lv.get("side")).and_then(Value::as_str) {
                     Some("bid") | Some("buy") => BookSide::Bid,
                     _ => BookSide::Ask,
                 };
+                let quantity = lv
+                    .get("volume")
+                    .or_else(|| lv.get("quantity"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
                 levels.push(BookLevel {
                     price_micros: f64_field(lv, "price").map(crate::model::to_micros).unwrap_or(0),
-                    quantity: lv.get("quantity").and_then(Value::as_i64).unwrap_or(0),
+                    quantity,
                     side,
                 });
             }
