@@ -9,6 +9,10 @@ pub enum Side {
     Sell,
 }
 
+fn default_multiplier() -> f64 {
+    1.0
+}
+
 /// Proposta de operação — quem propõe pode ser a IA local, um agente ou humano.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TradeProposal {
@@ -18,6 +22,9 @@ pub struct TradeProposal {
     pub quantity: i64,
     /// Preço de referência em micros (i64, escala 1e6).
     pub ref_price_micros: i64,
+    /// Valor do ponto/contrato da unidade (WDO = 10 BRL/ponto; ação = 1).
+    #[serde(default = "default_multiplier")]
+    pub contract_multiplier: f64,
     /// Por que a operação está sendo proposta (a IA explica aqui).
     pub rationale: String,
     /// Origem: "ai-local", "agente", "humano".
@@ -27,7 +34,8 @@ pub struct TradeProposal {
 
 impl TradeProposal {
     pub fn notional_micros(&self) -> i64 {
-        self.ref_price_micros.saturating_mul(self.quantity).abs()
+        ((self.ref_price_micros as f64) * (self.quantity as f64) * self.contract_multiplier)
+            .abs() as i64
     }
 }
 

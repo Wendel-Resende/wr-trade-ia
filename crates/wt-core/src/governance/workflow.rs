@@ -192,6 +192,7 @@ mod tests {
             side: Side::Buy,
             quantity: 1,
             ref_price_micros: notional,
+            contract_multiplier: 1.0,
             rationale: "teste".into(),
             source: "ai-local".into(),
             created_at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),

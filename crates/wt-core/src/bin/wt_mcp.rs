@@ -163,6 +163,7 @@ impl Server {
                     side,
                     quantity: args["quantity"].as_i64().unwrap_or(0),
                     ref_price_micros: args["ref_price_micros"].as_i64().unwrap_or(0),
+                    contract_multiplier: args["contract_multiplier"].as_f64().unwrap_or(1.0),
                     rationale: args["rationale"].as_str().unwrap_or("").to_string(),
                     source: args["source"].as_str().unwrap_or("ai-local").to_string(),
                     created_at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),

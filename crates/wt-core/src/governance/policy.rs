@@ -111,6 +111,7 @@ mod tests {
             side: Side::Buy,
             quantity: 1,
             ref_price_micros: notional,
+            contract_multiplier: 1.0,
             rationale: "teste".into(),
             source: "ai-local".into(),
             created_at: "2026-12-10T12:00:00".into(),

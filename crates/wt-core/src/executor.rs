@@ -51,13 +51,14 @@ impl Mt5OrderGateway {
         Self { connector }
     }
 
+    /// quantity = unidades (ações/contratos); volume do broker na mesma unidade.
     fn lots_of(intent_quantity: i64) -> Result<f64, GatewayError> {
-        if intent_quantity <= 0 || intent_quantity % 100 != 0 {
+        if intent_quantity <= 0 {
             return Err(GatewayError::Broker(format!(
-                "quantidade {intent_quantity} inválida (centilotes, múltiplo de 100)"
+                "quantidade {intent_quantity} inválida (deve ser > 0)"
             )));
         }
-        Ok(intent_quantity as f64 / 100.0)
+        Ok(intent_quantity as f64)
     }
 }
 
@@ -295,10 +296,10 @@ mod tests {
     }
 
     #[test]
-    fn centilotes_validados() {
+    fn quantidade_validada() {
         assert!(Mt5OrderGateway::lots_of(100).is_ok());
+        assert_eq!(Mt5OrderGateway::lots_of(100).unwrap(), 100.0);
         assert!(Mt5OrderGateway::lots_of(0).is_err());
-        assert!(Mt5OrderGateway::lots_of(50).is_err());
         assert!(Mt5OrderGateway::lots_of(-100).is_err());
     }
 }
