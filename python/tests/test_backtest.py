@@ -75,7 +75,9 @@ class TestBacktest(unittest.TestCase):
         df = synthetic_df()
         free = run_backtest(SmaCross(), df, Costs(0, 0))
         costly = run_backtest(SmaCross(), df, Costs(5.0, 3.0))
-        self.assertLess(abs(costly.total_return), abs(free.total_return) + 1e-12)
+        # sinal: custo sempre piora o resultado (não usar abs: um free
+        # positivo e costly negativo satisfaz a intenção mas falharia no abs)
+        self.assertLess(costly.total_return, free.total_return + 1e-12)
 
 
 if __name__ == "__main__":

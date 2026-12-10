@@ -118,10 +118,21 @@ def run_backtest(
         max_dd = max(max_dd, (peak - mtm) / peak if peak else 0.0)
 
         signal = strategy.on_bar(df.iloc[: t + 1])
-        if signal == 0:
-            continue
         # execução na abertura da próxima barra (t+1)
         px = opens[t + 1]
+        if signal == 0:
+            # sinal flat fecha posição aberta (bug corrigido: antes o
+            # continue deixava a posição aberta para sempre)
+            if position != 0:
+                exit_px = costs.apply_sell(px) if position > 0 else costs.apply_buy(px)
+                pnl = position * (exit_px / entry_price - 1)
+                cash = cash * (1 + pnl)
+                result.trades.append(
+                    Trade(side=position, entry_time=entry_time, entry_price=entry_price,
+                          exit_time=df.iloc[t + 1]["time"], exit_price=exit_px, pnl=pnl)
+                )
+                position = 0
+            continue
         if position == 0 and signal != 0:
             position = signal
             entry_price = costs.apply_buy(px) if signal > 0 else costs.apply_sell(px)

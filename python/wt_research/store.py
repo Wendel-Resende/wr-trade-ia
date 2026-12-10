@@ -17,6 +17,16 @@ CREATE TABLE IF NOT EXISTS backtest_runs (
     sharpe      REAL NOT NULL,
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS hyperopt_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol      TEXT NOT NULL,
+    period      TEXT NOT NULL,
+    strategy    TEXT NOT NULL,
+    trials      INTEGER NOT NULL,
+    verdict     TEXT NOT NULL,
+    report_json TEXT NOT NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS lookahead_audits (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     symbol      TEXT NOT NULL,
@@ -42,6 +52,18 @@ def record_backtest(conn: sqlite3.Connection, symbol: str, period: str,
         " total_return, max_drawdown, sharpe) VALUES (?,?,?,?,?,?,?,?)",
         (symbol, period, strategy, bars, result["n_trades"],
          result["total_return"], result["max_drawdown"], result["sharpe"]),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def record_hyperopt(conn: sqlite3.Connection, symbol: str, period: str,
+                    strategy: str, trials: int, verdict: str,
+                    report_json: str) -> int:
+    cur = conn.execute(
+        "INSERT INTO hyperopt_runs (symbol, period, strategy, trials, verdict,"
+        " report_json) VALUES (?,?,?,?,?,?)",
+        (symbol, period, strategy, trials, verdict, report_json),
     )
     conn.commit()
     return cur.lastrowid

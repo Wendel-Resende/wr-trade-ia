@@ -30,6 +30,36 @@ class SmaCross:
         return 1 if fast_ma > slow_ma else 0
 
 
+class DonchianBreakout:
+    """Rompimento de canal de Donchian — mais trades que SMA cross.
+
+    Entra quando o close rompe o topo do canal (N barras), sai quando
+    rompe o fundo do canal (M barras). Usa só o prefixo (contrato do motor).
+    """
+
+    def __init__(self, n: int = 20, m: int = 10):
+        self.n = n
+        self.m = m
+        self.position = 0
+
+    def reset(self) -> None:
+        self.position = 0
+
+    def on_bar(self, prefix: pd.DataFrame) -> int:
+        if len(prefix) < self.n + 1:
+            return 0
+        high = prefix["high"].iloc[-self.n - 1 : -1]
+        low = prefix["low"].iloc[-self.n - 1 : -1]
+        close = prefix["close"].iloc[-1]
+        top = high.max()
+        bottom = low.min()
+        if self.position <= 0 and close > top:
+            self.position = 1
+        elif self.position > 0 and close < low.iloc[-self.m:].min():
+            self.position = 0
+        return self.position
+
+
 class BiasedPeeker:
     """CONTRA-EXEMPLO proposital para o teste de aceitação da auditoria.
 
