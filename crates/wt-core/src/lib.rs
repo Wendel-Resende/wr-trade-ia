@@ -1,10 +1,22 @@
-//! wt-core — núcleo da WR Trade IA.
+//! wt-core — núcleo da WR Trade IA (Etapa 1: núcleo de dados).
 //!
-//! Etapa 1 do plano (vault: wr-trade-core-plano-migracao-rust):
-//! event bus, catálogo de instrumentos, ingestão MT5 MCP,
-//! gravação Parquet + SQLite versionado.
+//! Princípio: dados agnósticos de fonte. O MT5 MCP é UM conector;
+//! tape/DOM (ProfitDLL e outros) entram pelo mesmo trait `MarketDataSource`.
+//!
+//! Plano: vault hermes-knowledge, `concepts/wr-trade-core-plano-migracao-rust.md`.
 
-/// Versão do núcleo (smoke test da Etapa 0).
+pub mod events;
+pub mod instruments;
+pub mod model;
+pub mod datasource;
+
+#[path = "connectors/mod.rs"]
+pub mod connectors;
+
+#[path = "store/mod.rs"]
+pub mod store;
+
+/// Versão do núcleo.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
