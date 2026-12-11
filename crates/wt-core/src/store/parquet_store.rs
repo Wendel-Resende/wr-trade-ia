@@ -120,6 +120,71 @@ impl ParquetStore {
         write_batch(&file, &batch)
     }
 
+    /// Lê os `limit` candles mais recentes de um símbolo/período do lake
+    /// (datas mais novas primeiro; retorno cronológico ascendente).
+    pub fn read_candles(&self, symbol: &str, period: &str, limit: usize) -> Result<Vec<Candle>, String> {
+        let root = self.root.join("bars").join(symbol).join(period);
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
+            .map_err(|e| format!("sem barras para {symbol} {period}: {e}"))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        dirs.reverse();
+        let mut out: Vec<Candle> = Vec::new();
+        'days: for dir in dirs {
+            if out.len() >= limit {
+                break;
+            }
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .map_err(|e| e.to_string())?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().map_or(false, |x| x == "parquet"))
+                .collect();
+            files.sort();
+            for f in files {
+                let file = std::fs::File::open(&f).map_err(|e| e.to_string())?;
+                let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
+                    .map_err(|e| e.to_string())?
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                for batch in reader {
+                    let batch = batch.map_err(|e| e.to_string())?;
+                    let i64col = |i: usize| {
+                        batch.column(i).as_any().downcast_ref::<Int64Array>().cloned()
+                    };
+                    let strcol = |i: usize| {
+                        batch.column(i).as_any().downcast_ref::<StringArray>().cloned()
+                    };
+                    let (time, o, h, l, c, tv, v) = (
+                        strcol(0), i64col(1), i64col(2), i64col(3), i64col(4), i64col(5), i64col(6),
+                    );
+                    let spread = i64col(7);
+                    for r in 0..batch.num_rows() {
+                        out.push(Candle {
+                            time: time.as_ref().map(|a| a.value(r).to_string()).unwrap_or_default(),
+                            open_micros: o.as_ref().map(|a| a.value(r)).unwrap_or(0),
+                            high_micros: h.as_ref().map(|a| a.value(r)).unwrap_or(0),
+                            low_micros: l.as_ref().map(|a| a.value(r)).unwrap_or(0),
+                            close_micros: c.as_ref().map(|a| a.value(r)).unwrap_or(0),
+                            tick_volume: tv.as_ref().map(|a| a.value(r)).unwrap_or(0),
+                            volume: v.as_ref().map(|a| a.value(r)).unwrap_or(0),
+                            spread: if batch.column(7).is_null(r) { None } else { spread.as_ref().map(|a| a.value(r)) },
+                        });
+                    }
+                }
+                if out.len() >= limit {
+                    break 'days;
+                }
+            }
+        }
+        out.sort_by(|a, b| a.time.cmp(&b.time));
+        if out.len() > limit {
+            out = out.split_off(out.len() - limit);
+        }
+        Ok(out)
+    }
+
     /// Lê os `limit` ticks mais recentes de um símbolo (datas mais novas
     /// primeiro no disco; retorno em ordem cronológica ascendente).
     pub fn read_ticks(&self, symbol: &str, limit: usize) -> Result<Vec<Tick>, String> {
@@ -305,6 +370,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wt-test-empty-{}", std::process::id()));
         let store = ParquetStore::new(&dir);
         assert!(store.write_candles("X", "M5", "s", &[]).is_err());
+    }
+
+    #[test]
+    fn read_candles_le_o_que_escreveu() {
+        let dir = std::env::temp_dir().join(format!("wt-test-bars-{}", std::process::id()));
+        let store = ParquetStore::new(&dir);
+        let candles = vec![
+            Candle { time: "2026-12-09T13:00:00Z".into(), open_micros: 100, high_micros: 110, low_micros: 90, close_micros: 105, tick_volume: 1, volume: 2, spread: Some(5) },
+            Candle { time: "2026-12-09T13:05:00Z".into(), open_micros: 105, high_micros: 115, low_micros: 100, close_micros: 110, tick_volume: 3, volume: 4, spread: None },
+        ];
+        store.write_candles("WDOF27", "M5", "mt5-mcp", &candles).unwrap();
+        let got = store.read_candles("WDOF27", "M5", 10).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].open_micros, 100);
+        assert_eq!(got[1].spread, None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -9,7 +9,7 @@
 use serde_json::{json, Value};
 use tauri::State;
 use wt_core::connectors::Mt5McpConnector;
-use wt_core::datasource::{MarketDataSource, TickRequest};
+use wt_core::datasource::{MarketDataSource, TickRequest, CandleRequest, Period};
 use wt_core::executor::{GovernedExecutor, Mt5OrderGateway, OrderGateway};
 use wt_core::governance::killswitch::KillSwitch;
 use wt_core::governance::policy::{PortfolioContext, RiskPolicy};
@@ -274,6 +274,37 @@ fn tape(state: State<'_, AppState>, symbol: String, limit: Option<usize>) -> Res
     Ok(json!({ "symbol": symbol, "rows": rows, "buyers": buyers, "sellers": sellers }))
 }
 
+/// Candles para o gráfico: primeiro tenta o MT5 ao vivo (janela recente);
+/// fallback para o lake gravado. Retorna série ordenada por tempo.
+#[tauri::command]
+fn candles(state: State<'_, AppState>, symbol: String, period: Option<String>, limit: Option<usize>) -> Result<Value, String> {
+    let n = limit.unwrap_or(200);
+    let period = period.unwrap_or_else(|| "M5".into());
+    let rt = local_rt()?;
+    let to = chrono::Utc::now();
+    let from = to - chrono::TimeDelta::hours(24);
+    let req = CandleRequest {
+        instrument: wt_core::instruments::InstrumentId::new(&symbol, "B3"),
+        period: match period.as_str() { "M1" => Period::M1, _ => Period::M5 },
+        from: from.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        to: to.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        limit: Some(n as i64),
+    };
+    let mut live = rt.block_on(state.connector.candles(&req)).unwrap_or_default();
+    let mut source = "mt5-mcp (ao vivo)".to_string();
+    if live.is_empty() {
+        let lake = std::env::var("WR_LAKE").unwrap_or_else(|_| "C:/WR/wr-trade-ia/data/lake".into());
+        live = ParquetStore::new(lake).read_candles(&symbol, &period, n)?;
+        source = "lake (gravado)".to_string();
+    }
+    let rows: Vec<Value> = live.iter().map(|c| json!({
+        "time": c.time,
+        "open": c.open_micros, "high": c.high_micros, "low": c.low_micros, "close": c.close_micros,
+        "volume": c.volume, "tick_volume": c.tick_volume,
+    })).collect();
+    Ok(json!({ "symbol": symbol, "period": period, "source": source, "candles": rows }))
+}
+
 fn main() {
     let db = std::env::var("WR_UI_DB")
         .unwrap_or_else(|_| "C:/WR/wr-trade-ia/data/governance.db".into());
@@ -299,7 +330,8 @@ fn main() {
             positions,
             book,
             propose,
-            tape
+            tape,
+            candles
         ])
         .run(tauri::generate_context!())
         .expect("wt-ui: executar");

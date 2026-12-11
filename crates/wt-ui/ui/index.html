@@ -47,6 +47,9 @@
   #dom-pending { width: auto; min-width: 420px; }
   #tape-wrap { max-height: 320px; overflow-y: auto; }
   #tape-wrap table { font-size: 12px; }
+  #chart { width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+  select { background: var(--panel); color: var(--txt); border: 1px solid var(--line);
+           border-radius: 6px; padding: 5px 8px; font-size: 13px; }
   .ag-buy { color: var(--green); font-weight: 600; }
   .ag-sell { color: var(--red); font-weight: 600; }
 </style>
@@ -83,6 +86,14 @@
   <thead><tr><th>símbolo</th><th>lado</th><th>volume</th><th>preço médio</th><th>PNL</th></tr></thead>
   <tbody></tbody>
 </table>
+
+<h2>Gráfico <span class="muted" id="chart-info"></span></h2>
+<div class="dombar">
+  <select id="chart-period"><option value="M5">M5</option><option value="M1">M1</option></select>
+  <button id="chart-btn">atualizar</button>
+  <label class="muted"><input type="checkbox" id="auto-chart" checked /> auto 5s</label>
+</div>
+<canvas id="chart" width="960" height="300"></canvas>
 
 <h2>DOM / fita</h2>
 <div class="dombar">
@@ -171,6 +182,53 @@ async function refreshBook() {
   $("#dom-mult").textContent = `multiplicador ${multiplierOf(sym)} (nocional = preço × qtd × mult)`;
 }
 
+async function refreshChart() {
+  const sym = $("#book-sym").value.trim();
+  const period = $("#chart-period").value;
+  let j;
+  try { j = await invoke("candles", { symbol: sym, period, limit: 150 }); }
+  catch (e) { $("#chart-info").textContent = " — " + e; return; }
+  const cs = j.candles || [];
+  $("#chart-info").textContent = cs.length ? `— ${cs.length} barras ${period} (${j.source})` : " — sem dados";
+  const cv = $("#chart"), ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height, padR = 64, padB = 20;
+  ctx.clearRect(0, 0, W, H);
+  if (!cs.length) return;
+  let lo = Infinity, hi = -Infinity;
+  for (const c of cs) { lo = Math.min(lo, c.low); hi = Math.max(hi, c.high); }
+  const span = (hi - lo) || 1;
+  const y = (p) => 8 + (H - padB - 16) * (1 - (p / 1e6 - lo) / span);
+  const bw = Math.max(2, ((W - padR) / cs.length) * 0.7);
+  const step = (W - padR) / cs.length;
+  // grade + eixo de preços
+  ctx.strokeStyle = "#21262d"; ctx.fillStyle = "#8b949e"; ctx.font = "10px Segoe UI";
+  for (let i = 0; i <= 4; i++) {
+    const p = lo + span * i / 4, yy = y(p);
+    ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(W - padR, yy); ctx.stroke();
+    ctx.fillText((p / 1e6).toFixed(2), W - padR + 6, yy + 3);
+  }
+  // candles
+  cs.forEach((c, i) => {
+    const x = i * step + step / 2;
+    const up = c.close >= c.open;
+    ctx.strokeStyle = ctx.fillStyle = up ? "#3fb950" : "#f85149";
+    ctx.beginPath(); ctx.moveTo(x, y(c.high)); ctx.lineTo(x, y(c.low)); ctx.stroke();
+    const yo = y(Math.max(c.open, c.close)), yc = y(Math.min(c.open, c.close));
+    ctx.fillRect(x - bw / 2, yo, bw, Math.max(1, yc - yo));
+  });
+  // último preço
+  const last = cs[cs.length - 1].close;
+  ctx.strokeStyle = "#58a6ff"; ctx.setLineDash([4, 3]);
+  ctx.beginPath(); ctx.moveTo(0, y(last)); ctx.lineTo(W - padR, y(last)); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#58a6ff";
+  ctx.fillText((last / 1e6).toFixed(2), W - padR + 6, y(last) + 3);
+  // horário da primeira e última barra
+  ctx.fillStyle = "#8b949e";
+  ctx.fillText(cs[0].time.slice(11, 16), 4, H - 6);
+  ctx.fillText(cs[cs.length - 1].time.slice(11, 16), W - padR - 40, H - 6);
+}
+
 async function refreshTape() {
   const sym = $("#book-sym").value.trim();
   let j;
@@ -245,9 +303,18 @@ $("#ks-toggle").addEventListener("click", async () => {
   refreshKill();
 });
 $("#book-btn").addEventListener("click", refreshBook);
+$("#chart-btn").addEventListener("click", refreshChart);
+$("#chart-period").addEventListener("change", refreshChart);
 $("#dom-buy").addEventListener("click", () => proposeFromDom("buy"));
 $("#dom-sell").addEventListener("click", () => proposeFromDom("sell"));
-$("#book-sym").addEventListener("change", () => { refreshBook(); refreshDomPending(); refreshTape(); });
+$("#book-sym").addEventListener("change", () => { refreshBook(); refreshDomPending(); refreshTape(); refreshChart(); });
+
+(async function chartLoop() {
+  for (;;) {
+    if ($("#auto-chart").checked) await refreshChart();
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+})();
 
 (async function domLoop() {
   for (;;) {
