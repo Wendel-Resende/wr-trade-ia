@@ -250,7 +250,17 @@ async fn main() {
             .unwrap_or_else(|| default.to_string())
     };
     let endpoint = arg("endpoint", "http://127.0.0.1:22346/mcp");
-    let key = std::env::var("WR_MT5_MCP_KEY").unwrap_or_default();
+    // Chave do MT5 MCP: variável de ambiente, com fallback de arquivo de token.
+    // O fallback permite registrar o wt_mcp como servidor stdio sem depender de
+    // variável de ambiente (o registro automático não seta env).
+    let key = match std::env::var("WR_MT5_MCP_KEY") {
+        Ok(k) if !k.trim().is_empty() => k,
+        _ => {
+            let path = std::env::var("WR_MT5_KEY_FILE")
+                .unwrap_or_else(|_| r"C:\WR\.mt5_mcp_token".to_string());
+            std::fs::read_to_string(path).unwrap_or_default().trim().to_string()
+        }
+    };
     let db_path = arg("db", "./data/governance.db");
     if let Some(parent) = std::path::Path::new(&db_path).parent() {
         std::fs::create_dir_all(parent).ok();
