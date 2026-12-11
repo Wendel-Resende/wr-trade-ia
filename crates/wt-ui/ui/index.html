@@ -185,10 +185,11 @@ async function refreshBook() {
   let j;
   try { j = await invoke("book", { symbol: sym }); } catch (e) { say("DOM: " + e); return; }
   const levels = (j.symbol_book && j.symbol_book.levels) || j.levels || [];
-  const buys = levels.filter((l) => l.type === "buy").sort((a, b) => b.price - a.price).slice(0, 15);
-  const sells = levels.filter((l) => l.type === "sell").sort((a, b) => a.price - b.price).slice(0, 15);
+  const buys = levels.filter((l) => l.type === "buy").sort((a, b) => b.price - a.price).slice(0, 20);
+  const sells = levels.filter((l) => l.type === "sell").sort((a, b) => a.price - b.price).slice(0, 20);
   if (buys.length && sells.length) {
-    const spread = (sells[0].price - buys[0].price) / 1e6;
+    // preços do book já vêm em pontos (não micros); spread = ask - bid
+    const spread = sells[0].price - buys[0].price;
     $("#book-spread").innerHTML = `<span class="spread">spread ${spread.toFixed(2)}</span>`;
   }
   const fill = (sel, rows, cls) => {
