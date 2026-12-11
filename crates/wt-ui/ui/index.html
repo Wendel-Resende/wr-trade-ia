@@ -86,6 +86,7 @@
   <input id="sma-slow" value="21" size="2" class="muted" title="média lenta" />
 </div>
 <canvas id="chart" width="960" height="300"></canvas>
+<canvas id="delta" width="960" height="96" style="margin-top:6px"></canvas>
 </section>
 
 <section>
@@ -239,6 +240,9 @@ async function refreshChart() {
   if (Math.abs(cv.width - cw) > 2) cv.width = cw;
   const W = cv.width, H = cv.height, padR = 64, padB = 20;
   ctx.clearRect(0, 0, W, H);
+  const dv = $("#delta"), dctx = dv.getContext("2d");
+  if (Math.abs(dv.width - (cv.clientWidth || 960)) > 2) dv.width = cv.clientWidth || 960;
+  dctx.clearRect(0, 0, dv.width, dv.height);
   if (!cs.length) return;
   let lo = Infinity, hi = -Infinity;
   for (const c of cs) { lo = Math.min(lo, c.low); hi = Math.max(hi, c.high); }
@@ -293,6 +297,53 @@ async function refreshChart() {
   ctx.fillStyle = "#8b949e";
   ctx.fillText(cs[0].time.slice(11, 16), 4, H - 6);
   ctx.fillText(cs[cs.length - 1].time.slice(11, 16), W - padR - 40, H - 6);
+
+  // Subpainel "Saldo Acumulado de Agressões" (estilo Tryd).
+  // Estimativa honesta: volume REAL de cada vela atribuído à direção do
+  // fechamento (vs. vela anterior). MT5 não traz agressor/volume por negócio,
+  // então isto NÃO é o flag oficial da B3; fica rotulado como estimativa.
+  const DH = dv.height;
+  let cum = 0;
+  const series = [];
+  for (let i = 0; i < cs.length; i++) {
+    const vol = cs[i].volume || cs[i].tick_volume || 0;
+    const dir = i === 0
+      ? (cs[i].close >= cs[i].open ? 1 : -1)
+      : (cs[i].close >= cs[i - 1].close ? 1 : -1);
+    cum += dir * vol;
+    series.push(cum);
+  }
+  let dlo = 0, dhi = 0;
+  for (const v of series) { dlo = Math.min(dlo, v); dhi = Math.max(dhi, v); }
+  const dspan = (dhi - dlo) || 1;
+  const dy = (v) => 14 + (DH - 26) * (1 - (v - dlo) / dspan);
+  // linha do zero
+  dctx.strokeStyle = "#21262d";
+  dctx.beginPath(); dctx.moveTo(0, dy(0)); dctx.lineTo(W - padR, dy(0)); dctx.stroke();
+  // linha + área do saldo
+  const lastv = series[series.length - 1];
+  const col = lastv >= 0 ? "#3fb950" : "#f85149";
+  dctx.beginPath();
+  dctx.moveTo(step / 2, dy(0));
+  series.forEach((v, i) => dctx.lineTo(i * step + step / 2, dy(v)));
+  dctx.lineTo((cs.length - 1) * step + step / 2, dy(0));
+  dctx.closePath();
+  dctx.fillStyle = lastv >= 0 ? "rgba(63,185,80,.30)" : "rgba(248,81,73,.30)";
+  dctx.fill();
+  dctx.strokeStyle = col; dctx.lineWidth = 1.2;
+  dctx.beginPath();
+  series.forEach((v, i) => {
+    const x = i * step + step / 2;
+    if (i === 0) dctx.moveTo(x, dy(v)); else dctx.lineTo(x, dy(v));
+  });
+  dctx.stroke(); dctx.lineWidth = 1;
+  // rótulo com o valor (formatação pt-BR, como o Tryd)
+  dctx.fillStyle = col;
+  dctx.font = "600 12px Segoe UI";
+  dctx.fillText(`Saldo Acumulado de Agressões (estimado)  ${lastv.toLocaleString("pt-BR")}`, 6, 11);
+  dctx.fillStyle = "#8b949e";
+  dctx.font = "10px Segoe UI";
+  dctx.fillText("volume real da vela na direção do fechamento; agressor oficial exige fita completa (ProfitDLL)", 6, DH - 4);
 }
 
 async function refreshTape() {
