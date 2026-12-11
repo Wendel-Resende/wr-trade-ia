@@ -310,7 +310,16 @@ fn main() {
         .unwrap_or_else(|_| "C:/WR/wr-trade-ia/data/governance.db".into());
     let endpoint = std::env::var("WR_MT5_ENDPOINT")
         .unwrap_or_else(|_| "http://127.0.0.1:22346/mcp".into());
-    let key = std::env::var("WR_MT5_MCP_KEY").unwrap_or_default();
+    // Chave do MT5 MCP: variável de ambiente, com fallback de arquivo de token
+    // (mesmo padrão do wt_mcp, commit 065f477) para o painel funcionar sem env.
+    let key = match std::env::var("WR_MT5_MCP_KEY") {
+        Ok(k) if !k.trim().is_empty() => k,
+        _ => {
+            let path = std::env::var("WR_MT5_KEY_FILE")
+                .unwrap_or_else(|_| r"C:\WR\.mt5_mcp_token".to_string());
+            std::fs::read_to_string(path).unwrap_or_default().trim().to_string()
+        }
+    };
 
     let store = GovernanceStore::open(&db).expect("wt-ui: abrir governance.db");
     let connector = Mt5McpConnector::new(&endpoint, &key).expect("wt-ui: conector MT5");
