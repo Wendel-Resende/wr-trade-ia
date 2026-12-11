@@ -14,6 +14,7 @@
 
 use std::io::Write;
 
+use chrono::Utc;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -93,16 +94,36 @@ impl Server {
     async fn handle_tool(&mut self, name: &str, args: Value) -> Value {
         match name {
             "market.candles" => {
+                let period = match args["period"].as_str().unwrap_or("M5") {
+                    "M1" => Period::M1, "M5" => Period::M5, "M15" => Period::M15,
+                    "M30" => Period::M30, "H1" => Period::H1, "H4" => Period::H4,
+                    "D1" => Period::D1, "W1" => Period::W1, _ => Period::MN1,
+                };
+                // Janela padrão por período quando from/to não são informados,
+                // para não mandar datas vazias ao MT5 (evita resposta não-JSON).
+                let now = Utc::now();
+                let days_back: i64 = match period {
+                    Period::M1 | Period::M5 | Period::M15 | Period::M30 => 5,
+                    Period::H1 | Period::H4 => 30,
+                    Period::D1 => 400,
+                    Period::W1 | Period::MN1 => 1800,
+                };
+                let from = args["from"].as_str().unwrap_or("").to_string();
+                let to = args["to"].as_str().unwrap_or("").to_string();
+                let from = if from.is_empty() {
+                    (now - chrono::Duration::days(days_back))
+                        .format("%Y-%m-%dT%H:%M:%SZ").to_string()
+                } else { from };
+                let to = if to.is_empty() {
+                    now.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+                } else { to };
+                let limit = args["limit"].as_i64();
                 let req = CandleRequest {
                     instrument: InstrumentId::new(args["symbol"].as_str().unwrap_or(""), "B3"),
-                    period: match args["period"].as_str().unwrap_or("M5") {
-                        "M1" => Period::M1, "M5" => Period::M5, "M15" => Period::M15,
-                        "M30" => Period::M30, "H1" => Period::H1, "H4" => Period::H4,
-                        "D1" => Period::D1, "W1" => Period::W1, _ => Period::MN1,
-                    },
-                    from: args["from"].as_str().unwrap_or("").to_string(),
-                    to: args["to"].as_str().unwrap_or("").to_string(),
-                    limit: None,
+                    period,
+                    from,
+                    to,
+                    limit,
                 };
                 match self.connector.candles(&req).await {
                     Ok(candles) => json!({ "count": candles.len(), "candles": candles }),
@@ -110,10 +131,21 @@ impl Server {
                 }
             }
             "market.ticks" => {
+                // Janela padrão (última 1h) quando from/to não são informados.
+                let now = Utc::now();
+                let from = args["from"].as_str().unwrap_or("").to_string();
+                let to = args["to"].as_str().unwrap_or("").to_string();
+                let from = if from.is_empty() {
+                    (now - chrono::Duration::hours(1))
+                        .format("%Y-%m-%dT%H:%M:%SZ").to_string()
+                } else { from };
+                let to = if to.is_empty() {
+                    now.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+                } else { to };
                 let req = TickRequest {
                     instrument: InstrumentId::new(args["symbol"].as_str().unwrap_or(""), "B3"),
-                    from: args["from"].as_str().unwrap_or("").to_string(),
-                    to: args["to"].as_str().unwrap_or("").to_string(),
+                    from,
+                    to,
                     limit: args["limit"].as_i64(),
                 };
                 match self.connector.ticks(&req).await {
