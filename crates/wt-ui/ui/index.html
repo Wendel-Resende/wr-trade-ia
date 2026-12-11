@@ -45,6 +45,10 @@
   button.sell { border-color: var(--red); color: var(--red); font-weight: 700; }
   #dom-pending td { font-size: 12px; }
   #dom-pending { width: auto; min-width: 420px; }
+  #tape-wrap { max-height: 320px; overflow-y: auto; }
+  #tape-wrap table { font-size: 12px; }
+  .ag-buy { color: var(--green); font-weight: 600; }
+  .ag-sell { color: var(--red); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -55,6 +59,15 @@
   <button id="ks-toggle">ligar</button>
   <span id="msg"></span>
 </header>
+
+<h2>Fita (Times &amp; Trades) <span class="muted" id="tape-resumo"></span></h2>
+<div id="tape-wrap">
+  <table id="tape">
+    <thead><tr><th>hora</th><th>preço</th><th>var</th><th>agressor</th><th>vol</th></tr></thead>
+    <tbody><tr><td colspan="5" class="muted">sem dados gravados para o símbolo</td></tr></tbody>
+  </table>
+</div>
+<p class="muted" style="font-size:11px">agressor estimado pela tick rule (subiu = comprador agressor). Volume 0 até a fita completa da ProfitDLL.</p>
 
 <h2>Intenções (IA propõe → humano aprova)</h2>
 <table id="intents">
@@ -158,6 +171,27 @@ async function refreshBook() {
   $("#dom-mult").textContent = `multiplicador ${multiplierOf(sym)} (nocional = preço × qtd × mult)`;
 }
 
+async function refreshTape() {
+  const sym = $("#book-sym").value.trim();
+  let j;
+  try { j = await invoke("tape", { symbol: sym, limit: 120 }); } catch (e) {
+    $("#tape tbody").innerHTML = `<tr><td colspan="5" class="muted">${esc(e)}</td></tr>`;
+    $("#tape-resumo").textContent = "";
+    return;
+  }
+  const rows = (j.rows || []).slice().reverse(); // mais recente primeiro
+  $("#tape-resumo").textContent = `— ${j.buyers} agressões de compra × ${j.sellers} de venda nos últimos ${rows.length} ticks`;
+  const tb = $("#tape tbody");
+  if (!rows.length) { tb.innerHTML = '<tr><td colspan="5" class="muted">sem dados gravados</td></tr>'; return; }
+  tb.innerHTML = rows.map((r) => {
+    const cls = r.aggressor === "buy" ? "ag-buy" : r.aggressor === "sell" ? "ag-sell" : "muted";
+    const diff = r.diff_micros ? (r.diff_micros > 0 ? "+" : "") + (r.diff_micros / 1e6).toFixed(2) : "—";
+    return `<tr><td class="muted">${esc(r.time)}</td><td>${(r.price_micros / 1e6).toFixed(2)}</td>
+      <td class="${r.diff_micros > 0 ? "bid" : r.diff_micros < 0 ? "ask" : "muted"}">${diff}</td>
+      <td class="${cls}">${esc(r.aggressor)}</td><td>${r.volume}</td></tr>`;
+  }).join("");
+}
+
 async function refreshDomPending() {
   const sym = $("#book-sym").value.trim().toUpperCase();
   let rows;
@@ -213,11 +247,11 @@ $("#ks-toggle").addEventListener("click", async () => {
 $("#book-btn").addEventListener("click", refreshBook);
 $("#dom-buy").addEventListener("click", () => proposeFromDom("buy"));
 $("#dom-sell").addEventListener("click", () => proposeFromDom("sell"));
-$("#book-sym").addEventListener("change", () => { refreshBook(); refreshDomPending(); });
+$("#book-sym").addEventListener("change", () => { refreshBook(); refreshDomPending(); refreshTape(); });
 
 (async function domLoop() {
   for (;;) {
-    if ($("#auto-dom").checked) await refreshBook();
+    if ($("#auto-dom").checked) await Promise.all([refreshBook(), refreshTape()]);
     await new Promise((r) => setTimeout(r, 3000));
   }
 })();

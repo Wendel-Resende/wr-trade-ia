@@ -120,6 +120,68 @@ impl ParquetStore {
         write_batch(&file, &batch)
     }
 
+    /// Lê os `limit` ticks mais recentes de um símbolo (datas mais novas
+    /// primeiro no disco; retorno em ordem cronológica ascendente).
+    pub fn read_ticks(&self, symbol: &str, limit: usize) -> Result<Vec<Tick>, String> {
+        let root = self.root.join("ticks").join(symbol);
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
+            .map_err(|e| format!("sem fita para {symbol}: {e}"))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        dirs.reverse(); // data mais recente primeiro
+        let mut out: Vec<Tick> = Vec::new();
+        'days: for dir in dirs {
+            if out.len() >= limit {
+                break;
+            }
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .map_err(|e| e.to_string())?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().map_or(false, |x| x == "parquet"))
+                .collect();
+            files.sort();
+            files.reverse();
+            for f in files {
+                let file = std::fs::File::open(&f).map_err(|e| e.to_string())?;
+                let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
+                    .map_err(|e| e.to_string())?
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                for batch in reader {
+                    let batch = batch.map_err(|e| e.to_string())?;
+                    let col = |i: usize| {
+                        batch
+                            .column(i)
+                            .as_any()
+                            .downcast_ref::<Int64Array>()
+                            .cloned()
+                            .unwrap_or_else(|| Int64Array::from(Vec::<i64>::new()))
+                    };
+                    let (time, bid, ask, last, vol) = (col(0), col(1), col(2), col(3), col(4));
+                    for r in 0..batch.num_rows() {
+                        out.push(Tick {
+                            time_ms: time.value(r),
+                            bid_micros: Some(bid.value(r)),
+                            ask_micros: Some(ask.value(r)),
+                            last_micros: Some(last.value(r)),
+                            volume: Some(vol.value(r)),
+                        });
+                    }
+                }
+                if out.len() >= limit {
+                    break 'days;
+                }
+            }
+        }
+        out.sort_by_key(|t| t.time_ms);
+        if out.len() > limit {
+            out = out.split_off(out.len() - limit);
+        }
+        Ok(out)
+    }
+
     /// Grava snapshot do livro em `book/<symbol>/date=YYYY-MM-DD/part-*.parquet`.
     /// Uma linha por nível, com o instante do snapshot em UTC (ms).
     pub fn write_book(
@@ -243,5 +305,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wt-test-empty-{}", std::process::id()));
         let store = ParquetStore::new(&dir);
         assert!(store.write_candles("X", "M5", "s", &[]).is_err());
+    }
+
+    #[test]
+    fn read_ticks_le_o_que_escreveu() {
+        let dir = std::env::temp_dir().join(format!("wt-test-ticks-{}", std::process::id()));
+        let store = ParquetStore::new(&dir);
+        let ticks = vec![
+            Tick { time_ms: 1_000, bid_micros: Some(100), ask_micros: Some(101), last_micros: Some(100), volume: Some(0) },
+            Tick { time_ms: 2_000, bid_micros: Some(100), ask_micros: Some(102), last_micros: Some(102), volume: Some(0) },
+            Tick { time_ms: 3_000, bid_micros: Some(101), ask_micros: Some(102), last_micros: Some(101), volume: Some(0) },
+        ];
+        store.write_ticks("WDOF27", "mt5-mcp", &ticks).unwrap();
+        let got = store.read_ticks("WDOF27", 10).unwrap();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].time_ms, 1_000);
+        assert_eq!(got[2].last_micros, Some(101));
+        // limite respeita os mais recentes
+        assert_eq!(store.read_ticks("WDOF27", 2).unwrap()[1].time_ms, 3_000);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

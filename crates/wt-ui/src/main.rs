@@ -9,12 +9,14 @@
 use serde_json::{json, Value};
 use tauri::State;
 use wt_core::connectors::Mt5McpConnector;
+use wt_core::datasource::{MarketDataSource, TickRequest};
 use wt_core::executor::{GovernedExecutor, Mt5OrderGateway, OrderGateway};
 use wt_core::governance::killswitch::KillSwitch;
 use wt_core::governance::policy::{PortfolioContext, RiskPolicy};
 use wt_core::governance::store::GovernanceStore;
 use wt_core::governance::types::{IntentStatus, Side, TradeProposal};
 use wt_core::governance::workflow::{GovernedWorkflow, Submission};
+use wt_core::store::parquet_store::ParquetStore;
 
 struct AppState {
     store: std::sync::Mutex<GovernanceStore>,
@@ -216,6 +218,62 @@ fn propose(
     }
 }
 
+/// Fita (Times & Trades). Fonte primária: ticks ao vivo do MT5 (últimos 15 min);
+/// fallback: ticks gravados no lake. Agressor pela tick rule: último negócio
+/// acima do anterior = agressor comprador; abaixo = vendedor. Volume do tick
+/// do MT5 é 0 até a fita completa da ProfitDLL (anotado na UI).
+#[tauri::command]
+fn tape(state: State<'_, AppState>, symbol: String, limit: Option<usize>) -> Result<Value, String> {
+    let n = limit.unwrap_or(120);
+    let rt = local_rt()?;
+    let to = chrono::Utc::now();
+    let from = to - chrono::TimeDelta::minutes(15);
+    let req = TickRequest {
+        instrument: wt_core::instruments::InstrumentId::new(&symbol, "B3"),
+        from: from.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        to: to.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        limit: Some(n as i64),
+    };
+    let live = rt.block_on(state.connector.ticks(&req)).unwrap_or_default();
+    let mut ticks = live;
+    let mut source = "mt5-mcp (ao vivo)".to_string();
+    if ticks.is_empty() {
+        let lake = std::env::var("WR_LAKE")
+            .unwrap_or_else(|_| "C:/WR/wr-trade-ia/data/lake".into());
+        ticks = ParquetStore::new(lake).read_ticks(&symbol, n)?;
+        source = "lake (gravado)".to_string();
+    }
+    let price_of = |t: &wt_core::model::Tick| t.last_micros.unwrap_or(0);
+    let mut rows = Vec::new();
+    let mut buyers = 0i64;
+    let mut sellers = 0i64;
+    for (i, t) in ticks.iter().enumerate() {
+        let p = price_of(t);
+        let (aggressor, diff) = if i == 0 {
+            ("-".to_string(), 0i64)
+        } else {
+            let d = p - price_of(&ticks[i - 1]);
+            match d.cmp(&0) {
+                std::cmp::Ordering::Greater => { buyers += 1; ("buy".to_string(), d) }
+                std::cmp::Ordering::Less => { sellers += 1; ("sell".to_string(), d) }
+                std::cmp::Ordering::Equal => ("-".to_string(), 0),
+            }
+        };
+        let ts = chrono::DateTime::from_timestamp_millis(t.time_ms)
+            .map(|d| d.format("%H:%M:%S%.3f").to_string())
+            .unwrap_or_default();
+        rows.push(json!({
+            "time": ts,
+            "price_micros": p,
+            "diff_micros": diff,
+            "aggressor": aggressor,
+            "volume": t.volume.unwrap_or(0),
+            "source": source,
+        }));
+    }
+    Ok(json!({ "symbol": symbol, "rows": rows, "buyers": buyers, "sellers": sellers }))
+}
+
 fn main() {
     let db = std::env::var("WR_UI_DB")
         .unwrap_or_else(|_| "C:/WR/wr-trade-ia/data/governance.db".into());
@@ -240,7 +298,8 @@ fn main() {
             killswitch_set,
             positions,
             book,
-            propose
+            propose,
+            tape
         ])
         .run(tauri::generate_context!())
         .expect("wt-ui: executar");
