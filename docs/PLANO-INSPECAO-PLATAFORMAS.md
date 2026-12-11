@@ -114,7 +114,7 @@ governado) já espelha o padrão profissional (NautilusTrader). O diferencial a
 construir é o produto (UX de DOM/fita da seção 6). Alerta: NautilusTrader é
 LGPL-3.0 — estudar padrões, não copiar código.
 
-## 6. Inspeção visual do Tryd (PIT, 11/12/2026)
+## 6. Inspeção visual do Tryd (PIT, 11/12/2026) + Craft Anything Deep (Local, 11/12)
 
 Inspeção visual/UX do Tryd em execução via Computer Use + tentativa de Craft
 Anything (**concluída parcialmente**): o Craft está em clean-room e não abriu
@@ -136,6 +136,21 @@ interna do binário**, só referência visual.
 Capturas: `D:\IA\Strata-Teste\tryd-superdom-inspecao.png`,
 `tryd-times-trades-inspecao.png`, `tryd-livro-inspecao.png`.
 
-**Conclusão da onda 1**: Tryd não tem código-fonte acessível (Craft em
-clean-room), mas a UX está mapeada e vira checklist de produto para a Etapa 5
-(UI Tauri): DOM operável, fita com agressor e livro com profundidade.
+**Conclusão da onda 1**: o código-fonte do Tryd permanece fechado, mas com o
+Craft em Deep mode o binário foi analisado (abaixo) e a UX está mapeada; o
+checklist de produto para a Etapa 5 (UI Tauri) está em
+`docs/UI-ESPECIFICACAO-ETAPA5.md`: DOM operável, fita com agressor e livro
+com profundidade.
+
+### Craft Anything Deep (feito por Local via CLI, 11/12)
+
+O clean-room era só o padrão: `craft-anything-cli --deep triage <exe>` abriu o
+binário. Achados da análise (PE x64, Delphi/C++Builder stripped, 50 mil funções,
+200 mil strings, 1,48M instruções):
+- **NTSL = linguagem de estratégia do ProfitAI** (TPROFITAINTSLForm,
+  JNTSLCodeViewer, bProfitAINTSLAdapter; Strategy Editor, MyStrategies,
+  sugestões de estratégia, feedback like/dislike)
+- **Tape Reading é módulo nomeado** ("Fator Boletada", "Ponto X Sobrepondo A")
+- **Agressor como feature de UI**: VolumeAgressorAcc, AverageAgressor,
+  TimeAgressor (unidades EN/ES/PT-BR)
+- Especificação derivada: `docs/UI-ESPECIFICACAO-ETAPA5.md`
