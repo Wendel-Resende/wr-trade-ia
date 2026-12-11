@@ -197,15 +197,16 @@ async function refreshChart() {
   let lo = Infinity, hi = -Infinity;
   for (const c of cs) { lo = Math.min(lo, c.low); hi = Math.max(hi, c.high); }
   const span = (hi - lo) || 1;
-  const y = (p) => 8 + (H - padB - 16) * (1 - (p / 1e6 - lo) / span);
+  // lo/hi/span estão em MICROS; y() também recebe micros
+  const y = (m) => 8 + (H - padB - 16) * (1 - (m - lo) / span);
   const bw = Math.max(2, ((W - padR) / cs.length) * 0.7);
   const step = (W - padR) / cs.length;
   // grade + eixo de preços
   ctx.strokeStyle = "#21262d"; ctx.fillStyle = "#8b949e"; ctx.font = "10px Segoe UI";
   for (let i = 0; i <= 4; i++) {
-    const p = lo + span * i / 4, yy = y(p);
+    const m = lo + span * i / 4, yy = y(m);
     ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(W - padR, yy); ctx.stroke();
-    ctx.fillText((p / 1e6).toFixed(2), W - padR + 6, yy + 3);
+    ctx.fillText((m / 1e6).toFixed(2), W - padR + 6, yy + 3);
   }
   // candles
   cs.forEach((c, i) => {
