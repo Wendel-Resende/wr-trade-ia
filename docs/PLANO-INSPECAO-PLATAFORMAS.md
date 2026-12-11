@@ -1,6 +1,6 @@
 # Plano de Inspeção de Plataformas — WR Trade IA
 
-Data: 11/12/2026 · Pedido do usuário: inspecionar o código-fonte de cada plataforma
+**Status: concluído (11/12/2026)** · Pedido do usuário: inspecionar o código-fonte de cada plataforma
 open source registrada no WR Brain, entender como funcionam e qual engenharia de
 software usam, inspecionar o executável do Tryd, e responder: **podemos fazer a
 WR Trade IA no estilo Tryd Pro/Profit Pro em Rust + Python?**
@@ -34,6 +34,8 @@ Conclusão: **ProfitChart Pro (Nelogica) renomeado**, não é open source.
 | `Edge138.../` (567 MB), `WebView2Loader.dll` | UI web embutida para parte do produto |
 | `jdk/` (nelogica-jdk), `LibAV/` (61 MB) | Java embutido e biblioteca de áudio/vídeo |
 | `MetaLib.dll`, `ServerAddr*.dat`, `Roteamento/` | camada de conexão com servidores de cotação |
+| metadados PE do exe: `CompanyName: Nelogica`, `OriginalFilename: KoT.TRYD_64`, versão 5.5.6.28 (janela: 8.5.6.28) | confirma white-label; duas camadas de versão |
+| strings `Vcl.Forms`, `RobotForm`, `TFormType` | **Delphi VCL nativo** (não Electron; Edge 138 embutido só para partes web) |
 
 **O que dá para aprender sem código-fonte**: organização de dados em disco
 (database/ por domínio: assets, cotationgrid, strategy, desktops, alarms),
@@ -78,17 +80,47 @@ Saída de cada inspeção: uma seção na nota do vault
   crates) — exatamente o layout que a WR Trade IA adota (wt-core + wt_research).
 - Tem `ADAPTERS.md`, `BENCHMARKING.md`, `test_data/`, `tools.toml` e até
   `CLAUDE.md`/`AI_POLICY.md`: engenharia madura para copiar de postura.
-- Inspeção profunda (event bus, message bus, cache de dados, backtest engine)
-  entra na Onda 1 completa.
 
-## 5. Ações pedidas a terceiros
+**Inspeção profunda (concluída 11/12):**
+- `NautilusKernel` (crate `system`): kernel + `ControllerCommand` (CreateStrategy,
+  StartStrategy, RemoveActor...) + `event_store` + `clock_factory` + registration.
+  Um único kernel event-driven serve backtest e live ("research-to-live parity")
+- `DataEngine` (crate `data`): `BarAggregator`, `BookUpdater`/`BookSnapshotter`,
+  `PoolUpdater`, registry, dispatch, streaming, synthetic, time_range
+- `BacktestNode` aceita múltiplas configs (builder + `get_engine(id)`)
+- Execution: `order_manager`, `matching_engine`, `order_emulator`, `protection`
+- Risk separado (engine + sizing); persistence com backend/catalog/writer
+- 520 arquivos de teste nos crates + crate `testkit`; ~2,7M linhas Rust totais
+- Licença LGPL-3.0: estudar padrões é livre; copiar código exige cautela
 
-- **PIT** (Computer Use + Craft Anything): inspeção visual/UX do Tryd em
-  execução — **concluída parcialmente (11/12/2026)**, ver seção 6.
+## 5. Resultado das inspeções (concluído 11/12/2026)
+
+Detalhe completo na nota do vault `concepts/wr-trade-ia-inspecao-plataformas.md`.
+Resumo por onda:
+
+| Onda | Plataformas | Status | Achado-chave |
+|---|---|---|---|
+| 1 | NautilusTrader, Tryd | ✅ profunda | Kernel único event-driven serve backtest+live (padrão-mestre); Tryd = Delphi VCL nativo Nelogica (KoT.TRYD_64), sem código acessível |
+| 2 | vn.py, Lean, freqtrade | ✅ | Adaptadores plugináveis (vn.py/Lean); loop de gestão + optimize (freqtrade) |
+| 3 | vectorbt, backtesting.py, Backtrader, bt, zipline, pybroker | ✅ | vectorbt já migrando cálculo para Rust; **pybroker original sumiu do GitHub** (só forks) |
+| 4 | pysystemtrade, Qlib, TradingAgents, Vibe-Trading, QuantDinger | ✅ | TradingAgents agora é TypeScript; QuantDinger já tem MCP server (comparativo do wt-mcp) |
+| 5 | data-downloader, metatrader-mcp-server, tradingview-mcp | ✅ | data-downloader traz exemplos ProfitDLL em C#/C++/Delphi/Python; mt-mcp-server tem client decomposto limpo |
+
+19 repositórios clonados em `C:\WR\refs` (shallow, somente leitura).
+
+**Veredito final**: a WR Trade IA em Rust + Python no estilo Tryd/Profit é
+viável e o desenho atual (kernel event-driven + lake Parquet + MCP + executor
+governado) já espelha o padrão profissional (NautilusTrader). O diferencial a
+construir é o produto (UX de DOM/fita da seção 6). Alerta: NautilusTrader é
+LGPL-3.0 — estudar padrões, não copiar código.
 
 ## 6. Inspeção visual do Tryd (PIT, 11/12/2026)
 
-Tryd aberto e observado via Computer Use (versão da janela: **8.5.6.28**;
+Inspeção visual/UX do Tryd em execução via Computer Use + tentativa de Craft
+Anything (**concluída parcialmente**): o Craft está em clean-room e não abriu
+o executável, então a análise interna do binário foi substituída pela inspeção
+direta de metadados/strings (seção 1). Tryd aberto e observado via Computer Use
+(versão da janela: **8.5.6.28**;
 metadados do exe: 5.5.6.28 — não confundir). SuperDOM, Times & Trades e
 Livro de ofertas mapeados; sem negociações no ativo/filtro do momento e DOM
 com "Senha não validada" (não executou ordens nem exploreu envio/estratégias).
