@@ -84,5 +84,26 @@ Saída de cada inspeção: uma seção na nota do vault
 ## 5. Ações pedidas a terceiros
 
 - **PIT** (Computer Use + Craft Anything): inspeção visual/UX do Tryd em
-  execução (janelas, fita, DOM, fluxo de ordens) para mapear o produto que a
-  WR Trade IA precisa imitar em UX, já que não há código-fonte.
+  execução — **concluída parcialmente (11/12/2026)**, ver seção 6.
+
+## 6. Inspeção visual do Tryd (PIT, 11/12/2026)
+
+Tryd aberto e observado via Computer Use (versão da janela: **8.5.6.28**;
+metadados do exe: 5.5.6.28 — não confundir). SuperDOM, Times & Trades e
+Livro de ofertas mapeados; sem negociações no ativo/filtro do momento e DOM
+com "Senha não validada" (não executou ordens nem exploreu envio/estratégias).
+Craft Anything está em clean-room e não abriu o executável: **sem análise
+interna do binário**, só referência visual.
+
+| Ferramenta | Colunas/abas observadas | O que a WR Trade IA precisa replicar |
+|---|---|---|
+| SuperDOM | escada de preços central; colunas compra/venda e ordens; botões Compra, C Mercado, Zerar, Inverter, V Mercado, Venda; campos quantidade, preço, estratégia | DOM operável com 1 clique, botão de mercado, inverter/zerar posição, estratégia por linha |
+| Times & Trades | data, quantidade, valor, comprador, vendedor, **agressor**; abas Negócios, Ordem Original, Compradores, Vendedores | fita completa com agressor — nossa aposta é ticks+DOM do MT5 MCP e ProfitDLL para a fita fina |
+| Livro (ofertas) | agente, quantidade, compra, venda; abas Preços, Profundidade, Gráfico, Ofertas | já temos os 20 níveis via `market.book`; falta a visão de profundidade/agregação |
+
+Capturas: `D:\IA\Strata-Teste\tryd-superdom-inspecao.png`,
+`tryd-times-trades-inspecao.png`, `tryd-livro-inspecao.png`.
+
+**Conclusão da onda 1**: Tryd não tem código-fonte acessível (Craft em
+clean-room), mas a UX está mapeada e vira checklist de produto para a Etapa 5
+(UI Tauri): DOM operável, fita com agressor e livro com profundidade.
