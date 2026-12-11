@@ -10,8 +10,10 @@
     "windows": [
       {
         "title": "WR Trade IA — Governança",
-        "width": 1180,
-        "height": 780,
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 640,
         "resizable": true
       }
     ],
