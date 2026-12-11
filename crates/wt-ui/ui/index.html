@@ -92,6 +92,9 @@
   <select id="chart-period"><option value="M5">M5</option><option value="M1">M1</option></select>
   <button id="chart-btn">atualizar</button>
   <label class="muted"><input type="checkbox" id="auto-chart" checked /> auto 5s</label>
+  <label class="muted"><input type="checkbox" id="chart-sma" checked /> médias 9/21</label>
+  <input id="sma-fast" value="9" size="2" class="muted" title="média rápida" />
+  <input id="sma-slow" value="21" size="2" class="muted" title="média lenta" />
 </div>
 <canvas id="chart" width="960" height="300"></canvas>
 
@@ -217,6 +220,25 @@ async function refreshChart() {
     const yo = y(Math.max(c.open, c.close)), yc = y(Math.min(c.open, c.close));
     ctx.fillRect(x - bw / 2, yo, bw, Math.max(1, yc - yo));
   });
+  // overlay de médias móveis (sinal que o agente opera)
+  if ($("#chart-sma").checked) {
+    const closes = cs.map((c) => c.close);
+    const fN = parseInt($("#sma-fast").value, 10) || 9;
+    const sN = parseInt($("#sma-slow").value, 10) || 21;
+    const drawSma = (n, color) => {
+      ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.beginPath();
+      let started = false;
+      for (let i = n - 1; i < closes.length; i++) {
+        let s = 0; for (let k = i - n + 1; k <= i; k++) s += closes[k];
+        const m = s / n;
+        const x = i * step + step / 2, yy = y(m);
+        if (!started) { ctx.moveTo(x, yy); started = true; } else ctx.lineTo(x, yy);
+      }
+      ctx.stroke(); ctx.lineWidth = 1;
+    };
+    if (fN < closes.length) drawSma(fN, "#58a6ff");
+    if (sN < closes.length) drawSma(sN, "#d29922");
+  }
   // último preço
   const last = cs[cs.length - 1].close;
   ctx.strokeStyle = "#58a6ff"; ctx.setLineDash([4, 3]);
@@ -306,6 +328,9 @@ $("#ks-toggle").addEventListener("click", async () => {
 $("#book-btn").addEventListener("click", refreshBook);
 $("#chart-btn").addEventListener("click", refreshChart);
 $("#chart-period").addEventListener("change", refreshChart);
+$("#chart-sma").addEventListener("change", refreshChart);
+$("#sma-fast").addEventListener("change", refreshChart);
+$("#sma-slow").addEventListener("change", refreshChart);
 $("#dom-buy").addEventListener("click", () => proposeFromDom("buy"));
 $("#dom-sell").addEventListener("click", () => proposeFromDom("sell"));
 $("#book-sym").addEventListener("change", () => { refreshBook(); refreshDomPending(); refreshTape(); refreshChart(); });
