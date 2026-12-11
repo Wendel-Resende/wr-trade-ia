@@ -9,12 +9,12 @@
 use serde_json::{json, Value};
 use tauri::State;
 use wt_core::connectors::Mt5McpConnector;
-use wt_core::executor::{GovernedExecutor, Mt5OrderGateway};
+use wt_core::executor::{GovernedExecutor, Mt5OrderGateway, OrderGateway};
 use wt_core::governance::killswitch::KillSwitch;
-use wt_core::governance::policy::RiskPolicy;
+use wt_core::governance::policy::{PortfolioContext, RiskPolicy};
 use wt_core::governance::store::GovernanceStore;
-use wt_core::governance::types::IntentStatus;
-use wt_core::governance::workflow::GovernedWorkflow;
+use wt_core::governance::types::{IntentStatus, Side, TradeProposal};
+use wt_core::governance::workflow::{GovernedWorkflow, Submission};
 
 struct AppState {
     store: std::sync::Mutex<GovernanceStore>,
@@ -112,6 +112,110 @@ fn book(state: State<'_, AppState>, symbol: String) -> Result<Value, String> {
     .map_err(|e| e.to_string())
 }
 
+/// Melhor preço do book em micros: bid para compra, ask para venda.
+fn best_price_micros(book: &Value, side: Side) -> Result<i64, String> {
+    let levels = book
+        .get("symbol_book")
+        .and_then(|b| b.get("levels"))
+        .or_else(|| book.get("levels"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| "book sem níveis".to_string())?;
+    let want = match side {
+        Side::Buy => "sell",   // compra casa com a melhor oferta (ask)
+        Side::Sell => "buy",   // venda casa com a melhor compra (bid)
+    };
+    let mut best: Option<f64> = None;
+    for l in levels {
+        if l.get("type").and_then(Value::as_str) != Some(want) {
+            continue;
+        }
+        if let Some(p) = l.get("price").and_then(Value::as_f64) {
+            // compra referencia o melhor ask (menor preço entre "sell");
+            // venda referencia o melhor bid (maior preço entre "buy")
+            best = Some(match best {
+                None => p,
+                Some(a) if want == "sell" && p < a => p,
+                Some(a) if want == "buy" && p > a => p,
+                Some(a) => a,
+            });
+        }
+    }
+    best.map(|p| (p * 1e6) as i64)
+        .ok_or_else(|| format!("sem {} no book", want))
+}
+
+/// Fase 5a: proposta manual pela UI (DOM operável). Sempre passa pelo
+/// workflow governado: risco decide, humano aprova com código. Nunca executa.
+#[tauri::command]
+fn propose(
+    state: State<'_, AppState>,
+    symbol: String,
+    side: String,
+    quantity: i64,
+    multiplier: f64,
+) -> Result<Value, String> {
+    let side = match side.as_str() {
+        "buy" => Side::Buy,
+        "sell" => Side::Sell,
+        _ => return Err("lado inválido (buy|sell)".into()),
+    };
+    if quantity <= 0 {
+        return Err("quantidade deve ser > 0".into());
+    }
+    let rt = local_rt()?;
+    let _ = rt.block_on(
+        state
+            .connector
+            .tool("market_book_subscribe", json!({ "symbol": symbol })),
+    );
+    let book = rt
+        .block_on(
+            state
+                .connector
+                .tool("market_book_get", json!({ "symbol": symbol })),
+        )
+        .map_err(|e| e.to_string())?;
+    let ref_price_micros = best_price_micros(&book, side)?;
+
+    let s = state.store.lock().unwrap();
+    let gw = Mt5OrderGateway::new(state.connector.clone());
+    let portfolio = rt.block_on(async {
+        match gw.account_equity_micros().await {
+            Ok(micros) => PortfolioContext { portfolio_value_micros: micros },
+            Err(_) => PortfolioContext { portfolio_value_micros: 0 }, // fail-closed
+        }
+    });
+    let wf = GovernedWorkflow::new(&s, RiskPolicy::default());
+    let proposal = TradeProposal {
+        id: format!("ui-{}", chrono::Utc::now().timestamp_millis()),
+        symbol: symbol.clone(),
+        side,
+        quantity,
+        ref_price_micros,
+        contract_multiplier: multiplier,
+        rationale: "proposta manual pela UI (DOM operável, fase 5a)".into(),
+        source: "humano-ui".into(),
+        created_at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+    };
+    match wf.submit(&proposal, portfolio).map_err(|e| e.to_string())? {
+        Submission::RejectedByRisk(d) => Ok(json!({
+            "status": "rejected_by_risk",
+            "proposal_id": d.proposal_id,
+            "reasons": d.reasons,
+        })),
+        Submission::PendingApproval { intent, approval_code } => Ok(json!({
+            "status": "pending_approval",
+            "intent_id": intent.id,
+            "symbol": intent.symbol,
+            "side": intent.side,
+            "quantity": intent.quantity,
+            "notional_micros": intent.notional_micros,
+            "approval_code": approval_code,
+            "expires_minutes": 15,
+        })),
+    }
+}
+
 fn main() {
     let db = std::env::var("WR_UI_DB")
         .unwrap_or_else(|_| "C:/WR/wr-trade-ia/data/governance.db".into());
@@ -135,8 +239,39 @@ fn main() {
             killswitch_get,
             killswitch_set,
             positions,
-            book
+            book,
+            propose
         ])
         .run(tauri::generate_context!())
         .expect("wt-ui: executar");
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn book() -> Value {
+        json!({"symbol_book": {"levels": [
+            {"type": "buy",  "price": 7000.0, "volume": 100},
+            {"type": "buy",  "price": 6999.5, "volume": 200},
+            {"type": "sell", "price": 7001.0, "volume": 150},
+            {"type": "sell", "price": 7000.5, "volume": 50}
+        ]}})
+    }
+
+    #[test]
+    fn compra_referencia_menor_ask() {
+        // compra casa com a melhor oferta: menor preço entre "sell"
+        assert_eq!(best_price_micros(&book(), Side::Buy).unwrap(), 7_000_500_000);
+    }
+
+    #[test]
+    fn venda_referencia_maior_bid() {
+        // venda casa com a melhor compra: maior preço entre "buy"
+        assert_eq!(best_price_micros(&book(), Side::Sell).unwrap(), 7_000_000_000);
+    }
+
+    #[test]
+    fn book_vazio_erro_claro() {
+        assert!(best_price_micros(&json!({}), Side::Buy).is_err());
+    }
 }
