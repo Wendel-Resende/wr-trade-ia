@@ -37,14 +37,18 @@
   .Rejected { background: #3d1214; color: var(--red); }
   .muted { color: var(--dim); }
   #msg { margin-left: auto; font-size: 12px; color: var(--dim); }
-  .book { display: flex; gap: 24px; }
-  .book table { width: 320px; }
+  .book { display: flex; gap: 10px; flex-wrap: wrap; }
+  .book table { width: auto; flex: 1 1 130px; min-width: 130px; }
+  .desk { display: grid; grid-template-columns: minmax(0, 2fr) minmax(330px, 1fr);
+          gap: 14px; align-items: start; }
+  .desk section { min-width: 0; }
+  .spread { color: var(--txt); font-weight: 600; text-transform: none; }
   .bid { color: var(--green); } .ask { color: var(--red); }
   .dombar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
   button.buy { border-color: var(--green); color: var(--green); font-weight: 700; }
   button.sell { border-color: var(--red); color: var(--red); font-weight: 700; }
   #dom-pending td { font-size: 12px; }
-  #dom-pending { width: auto; min-width: 420px; }
+  #dom-pending { width: 100%; min-width: 0; }
   #tape-wrap { max-height: 320px; overflow-y: auto; }
   #tape-wrap table { font-size: 12px; }
   #chart { width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
@@ -63,6 +67,41 @@
   <span id="msg"></span>
 </header>
 
+<div class="desk">
+<section>
+<h2>Gráfico <span class="muted" id="chart-info"></span></h2>
+<div class="dombar">
+  <select id="chart-period"><option value="M5">M5</option><option value="M1">M1</option></select>
+  <button id="chart-btn">atualizar</button>
+  <label class="muted"><input type="checkbox" id="auto-chart" checked /> auto 5s</label>
+  <label class="muted"><input type="checkbox" id="chart-sma" checked /> médias</label>
+  <input id="sma-fast" value="9" size="2" class="muted" title="média rápida" />
+  <input id="sma-slow" value="21" size="2" class="muted" title="média lenta" />
+</div>
+<canvas id="chart" width="960" height="300"></canvas>
+</section>
+
+<section>
+<h2>DOM <span class="muted" id="book-spread"></span></h2>
+<div class="dombar">
+  <input id="book-sym" value="WDOF27" size="8" />
+  <button id="book-btn">atualizar</button>
+  <label class="muted"><input type="checkbox" id="auto-dom" checked /> auto 3s</label>
+</div>
+<div class="dombar">
+  qtd <input id="dom-qty" value="1" size="4" />
+  <button class="buy" id="dom-buy">COMPRA</button>
+  <button class="sell" id="dom-sell">VENDA</button>
+  <span class="muted" id="dom-mult"></span>
+</div>
+<div class="book">
+  <table id="book-sells"><thead><tr><th class="ask">vendas</th><th>preço</th><th>qtd</th></tr></thead><tbody></tbody></table>
+  <table id="book-buys"><thead><tr><th class="bid">compras</th><th>preço</th><th>qtd</th></tr></thead><tbody></tbody></table>
+</div>
+<table id="dom-pending"><thead><tr><th colspan="4">ordens pendentes deste símbolo</th></tr></thead><tbody><tr><td class="muted">—</td></tr></tbody></table>
+</section>
+</div>
+
 <h2>Fita (Times &amp; Trades) <span class="muted" id="tape-resumo"></span></h2>
 <div id="tape-wrap">
   <table id="tape">
@@ -72,6 +111,12 @@
 </div>
 <p class="muted" style="font-size:11px">agressor estimado pela tick rule (subiu = comprador agressor). Volume 0 até a fita completa da ProfitDLL.</p>
 
+<h2>Posições abertas</h2>
+<table id="positions">
+  <thead><tr><th>símbolo</th><th>lado</th><th>volume</th><th>preço médio</th><th>PNL</th></tr></thead>
+  <tbody></tbody>
+</table>
+
 <h2>Intenções (IA propõe → humano aprova)</h2>
 <table id="intents">
   <thead><tr>
@@ -80,40 +125,6 @@
   </tr></thead>
   <tbody></tbody>
 </table>
-
-<h2>Posições abertas</h2>
-<table id="positions">
-  <thead><tr><th>símbolo</th><th>lado</th><th>volume</th><th>preço médio</th><th>PNL</th></tr></thead>
-  <tbody></tbody>
-</table>
-
-<h2>Gráfico <span class="muted" id="chart-info"></span></h2>
-<div class="dombar">
-  <select id="chart-period"><option value="M5">M5</option><option value="M1">M1</option></select>
-  <button id="chart-btn">atualizar</button>
-  <label class="muted"><input type="checkbox" id="auto-chart" checked /> auto 5s</label>
-  <label class="muted"><input type="checkbox" id="chart-sma" checked /> médias 9/21</label>
-  <input id="sma-fast" value="9" size="2" class="muted" title="média rápida" />
-  <input id="sma-slow" value="21" size="2" class="muted" title="média lenta" />
-</div>
-<canvas id="chart" width="960" height="300"></canvas>
-
-<h2>DOM / fita</h2>
-<div class="dombar">
-  <input id="book-sym" value="WDOF27" size="8" />
-  <button id="book-btn">atualizar DOM</button>
-  <label class="muted"><input type="checkbox" id="auto-dom" checked /> auto 3s</label>
-  <span style="width:16px"></span>
-  qtd <input id="dom-qty" value="1" size="4" />
-  <button class="buy" id="dom-buy">COMPRA</button>
-  <button class="sell" id="dom-sell">VENDA</button>
-  <span class="muted" id="dom-mult"></span>
-</div>
-<div class="book">
-  <table id="book-sells"><thead><tr><th class="ask">vendas</th><th>preço</th><th>qtd</th></tr></thead><tbody></tbody></table>
-  <table id="book-buys"><thead><tr><th class="bid">compras</th><th>preço</th><th>qtd</th></tr></thead><tbody></tbody></table>
-  <table id="dom-pending"><thead><tr><th colspan="4">ordens pendentes deste símbolo</th></tr></thead><tbody><tr><td class="muted">—</td></tr></tbody></table>
-</div>
 
 <script>
 const { invoke } = window.__TAURI__.core;
@@ -174,8 +185,12 @@ async function refreshBook() {
   let j;
   try { j = await invoke("book", { symbol: sym }); } catch (e) { say("DOM: " + e); return; }
   const levels = (j.symbol_book && j.symbol_book.levels) || j.levels || [];
-  const buys = levels.filter((l) => l.type === "buy").sort((a, b) => b.price - a.price).slice(0, 10);
-  const sells = levels.filter((l) => l.type === "sell").sort((a, b) => a.price - b.price).slice(0, 10);
+  const buys = levels.filter((l) => l.type === "buy").sort((a, b) => b.price - a.price).slice(0, 15);
+  const sells = levels.filter((l) => l.type === "sell").sort((a, b) => a.price - b.price).slice(0, 15);
+  if (buys.length && sells.length) {
+    const spread = (sells[0].price - buys[0].price) / 1e6;
+    $("#book-spread").innerHTML = `<span class="spread">spread ${spread.toFixed(2)}</span>`;
+  }
   const fill = (sel, rows, cls) => {
     $(sel + " tbody").innerHTML = rows.map((l) =>
       `<tr><td class="${cls}">${l.volume_real ?? l.volume}</td><td>${l.price}</td><td>${l.volume ?? ""}</td></tr>`).join("");
@@ -194,6 +209,8 @@ async function refreshChart() {
   const cs = j.candles || [];
   $("#chart-info").textContent = cs.length ? `— ${cs.length} barras ${period} (${j.source})` : " — sem dados";
   const cv = $("#chart"), ctx = cv.getContext("2d");
+  const cw = cv.clientWidth || 960;
+  if (Math.abs(cv.width - cw) > 2) cv.width = cw;
   const W = cv.width, H = cv.height, padR = 64, padB = 20;
   ctx.clearRect(0, 0, W, H);
   if (!cs.length) return;
