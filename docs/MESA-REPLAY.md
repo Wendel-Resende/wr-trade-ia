@@ -384,6 +384,34 @@ agressor, horários e ids vêm da fita.
   mistura de segmentos); regressões completas (wt-core 59, livro 31/31,
   negócios 16/16, mesa 11/11).
 
+## Rodada r9: encerramento persistente e relatório durante validado —
+## sobre 263e482
+
+- **Encerramento persistente** (`2095cfd`): ciclo terminal
+  (encerrado/falha/interrompido) não é sobrescrito por leituras seguintes
+  sem linha nova; fim efetivo exige `fim_coleta` na fita **e** metadados;
+  fila drenada ≠ fim em todo o estado e na tela (`relogio_ref` vem do
+  ciclo no ao vivo; `fila_drenada` explícito); rótulos distinguem relógio de
+  recepção local e hora de bolsa; espera da captura nova sem dados da
+  sessão passada (UI limpa cabeçalho/painéis com sessão null). Teste unit
+  `encerrado_e_falha_persistem_sem_linha_nova` (5 leituras após sucesso e
+  após falha). Evidência: `r9-aguardando.png`, `r9-ativo.png`,
+  `r9-encerrado.png`, `r9-encerrado-2.png` (ref
+  `encerrado_normal_fim_confirmado` estável em duas leituras).
+- **Observador e relatório durante** : transições de ciclo gravam mesmo sem
+  linha nova; ciclo terminal só registra a transição (sem série periódica
+  após o fim — as 5 observações posteriores da captura 6367056 não se
+  repetem). `--durante` validado na captura nova
+  `ao-vivo-1797117761538` (713 linhas): ordem original do arquivo (repetição
+  na mesma linha legítima; recuo só com sinalização de integridade), ciclos
+  conhecidos, recepção nunca antes do instante observado, fila ≥ 0, terminal
+  só no fim, replay nos pontos presentes/ordenados/correspondentes e
+  igualdade campo a campo. Série completa entra UMA vez no JSON; o MD leva
+  o resumo (transições, recuos, divergências).
+- Capturas anteriores preservadas (`relatorio-durante-*` de 5684151,
+  6229930, 6367056 e as pastas ao-vivo originais).
+- Testes: unit 24/24; ao vivo 7/7; regressões completas.
+
 ## Limitações desta fatia
 
 - Leitura ao vivo é EXPLÍCITA (--ao-vivo) e limitada à fita gravada pelo
