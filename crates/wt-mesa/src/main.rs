@@ -133,7 +133,8 @@ struct EstadoFeed {
     replay: ReplaySessao,
     pos: usize,          // próxima linha a processar (0-based)
     negocios_vistos: usize,
-    tempo_replay_ms: i64, // relógio virtual da mesa (ms desde o 1º evento)
+    tempo_replay_ms: i64, // relógio do AGENDADOR (pacing interno, não exibido)
+    instante_ms: Option<i64>, // instante exibido: último evento processado
     base_evento_ms: Option<i64>,
     pausado: bool,
     passo_pendente: bool,
@@ -154,6 +155,7 @@ impl EstadoFeed {
             pos: 0,
             negocios_vistos: 0,
             tempo_replay_ms: 0,
+            instante_ms: None,
             base_evento_ms: None,
             pausado: false,
             passo_pendente: false,
@@ -237,6 +239,32 @@ fn validar_sessao(fita: &[Value], meta: &Value) -> Vec<String> {
             motivos.push("fim_coleta não é terminal: a última linha da fita não é fim_coleta".into());
         }
     }
+    // Horário do fim_coleta na fita x metadados x eventos processados:
+    // presença, posição e hora coerentes (o fim não pode anteceder evento).
+    if let Some(fim_row) = fita.iter().rev()
+        .find(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("fim_coleta")) {
+        let hora_fim = fim_row.get("received_local_ms").and_then(|x| x.as_i64());
+        if let Some(mf) = meta.get("fim_coleta_ms").and_then(|x| x.as_i64()) {
+            if let Some(hf) = hora_fim {
+                if hf != mf {
+                    motivos.push(format!(
+                        "fim_coleta da fita (hora {hf}) divergente da meta (fim_coleta_ms={mf})"));
+                }
+            } else {
+                motivos.push("fim_coleta da fita sem received_local_ms: hora não conferível".into());
+            }
+        }
+        let ultimo_evento = fita.iter()
+            .filter(|v| v.get("tipo").and_then(|t| t.as_str()) != Some("fim_coleta"))
+            .filter_map(|v| v.get("received_local_ms").and_then(|x| x.as_i64()))
+            .max();
+        if let (Some(hf), Some(he)) = (hora_fim, ultimo_evento) {
+            if hf < he {
+                motivos.push(format!(
+                    "fim_coleta (hora {hf}) anterior ao último evento da fita ({he})"));
+            }
+        }
+    }
     let snapshots = fita.iter()
         .filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("snapshot")).count();
     if snapshots == 0 {
@@ -313,9 +341,12 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
     let mut sc = 0u64;
     let mut ss = 0u64;
     let mut max_hora_ms: i64 = 0;
-    let mut vistos:
-        std::collections::HashSet<(i64, String, String, Option<bool>)> =
-        std::collections::HashSet::new();
+    // Um registro por ID de negócio `t`: reenvio EQUIVALENTE (preço,
+    // quantidade e lado normalizados iguais) conta uma vez; mesmo `t` com
+    // conteúdo diferente é CONFLITO e bloqueia a sessão antes de exibir.
+    let mut por_id:
+        std::collections::HashMap<i64, (i64, u64, Option<bool>, usize)> =
+        std::collections::HashMap::new();
     for (n, v) in fita.iter().enumerate() {
         if let Some(h) = hora_linha(v) {
             if h > max_hora_ms {
@@ -356,11 +387,28 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
             Some(false) => "buy",
             _ => "unknown",
         };
-        // Reenvio EXATO do mesmo negócio (t, p, q, m): entra na fita, mas não
-        // soma saldo (mesma regra da verificação de negócios: reenvio do
-        // mesmo ID/conteúdo não soma volume).
-        let chave = (t.unwrap_or(-1), p_str.to_string(), q_str.to_string(), m);
-        let duplicata = !vistos.insert(chave);
+        // Reenvio equivalente do mesmo `t`: entra na fita, mas não soma
+        // saldo. Mesmo `t` com preço/quantidade/lado normalizados diferentes
+        // é conflito: bloqueia com motivo e linha (não conta, não exibe).
+        let mut duplicata = false;
+        if let Some(tid) = t {
+            let novo = (preco.unwrap_or(0), qtd.unwrap_or(0), m);
+            match por_id.get(&tid).copied() {
+                Some((op, oq, om, primeira)) => {
+                    duplicata = true;
+                    if (op, oq, om) != novo {
+                        bloqueios.push(format!(
+                            "linha {}: negócio t={tid} conflita com linha {primeira}: \
+                             preço/quantidade/lado normalizados diferem \
+                             (mesmo ID, conteúdo diferente)",
+                            n + 1));
+                    }
+                }
+                None => {
+                    por_id.insert(tid, (novo.0, novo.1, novo.2, n + 1));
+                }
+            }
+        }
         if !duplicata {
             match agressor {
                 "buy" => sc += qtd.unwrap_or(0),
@@ -406,8 +454,9 @@ fn estado_json(st: &EstadoFeed) -> Value {
     };
     let quadro = st.replay.quadro(0, st.pos as u64);
     let total = sessao.fita.len();
-    let base = st.base_evento_ms.unwrap_or(0);
-    let relogio_ms = if st.base_evento_ms.is_some() { Some(base + st.tempo_replay_ms) } else { None };
+    // Relógio EXIBIDO = instante do último evento processado (o relógio do
+    // agendador, `tempo_replay_ms`, nunca aparece na tela nem nos indicadores).
+    let relogio_ms = st.instante_ms;
     let ini = sessao.fita.iter().take(st.pos)
         .find_map(hora_linha);
     let negocio_rows: Vec<Value> = sessao.negocios
@@ -436,7 +485,7 @@ fn estado_json(st: &EstadoFeed) -> Value {
     } else {
         sessao.negocios.get(st.negocios_vistos - 1)
     };
-    let agora_ms = st.base_evento_ms.map(|b| b + st.tempo_replay_ms);
+    let agora_ms = st.instante_ms;
     let velas: Vec<Value> = st.metricas.candles.iter().rev().take(12).rev()
         .map(|(b, c)| {
             let parcial = agora_ms.map_or(true, |a| (b + 1) * st.metricas.periodo_ms > a);
@@ -542,6 +591,11 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
             st.base_evento_ms = Some(h);
         }
     }
+    // Instante exibido: monótono, igual ao último evento processado
+    // (pausa/passo/silêncio/fim congelam aqui; nada de tempo adiantado).
+    if let Some(h) = hora {
+        st.instante_ms = Some(st.instante_ms.map_or(h, |a| a.max(h)));
+    }
     st.replay.alimentar(v, (st.pos + 1) as u64);
     if v.get("tipo").and_then(|t| t.as_str()) == Some("trade") {
         st.negocios_vistos += 1;
@@ -639,6 +693,7 @@ fn limpar_estado(st: &mut EstadoFeed) {
     st.pos = 0;
     st.negocios_vistos = 0;
     st.tempo_replay_ms = 0;
+    st.instante_ms = None;
     st.base_evento_ms = None;
     st.pausado = false;
     st.passo_pendente = false;
@@ -726,6 +781,15 @@ fn mesa_passo(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
 }
 
 #[tauri::command]
+/// Configuração para a UI: sequência automática de troca de sessão
+/// (--auto-troca INVALIDA,VALIDA) para verificar válida→inválida→válida
+/// na janela com o handler real do botão.
+fn mesa_config(auto: tauri::State<'_, Option<(String, String)>>) -> Value {
+    let v = auto.inner().clone();
+    json!({ "auto_troca": v.map(|(a, b)| json!([a, b])) })
+}
+
+#[tauri::command]
 fn mesa_velocidade(estado: State<'_, Arc<Mutex<EstadoFeed>>>, pct: i64) -> Value {
     let mut st = estado.lock().unwrap();
     cmd_velocidade(&mut st, pct);
@@ -766,9 +830,13 @@ fn modo_verificar(args: &[String]) -> ! {
     let mut replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
     let mut negocio_idx = 0usize;
     let mut metricas = Metricas::novo(1000);
+    let mut instante: Option<i64> = None; // mesmo instante exibido da UI
     let mut saida = Vec::new();
     for (n, v) in sessao.fita.iter().enumerate() {
         replay.alimentar(v, (n + 1) as u64);
+        if let Some(h) = hora_linha(v) {
+            instante = Some(instante.map_or(h, |a| a.max(h)));
+        }
         if v.get("tipo").and_then(|t| t.as_str()) == Some("trade") {
             negocio_idx += 1;
             metricas.registrar(&sessao.negocios[negocio_idx - 1]);
@@ -783,6 +851,7 @@ fn modo_verificar(args: &[String]) -> ! {
             };
             saida.push(json!({
                 "ponto": linha,
+                "instante_ms": instante,
                 "melhor_compra": quadro.get("melhor_compra"),
                 "melhor_venda": quadro.get("melhor_venda"),
                 "spread_micros": quadro.get("spread_micros"),
@@ -798,13 +867,18 @@ fn modo_verificar(args: &[String]) -> ! {
                 "metricas": {
                     "vwap_num": metricas.vwap_num.to_string(),
                     "vwap_den": metricas.vwap_den.to_string(),
+                    "vwap_micros": if metricas.vwap_den > 0 {
+                        Some((metricas.vwap_num / metricas.vwap_den).to_string())
+                    } else {
+                        None
+                    },
                     "n_contados": metricas.n_contados,
                     "velas": metricas.candles.iter().map(|(b, c)| json!({
                         "b": b, "o_micros": c.o, "h_micros": c.h, "l_micros": c.l,
                         "c_micros": c.c, "vol_sats": c.vol_sats,
                         "vol_buy_sats": c.vol_buy_sats, "vol_sell_sats": c.vol_sell_sats,
                         "liq_sats": c.liq, "n": c.n,
-                        "parcial": hora_linha(v).map_or(true, |h| (b + 1) * 1000 > h),
+                        "parcial": instante.map_or(true, |h| (b + 1) * 1000 > h),
                     })).collect::<Vec<_>>(),
                     "vol_preco": metricas.vol_preco.iter().map(|(k, v)| json!({
                         "tick": k, "tot_sats": v.0, "buy_sats": v.1, "sell_sats": v.2,
@@ -847,6 +921,17 @@ fn main() {
     let parar = args.iter().position(|a| a == "--parar-em-linha")
         .and_then(|i| args.get(i + 1).cloned())
         .and_then(|s| s.parse::<usize>().ok());
+    // Troca automática na janela (verificação válida→inválida→válida):
+    // a UI dispara o handler real do botão nos dois passos.
+    let auto_troca: Option<(String, String)> = args
+        .iter().position(|a| a == "--auto-troca")
+        .and_then(|i| args.get(i + 1).cloned())
+        .map(|s| {
+            let mut it = s.split(',');
+            (it.next().unwrap_or("").to_string(),
+             it.next().unwrap_or("").to_string())
+        })
+        .filter(|(a, b)| !a.is_empty() && !b.is_empty());
 
     let estado = Arc::new(Mutex::new(EstadoFeed::novo()));
     if auto.is_some() {
@@ -871,6 +956,7 @@ fn main() {
             }
             Ok(())
         })
+        .manage(auto_troca)
         .invoke_handler(tauri::generate_handler![
             mesa_carregar,
             mesa_estado,
@@ -878,6 +964,7 @@ fn main() {
             mesa_retomar,
             mesa_passo,
             mesa_velocidade,
+            mesa_config,
         ])
         .run(tauri::generate_context!())
         .expect("wt-mesa: executar");
@@ -1134,20 +1221,103 @@ mod testes {
         assert!(b.iter().any(|m| m.contains("mensagens")), "{:?}", b);
     }
 
-    #[test]
-    fn ids_conflitantes_contam_separado() {
-        // Mesmo t com conteúdo diferente: eventos separados, somam cada um.
-        let dir = sessao_sintetica("conflito", &[
+    fn conflita_bloqueios(nome: &str, p2: &str, q2: &str, m2: Option<bool>) -> Vec<String> {
+        let dir = sessao_sintetica(nome, &[
             snapshot(1000),
-            trade(1, 1010, "90000.50", "0.10000000", Some(false)),
-            trade(1, 1011, "90000.50", "0.20000000", Some(false)),
+            trade(7, 1500, "90000.00", "0.10000000", Some(false)),
+            trade(7, 1600, p2, q2, m2),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        carregar_sessao(dir.to_str().unwrap()).unwrap().1
+    }
+
+    #[test]
+    fn ids_conflitantes_bloqueiam_sessao() {
+        // Mesmo `t` com conteúdo diferente NÃO são dois negócios: a sessão
+        // conflante bloqueia com motivo e linha, antes de exibir qualquer
+        // dado (variações de preço, quantidade e lado).
+        for (nome, p2, q2, m2) in [
+            ("conflito-preco", "90002.00", "0.10000000", Some(false)),
+            ("conflito-qtd", "90000.00", "0.20000000", Some(false)),
+            ("conflito-lado", "90000.00", "0.10000000", Some(true)),
+        ] {
+            let bloqueios = conflita_bloqueios(nome, p2, q2, m2);
+            assert!(!bloqueios.is_empty(), "{nome} não bloqueou");
+            assert!(
+                bloqueios.iter().any(|m| m.contains("conflita") && m.contains("linha 3")),
+                "{nome}: {bloqueios:?}");
+        }
+        // Reenvio EQUIVALENTE (preço/quantidade/lado normalizados iguais)
+        // conta uma única vez, mesmo com hora de recepção diferente.
+        let dir = sessao_sintetica("reenvio-equivalente", &[
+            snapshot(1000),
+            trade(7, 1500, "90000.00", "0.10000000", Some(false)),
+            trade(7, 1600, "90000.00", "0.10000000", Some(false)),
             json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
         ]);
         let (s, bloqueios) = carregar_sessao(dir.to_str().unwrap()).unwrap();
-        assert!(bloqueios.is_empty(), "{:?}", bloqueios);
-        let ultimo = s.negocios.last().unwrap();
-        assert_eq!(ultimo.saldo_compra_sats, 30_000_000);
-        assert_eq!(s.negocios.len(), 2);
+        assert!(bloqueios.is_empty(), "{bloqueios:?}");
+        let contam: Vec<&LinhaNegocio> = s.negocios.iter().filter(|n| n.conta).collect();
+        assert_eq!(contam.len(), 1, "reenvio equivalente conta uma vez");
+        assert_eq!(contam[0].saldo_compra_sats, 10_000_000);
+    }
+
+    #[test]
+    fn fim_coleta_hora_contra_meta_e_eventos() {
+        // Hora do fim_coleta na fita deve bater com a meta.
+        let dir = sessao_sintetica("fim-meta", &[
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.10000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let arq = dir.join("captura.json");
+        let mut meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&arq).unwrap()).unwrap();
+        meta["fim_coleta_ms"] = json!(9999);
+        std::fs::write(&arq, meta.to_string()).unwrap();
+        let (_, bloqueios) = carregar_sessao(dir.to_str().unwrap()).unwrap();
+        assert!(bloqueios.iter().any(|m| m.contains("divergente da meta")),
+                "{bloqueios:?}");
+        // Fim não pode anteceder o último evento processado.
+        let dir2 = sessao_sintetica("fim-antigo", &[
+            snapshot(1000),
+            trade(1, 5000, "90000.00", "0.10000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let (_, bloqueios2) = carregar_sessao(dir2.to_str().unwrap()).unwrap();
+        assert!(bloqueios2.iter().any(|m| m.contains("anterior ao último evento")),
+                "{bloqueios2:?}");
+    }
+
+    #[test]
+    fn instante_unificado_congela_velas() {
+        // Relógio exibido, indicadores e velas usam o instante do último
+        // evento processado (não o agendador): bucket 1 só fecha quando o
+        // instante passa de 2000 ms.
+        let dir = sessao_sintetica("instante", &[
+            snapshot(1000),
+            trade(1, 1500, "90000.50", "0.10000000", Some(false)),
+            trade(2, 2500, "90001.00", "0.10000000", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 9000}),
+        ]);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        cmd_passo(&mut st).unwrap();
+        tick(&mut st, Instant::now());
+        cmd_passo(&mut st).unwrap();
+        tick(&mut st, Instant::now());
+        let e1 = estado_json(&st);
+        assert_eq!(e1["relogio_ms"].as_i64(), Some(1500), "relógio = último evento");
+        let velas1 = e1["metricas"]["velas"].as_array().unwrap();
+        assert_eq!(velas1[0]["parcial"], true, "bucket 1 parcial no instante 1500");
+        cmd_passo(&mut st).unwrap();
+        tick(&mut st, Instant::now());
+        let e2 = estado_json(&st);
+        assert_eq!(e2["relogio_ms"].as_i64(), Some(2500));
+        let velas2 = e2["metricas"]["velas"].as_array().unwrap();
+        assert_eq!(velas2[0]["ini_ms"], 1000);
+        assert_eq!(velas2[0]["parcial"], false, "bucket 1 fechado com instante 2500");
+        assert_eq!(velas2[1]["parcial"], true);
     }
 
     #[test]

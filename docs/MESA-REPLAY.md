@@ -136,14 +136,56 @@ agressor, horários e ids vêm da fita.
 - **Evidência**: capturas da área cliente com os painéis
   (`mesa-151902Z-intermediario.png`: 1500/3006 PAUSADO, −3,10437 BTC/969;
   `mesa-151902Z-final.png`: 3006/3006 fim, −5,50232 BTC/2027, VWAP
-  48085,40 USDT). Conferidas antes de entregar.
+  48084,46 USDT — valor reconciliado na rodada 3; a grafia 48085,40
+  antiga era leitura equivocada da captura). Conferidas antes de entregar.
+
+### Rodada corretiva 3 (revisão parcial do PIT sobre 0b83ac2)
+
+- **Conflito de ID bloqueia**: mesmo `t` com preço/quantidade/lado
+  normalizados diferentes NÃO são dois negócios: a sessão conflante
+  bloqueia com motivo e número de linha, na janela e no verificador sem
+  janela, antes de exibir dados. Reenvio equivalente (conteúdo
+  normalizado igual) conta uma vez. Testes cobrem divergência de preço,
+  quantidade e lado; o oráculo Python (`conflitos_na_fita`) detecta o
+  mesmo conflito e não o repete.
+- **`fim_coleta` na fita x meta x eventos**: hora do fim coerente com
+  `fim_coleta_ms` da meta e nunca anterior ao último evento processado
+  (presença e posição já eram verificadas).
+- **Instante unificado**: relógio exibido, idades, velas e verificação
+  sem janela usam o instante do último evento processado (monótono);
+  o relógio do agendador (`tempo_replay_ms`) ficou interno ao pacing e
+  não aparece. Pausa automática, passo entre segundos, retomada,
+  silêncio e fim não fecham vela antecipadamente nem mostram tempo
+  anterior ao evento; `parcial` comparado nos testes e na janela em
+  velocidades distintas (capturas 100× com pausa automática).
+- **VWAP reconciliado**: numerador/denominador e regra de exibição
+  (truncar `num//den` ao tick de 0,01) conferidos com cálculo
+  independente nos pontos 177/1500/3006 da 151902Z (48076,95 /
+  48077,42 / 48084,46 USDT); evidência JSON nova com métricas:
+  `mesa-evidencia/pontos-151902Z-com-metricas.json` (a antiga
+  `pontos-151902Z.json` preservada).
+- **Janela**: motivos como texto literal (`textContent`, sem `innerHTML`);
+  troca inválida limpa cabeçalho e painéis imediatamente; sequência
+  válida→inválida→válida verificada na janela final via handler real do
+  botão (`--auto-troca`), capturas `troca-{1-valida,2-invalida,
+  3-valida}-r3.png`; títulos da fita visíveis ao rolar (sticky).
+- **Testes**: unitários wt-mesa **17/17** (conflito bloqueia com linha,
+  reenvio conta uma vez, `fim_coleta` x meta/eventos, instante
+  unificado congela velas); mesa **11/11** (conflito bloqueia no
+  headless e o oráculo detecta; `parcial` e `vwap_micros` conferidos por
+  ponto); regressões wt-core 11 blocos ok, livro 31/31, negócios 16/16.
+- **Velocidades reais**: a vazão da thread de feed depende da carga da
+  máquina; 10× já correu mais lento que o nominal sob carga (evidência
+  intermediária antiga parou em 904/3006). Evidências usam 100× com
+  pausa automática em linha fixa, que é determinística.
 
 ## Limitações desta fatia
 
 - Somente replay gravado; leitura ao vivo e histórico não estão aqui.
-- Sem velas, VWAP, perfil de volume e saldo por intervalo (próximas fatias
-  do produto; a prévia `Mesa-WR.html` segue como referência visual com
-  dados fictícios).
+- Velas, VWAP e volume por preço são TABELAS, não gráficos; período fixo
+  em 1 s nesta fatia; volume por preço é histograma de ticks de 0,01 USDT,
+  não footprint. A prévia `Mesa-WR.html` segue como referência visual com
+  dados fictícios.
 - Sem sinal de compra/venda nesta fatia (fora de escopo, por decisão).
 - A janela usa o WebView2 do sistema; o build não altera a instalação
   existente (app NSIS preservado).
@@ -152,6 +194,5 @@ agressor, horários e ids vêm da fita.
 
 ## Próximo passo
 
-Revisão do PIT; depois, se aprovado, as próximas fatias da mesa (saldo por
-intervalo, volume por preço, velas temporais, VWAP) e a leitura ao vivo com
-o mesmo motor.
+Revisão do PIT desta rodada; depois, se aprovado, a leitura ao vivo com o
+mesmo motor e as próximas fatias de produto (fora deste marco).

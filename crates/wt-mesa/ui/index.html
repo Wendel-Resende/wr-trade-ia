@@ -49,6 +49,9 @@
   .bid.topo td { background: #1d4a2c; font-weight: 700; }
   .ask.topo td { background: #4a1d1d; font-weight: 700; }
   .parcial { color: var(--amber); font-weight: 700; }
+  /* títulos da fita visíveis ao rolar */
+  #sec-fita h2 { position: sticky; top: 0; z-index: 3; background: var(--panel2); }
+  #sec-fita thead th { position: sticky; top: 27px; z-index: 2; background: var(--panel2); }
   .spread-row td { background: var(--panel); color: var(--amber); font-weight: 700;
                    text-align: center; border-top: 1px solid var(--line);
                    border-bottom: 1px solid var(--line); }
@@ -147,6 +150,16 @@
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
 const $ = (id) => document.getElementById(id);
 
+// Motivos como TEXTO LITERAL: nunca markup, nunca innerHTML.
+function motivosPara(el, lista) {
+  el.replaceChildren();
+  for (const m of (lista || [])) {
+    const li = document.createElement("li");
+    li.textContent = m;
+    el.appendChild(li);
+  }
+}
+
 function badgeEstado(texto) {
   const el = $("estado");
   el.textContent = texto || "—";
@@ -212,12 +225,19 @@ async function atualizar() {
     if (e.bloqueado || (e.motivos && e.motivos.length)) {
       $("painel").style.display = "none";
       $("bloqueio").style.display = "block";
-      $("motivos").innerHTML = (e.motivos || []).map(m => `<li>${m}</li>`).join("");
+      motivosPara($("motivos"), e.motivos);
       // cabeçalho sem dados antigos: tudo volta a "—"
       for (const id of ["pasta", "origem", "simbolo", "relogio", "progresso",
                         "idade", "ultneg", "bolsa", "saldo", "ref-rel"]) {
         $(id).textContent = "—";
       }
+      // painéis limpos imediatamente na troca inválida
+      $("fita-corpo").replaceChildren();
+      $("velas-corpo").replaceChildren();
+      $("volpreco-corpo").replaceChildren();
+      $("livro").replaceChildren();
+      $("vwap").textContent = "—";
+      $("vwap-n").textContent = "—";
       badgeEstado("bloqueada");
       return;
     }
@@ -266,15 +286,26 @@ async function atualizar() {
   } catch (err) { /* janela fechando */ }
 }
 
-$("btn-carregar").onclick = async () => {
-  const r = await invoke("mesa_carregar", { pasta: $("inp-pasta").value });
+// Caminho real do botão “carregar sessão” (a troca automática da janela
+// usa o MESMO handler, com texto literal nos motivos).
+async function carregarPasta(p) {
+  const r = await invoke("mesa_carregar", { pasta: p });
   if (r && r.motivos && r.motivos.length) {
     $("painel").style.display = "none";
     $("bloqueio").style.display = "block";
-    $("motivos").innerHTML = r.motivos.map(m => `<li>${m}</li>`).join("");
+    motivosPara($("motivos"), r.motivos);
+    for (const id of ["pasta", "origem", "simbolo", "relogio", "progresso",
+                      "idade", "ultneg", "bolsa", "saldo", "ref-rel"]) {
+      $(id).textContent = "—";
+    }
+    $("fita-corpo").replaceChildren();
+    $("velas-corpo").replaceChildren();
+    $("volpreco-corpo").replaceChildren();
+    $("livro").replaceChildren();
     badgeEstado("bloqueada");
   }
-};
+}
+$("btn-carregar").onclick = () => carregarPasta($("inp-pasta").value);
 $("btn-pausar").onclick = () => invoke("mesa_pausar");
 $("btn-retomar").onclick = () => invoke("mesa_retomar");
 $("btn-passo").onclick = () => invoke("mesa_passo");
@@ -282,6 +313,21 @@ $("sel-vel").onchange = (ev) => invoke("mesa_velocidade", { pct: parseInt(ev.tar
 
 atualizar();
 setInterval(atualizar, 150);
+// Sequência válida→inválida→válida para verificação na janela
+// (--auto-troca): dispara o handler real do botão em cada passo.
+(async () => {
+  try {
+    if (!window.__TAURI__) return;
+    const cfg = await invoke("mesa_config");
+    if (!cfg || !cfg.auto_troca) return;
+    const [inv, val] = cfg.auto_troca;
+    const espera = (ms) => new Promise(r => setTimeout(r, ms));
+    await espera(3000);
+    await carregarPasta(inv);
+    await espera(9000);
+    await carregarPasta(val);
+  } catch (err) { /* janela fechando */ }
+})();
 // Auto-carga na abertura: a UI conduz o carregamento (mesmo caminho do
 // botão; o portão vale igual).
 (async () => {

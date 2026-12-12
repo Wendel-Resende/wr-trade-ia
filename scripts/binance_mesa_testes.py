@@ -512,6 +512,17 @@ def conferir_metricas(r: dict, fita: list[dict]):
         if gm["n_contados"] != esp["n_contados"]:
             return (f"ponto {p['ponto']}: n_contados "
                     f"{gm['n_contados']} != {esp['n_contados']}")
+        esp_vm = esp["vwap_num"] // esp["vwap_den"] if esp["vwap_den"] else None
+        if esp_vm is not None and (gm.get("vwap_micros") is None
+                                   or int(gm["vwap_micros"]) != esp_vm):
+            return f"ponto {p['ponto']}: vwap_micros divergente"
+        instante = max((int(v["received_local_ms"]) for v in fita[: int(p["ponto"])]
+                        if isinstance(v.get("received_local_ms"), int)), default=None)
+        for x in gm["velas"]:
+            esp_par = instante is None or (int(x["b"]) + 1) * 1000 > instante
+            if bool(x["parcial"]) != esp_par:
+                return (f"ponto {p['ponto']}: vela {x['b']} parcial "
+                        f"{x['parcial']} != {esp_par} (instante {instante})")
         velas_h = {int(x["b"]): x for x in gm["velas"]}
         if set(velas_h) != set(esp["velas"]):
             return (f"ponto {p['ponto']}: buckets {sorted(velas_h)} "
@@ -552,6 +563,67 @@ def caso_metricas_151902z():
         return False, "VWAP sem denominador"
     return True, ("métricas 151902Z: VWAP, velas (OHLCV + saldo/1 s) e "
                   "volume por preço iguais ao cálculo independente em 3 pontos")
+
+
+def conflitos_na_fita(fita: list[dict]) -> list[str]:
+    """Oracle independente: mesmo `t` com conteúdo normalizado diferente
+    (preço, quantidade, lado) é conflito — nunca dois negócios."""
+    vistos: dict = {}
+    out: list[str] = []
+    for i, v in enumerate(fita, 1):
+        if v.get("tipo") != "trade":
+            continue
+        raw = payload(v)
+        m = raw.get("m")
+        m = m if isinstance(m, bool) else None
+        try:
+            p = micros(raw["p"])
+            q = sats(raw["q"])
+        except Exception:
+            continue
+        t = raw.get("t")
+        if t is None:
+            continue
+        if t in vistos:
+            if vistos[t] != (p, q, m):
+                out.append(f"linha {i}: t={t} conflita")
+        else:
+            vistos[t] = (p, q, m)
+    return out
+
+
+def caso_conflito_bloqueia():
+    """Mesmo t com conteúdo diferente bloqueia a sessão no headless (e a
+    janela); o oráculo independente detecta o mesmo conflito."""
+    outdir = pasta_exclusiva("conflito")
+    pasta = outdir / "sessao"
+    pasta.mkdir(parents=True, exist_ok=True)
+    linhas = [
+        {"tipo": "snapshot", "received_local_ms": 1000, "last_update_id": 1,
+         "bids": [["90000.00", "1.0"]], "asks": [["90001.00", "1.0"]]},
+        {"tipo": "trade", "received_local_ms": 1500,
+         "raw": {"e": "trade", "t": 7, "p": "90000.00", "q": "0.10000000",
+                 "m": False}},
+        {"tipo": "trade", "received_local_ms": 1600,
+         "raw": {"e": "trade", "t": 7, "p": "90002.00", "q": "0.10000000",
+                 "m": False}},
+        {"tipo": "fim_coleta", "received_local_ms": 2000},
+    ]
+    (pasta / "fita-raw.jsonl").write_text(
+        "\n".join(json.dumps(l) for l in linhas) + "\n", encoding="utf-8")
+    (pasta / "captura.json").write_text(json.dumps({
+        "inicio_ms": 1000, "fim_coleta_ms": 2000, "duracao_ms": 1000,
+        "mensagens": 3, "depths": 0, "trades": 2, "snapshots": 1}),
+        encoding="utf-8")
+    r = rodar_verificar(pasta, "3")
+    if not r.get("bloqueado"):
+        return False, "sessão conflante não bloqueou"
+    if not any("conflita" in m for m in r.get("motivos", [])):
+        return False, f"motivo de conflito ausente: {r.get('motivos')}"
+    fita = ler_fita(pasta)
+    if not conflitos_na_fita(fita):
+        return False, "oracle não detectou o conflito (repetiria o erro)"
+    return True, "conflito de t bloqueia (headless+janela) e o oracle detecta"
 
 
 def caso_metricas_sinteticas():
@@ -611,6 +683,7 @@ CASOS = [
     ("saldo assinado sintético (sinais/precisão/duplicata)", caso_saldo_assinado_sintetico),
     ("sem dado futuro antes do 1º negócio", caso_sem_futuro_antes_primeiro_negocio),
     ("campos inválidos/divergência bloqueiam", caso_campos_invalidos_bloqueiam),
+    ("conflito de t bloqueia sessão", caso_conflito_bloqueia),
     ("métricas 151902Z vs cálculo independente", caso_metricas_151902z),
     ("métricas sintéticas (silêncio/limite/reenvio)", caso_metricas_sinteticas),
 ]
