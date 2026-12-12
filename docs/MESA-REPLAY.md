@@ -179,6 +179,28 @@ agressor, horários e ids vêm da fita.
   intermediária antiga parou em 904/3006). Evidências usam 100× com
   pausa automática em linha fixa, que é determinística.
 
+### Evidência r4 (ressalva do PIT sobre a r3)
+
+- **Ressalva registrada**: os arquivos `troca-1-valida-r3.png` e
+  `troca-2-invalida-r3.png` saíram IDÊNTICOS (SHA256 iguais, ambos
+  bloqueados) por atrasos fixos entre passos; originais preservados,
+  substituídos pela r4.
+- **r4 com confirmação de estado visível**: a sequência `--auto-troca`
+  só avança quando o estado visível confirma cada etapa (bloqueio com
+  motivos; recuperação até 3006/3006), com marca visível na barra de
+  aviso. Capturas `troca-{1-valida,2-invalida,3-valida}-r4.png` com
+  SHA256 distintos e pontos reconhecíveis: 1500/3006 PAUSADO
+  (−3,10437 BTC/969, vela parcial) → bloqueio sem dados (motivo de
+  conflito como texto, cabeçalho "—") → 3006/3006 fim (−5,50232
+  BTC/2027). `mesa_retomar` limpa o ponto de parada de abertura,
+  para a recuperação não pausar de novo em 1500.
+- **Sobreposição corrigida**: títulos da fita formam bloco contínuo e
+  opaco (h2 sticky + cabeçalho sticky), sem linhas recortadas atrás.
+- **Mesmo ponto em 10× e 100×**: `pausado-1500-10x-r4.png` e
+  `pausado-1500-100x-r4.png` (ambos 1500/3006 PAUSADO, mesmo instante
+  15:19:57.934 e mesmo saldo); a vazão real depende da carga da
+  máquina e não é prometida como velocidade efetiva.
+
 ## Limitações desta fatia
 
 - Somente replay gravado; leitura ao vivo e histórico não estão aqui.

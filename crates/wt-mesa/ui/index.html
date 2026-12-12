@@ -49,9 +49,13 @@
   .bid.topo td { background: #1d4a2c; font-weight: 700; }
   .ask.topo td { background: #4a1d1d; font-weight: 700; }
   .parcial { color: var(--amber); font-weight: 700; }
-  /* títulos da fita visíveis ao rolar */
-  #sec-fita h2 { position: sticky; top: 0; z-index: 3; background: var(--panel2); }
-  #sec-fita thead th { position: sticky; top: 27px; z-index: 2; background: var(--panel2); }
+  /* títulos da fita visíveis ao rolar, sem recorte de linhas atrás:
+     bloco contínuo e opaco (h2 fixo + cabeçalho da tabela fixo) */
+  #sec-fita h2 { position: sticky; top: 0; z-index: 3; background: var(--panel2);
+                 margin: 0; height: 24px; line-height: 24px; padding: 0;
+                 box-shadow: 0 1px 0 var(--line); }
+  #sec-fita thead th { position: sticky; top: 24px; z-index: 2; background: var(--panel2);
+                       box-shadow: 0 1px 0 var(--line); }
   .spread-row td { background: var(--panel); color: var(--amber); font-weight: 700;
                    text-align: center; border-top: 1px solid var(--line);
                    border-bottom: 1px solid var(--line); }
@@ -322,10 +326,35 @@ setInterval(atualizar, 150);
     if (!cfg || !cfg.auto_troca) return;
     const [inv, val] = cfg.auto_troca;
     const espera = (ms) => new Promise(r => setTimeout(r, ms));
-    await espera(3000);
+    // Confirmação de estado VISÍVEL em cada etapa (nada de atrasos
+    // cegos entre passos): bloqueio confirmado antes de esperar a
+    // captura; recuperação confirmada antes do passo final.
+    const poll = async (fn) => {
+      for (let i = 0; i < 100; i++) {
+        if (fn()) return true;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return false;
+    };
+    const marca = (t) => { $("aviso").textContent = "auto-troca: " + t; };
+    marca("iniciou; aguarda sessão válida inicial");
+    await espera(6000); // sessão válida inicial reconhecível (ponto fixo)
+    marca("passo 1: carregando sessão inválida");
     await carregarPasta(inv);
-    await espera(9000);
+    const okInv = await poll(() => $("bloqueio").style.display === "block"
+                               && $("motivos").children.length > 0);
+    marca(`bloqueio confirmado=${okInv}; janela para captura`);
+    await espera(6000); // janela para a captura do bloqueio
+    marca("passo 2: chamando carregarPasta(val)");
     await carregarPasta(val);
+    marca("passo 2: carregou; chamando mesa_retomar");
+    await invoke("mesa_retomar"); // recuperação corre até o fim: ponto distinto
+    marca("passo 2: retomado; aguardando 3006/3006");
+    const okVal = await poll(() => $("painel").style.display === "grid"
+                               && $("saldo").textContent !== "—"
+                               && $("progresso").textContent.includes("3006/3006"));
+    marca(`recuperação confirmada=${okVal}`);
+    await espera(6000); // janela para a captura da recuperação
   } catch (err) { /* janela fechando */ }
 })();
 // Auto-carga na abertura: a UI conduz o carregamento (mesmo caminho do

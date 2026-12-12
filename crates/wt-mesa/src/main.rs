@@ -768,6 +768,9 @@ fn mesa_pausar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
 fn mesa_retomar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
     let mut st = estado.lock().unwrap();
     cmd_retomar(&mut st);
+    // Retomar explícito corre até o fim: limpa o ponto de parada de
+    // evidência (--parar-em-linha), que é só de abertura.
+    st.parar_em = None;
     json!({ "pausado": false })
 }
 
