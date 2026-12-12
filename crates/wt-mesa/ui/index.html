@@ -73,6 +73,7 @@
   <span class="chip">idade prof. <b id="idade">—</b></span>
   <span class="chip">negócios <b id="ultneg">—</b></span>
   <span class="chip">bolsa <b id="bolsa">—</b></span>
+  <span class="chip">saldo líquido <b id="saldo">—</b></span>
 </header>
 <div class="toolbar">
   <input type="text" id="inp-pasta" value="data/binance/livro-20261212T151902Z"
@@ -192,6 +193,15 @@ async function atualizar() {
       ? "—" : `${q.ultimos_negocios_ms} ms`;
     $("bolsa").textContent = q.idade_bolsa_ms === null || q.idade_bolsa_ms === undefined
       ? "—" : `${q.idade_bolsa_ms} ms`;
+    const sal = e.saldo || {};
+    const sb = $("saldo");
+    sb.textContent = sal.liquido_btc === undefined ? "—"
+      : `${sal.liquido_btc} BTC (${sal.negocios_vistos} negócios)`;
+    sb.className = (sal.liquido_sats !== undefined && sal.liquido_sats < 0) ? "neg" : "pos";
+    const sv = $("sel-vel"); // seletor espelha a velocidade efetiva (CLI incluída)
+    if (e.velocidade_pct && sv.value !== String(e.velocidade_pct)) {
+      sv.value = String(e.velocidade_pct);
+    }
     renderLivro(q);
     renderFita(e.negocios || []);
   } catch (err) { /* janela fechando */ }

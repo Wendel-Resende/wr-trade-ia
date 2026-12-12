@@ -20,6 +20,9 @@
 //!
 //! Uso:
 //!   wt_mesa                                   (janela desktop)
+//!   wt_mesa --carregar PASTA [--velocidade N] [--parar-em-linha L]
+//!     (abre já com a sessão; velocidade em % (100 = tempo real) e pausa
+//!     automática na linha L para evidência em ponto intermediário)
 //!   wt_mesa verificar --pasta P [--pontos "166,500"] [--profundidade N]
 //!     (modo headless para testes: estado da mesa em pontos da
 //!     gravação, em JSON)
@@ -55,6 +58,7 @@ struct SessaoCarregada {
     meta: Value,
     origem: String,
     simbolo: String,
+    max_hora_ms: i64, // maior horário da fita (teto do relógio no fim)
 }
 
 struct EstadoFeed {
@@ -68,6 +72,7 @@ struct EstadoFeed {
     pausado: bool,
     passo_pendente: bool,
     velocidade_pct: i64, // 100 = tempo real; 1000 = 10x
+    parar_em: Option<usize>, // pausa automática nesta linha (evidência)
     terminou: bool,
     ultimo_tick: Instant,
 }
@@ -85,6 +90,7 @@ impl EstadoFeed {
             pausado: false,
             passo_pendente: false,
             velocidade_pct: 1000,
+            parar_em: None,
             terminou: false,
             ultimo_tick: Instant::now(),
         }
@@ -118,8 +124,25 @@ fn utc_hms_millis(ms: i64) -> String {
     format!("{y:04}-{mth:02}-{d:02} {h:02}:{m:02}:{s:02}.{mi:03}")
 }
 
-fn btc_str(sats: u64) -> String {
-    format!("{:>9}.{:05}", sats / 100_000_000, (sats % 100_000_000) / 1_000)
+/// BTC com até 8 casas decimais e zeros à direita aparados: não trunca
+/// valores pequenos (1 sat = 0.00000001 BTC).
+fn btc_fmt(sats: u64) -> String {
+    let whole = sats / 100_000_000;
+    let frac = sats % 100_000_000;
+    if frac == 0 {
+        return format!("{whole}");
+    }
+    let s = format!("{frac:08}");
+    format!("{whole}.{}", s.trim_end_matches('0'))
+}
+
+/// BTC com sinal: saldo negativo aparece com menos, nunca zerado.
+fn btc_signed(diff: i128) -> String {
+    if diff < 0 {
+        format!("-{}", btc_fmt(diff.unsigned_abs() as u64))
+    } else {
+        btc_fmt(diff as u64)
+    }
 }
 
 /// Porta de entrada da sessão: valida a gravação ANTES de exibir cotações.
@@ -196,12 +219,22 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
     } else {
         Value::Null
     };
-    let bloqueios = validar_sessao(&fita, &meta);
-    // Negócios da gravação (agressor pela marca `m`; saldo acumulado).
+    let mut bloqueios = validar_sessao(&fita, &meta);
+    // Campos numéricos inválidos ou ausentes na gravação bloqueiam a sessão:
+    // não se exibe cotação nem saldo a partir de dado malformado.
     let mut negocios = Vec::new();
     let mut sc = 0u64;
     let mut ss = 0u64;
+    let mut max_hora_ms: i64 = 0;
+    let mut vistos:
+        std::collections::HashSet<(i64, String, String, Option<bool>)> =
+        std::collections::HashSet::new();
     for (n, v) in fita.iter().enumerate() {
+        if let Some(h) = hora_linha(v) {
+            if h > max_hora_ms {
+                max_hora_ms = h;
+            }
+        }
         if v.get("tipo").and_then(|t| t.as_str()) != Some("trade") {
             continue;
         }
@@ -210,30 +243,52 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
             Some(p) if p.is_string() => serde_json::from_str(p.as_str().unwrap_or("")).unwrap_or(Value::Null),
             _ => Value::Null,
         };
-        let t = raw.get("t").and_then(|x| x.as_i64()).unwrap_or(0);
-        let preco = raw.get("p").and_then(|x| x.as_str())
-            .and_then(parse_preco_micros).unwrap_or(0);
-        let qtd = raw.get("q").and_then(|x| x.as_str())
-            .and_then(parse_qtd_sats).unwrap_or(0);
+        let t = raw.get("t").and_then(|x| x.as_i64());
+        let p_str = raw.get("p").and_then(|x| x.as_str()).unwrap_or("");
+        let q_str = raw.get("q").and_then(|x| x.as_str()).unwrap_or("");
+        let m = match raw.get("m") {
+            Some(Value::Bool(b)) => Some(*b),
+            _ => None,
+        };
+        let preco = parse_preco_micros(p_str).filter(|x| *x >= 0);
+        let qtd = parse_qtd_sats(q_str).filter(|x| *x > 0);
+        let recep = v.get("received_local_ms").and_then(|x| x.as_i64());
+        if t.is_none() || preco.is_none() || qtd.is_none() || recep.is_none() {
+            let mut campos: Vec<&str> = Vec::new();
+            if t.is_none() { campos.push("t"); }
+            if preco.is_none() { campos.push("p"); }
+            if qtd.is_none() { campos.push("q"); }
+            if recep.is_none() { campos.push("received_local_ms"); }
+            bloqueios.push(format!(
+                "linha {}: negócio com campo numérico inválido ou ausente ({})",
+                n + 1, campos.join(", ")));
+        }
         // Agressor OFICIAL pela marca `m`: nunca inferido por preço/cor.
-        let agressor = match raw.get("m") {
-            Some(Value::Bool(true)) => "sell",
-            Some(Value::Bool(false)) => "buy",
+        let agressor = match m {
+            Some(true) => "sell",
+            Some(false) => "buy",
             _ => "unknown",
         };
-        match agressor {
-            "buy" => sc += qtd,
-            "sell" => ss += qtd,
-            _ => {} // desconhecido: entra no volume, fora do saldo
+        // Reenvio EXATO do mesmo negócio (t, p, q, m): entra na fita, mas não
+        // soma saldo (mesma regra da verificação de negócios: reenvio do
+        // mesmo ID/conteúdo não soma volume).
+        let chave = (t.unwrap_or(-1), p_str.to_string(), q_str.to_string(), m);
+        let duplicata = !vistos.insert(chave);
+        if !duplicata {
+            match agressor {
+                "buy" => sc += qtd.unwrap_or(0),
+                "sell" => ss += qtd.unwrap_or(0),
+                _ => {} // desconhecido: entra no volume, fora do saldo
+            }
         }
         negocios.push(LinhaNegocio {
             linha: (n + 1) as u64,
-            t,
-            preco_micros: preco,
-            qtd_sats: qtd,
+            t: t.unwrap_or(0),
+            preco_micros: preco.unwrap_or(0),
+            qtd_sats: qtd.unwrap_or(0),
             agressor,
             e_ms: raw.get("E").and_then(|x| x.as_i64()),
-            recep_ms: v.get("received_local_ms").and_then(|x| x.as_i64()).unwrap_or(0),
+            recep_ms: recep.unwrap_or(0),
             saldo_compra_sats: sc,
             saldo_venda_sats: ss,
         });
@@ -247,6 +302,7 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
         meta,
         origem,
         simbolo,
+        max_hora_ms,
     }, bloqueios))
 }
 
@@ -278,15 +334,20 @@ fn estado_json(st: &EstadoFeed) -> Value {
             "hora_recep": utc_hms_millis(n.recep_ms),
             "preco_micros": n.preco_micros,
             "preco": formatar_preco(n.preco_micros).trim().to_string(),
-            "qtd_btc": btc_str(n.qtd_sats).trim().to_string(),
+            "qtd_btc": btc_fmt(n.qtd_sats),
             "agressor": n.agressor,
-            "saldo_compra_btc": btc_str(n.saldo_compra_sats).trim().to_string(),
-            "saldo_venda_btc": btc_str(n.saldo_venda_sats).trim().to_string(),
-            "saldo_liquido_btc": btc_str(
-                n.saldo_compra_sats.saturating_sub(n.saldo_venda_sats)).trim().to_string(),
+            "saldo_compra_btc": btc_fmt(n.saldo_compra_sats),
+            "saldo_venda_btc": btc_fmt(n.saldo_venda_sats),
+            "saldo_liquido_btc": btc_signed(
+                n.saldo_compra_sats as i128 - n.saldo_venda_sats as i128),
         }))
         .collect();
-    let ultimo_neg = sessao.negocios.get(st.negocios_vistos.saturating_sub(1));
+    // Contagem zero NÃO consulta o negócio 1 (seria dado futuro).
+    let ultimo_neg = if st.negocios_vistos == 0 {
+        None
+    } else {
+        sessao.negocios.get(st.negocios_vistos - 1)
+    };
     let saldo_compra = ultimo_neg.map(|n| n.saldo_compra_sats).unwrap_or(0);
     let saldo_venda = ultimo_neg.map(|n| n.saldo_venda_sats).unwrap_or(0);
     json!({
@@ -316,9 +377,10 @@ fn estado_json(st: &EstadoFeed) -> Value {
         "quadro": quadro,
         "negocios": negocio_rows,
         "saldo": {
-            "compra_btc": btc_str(saldo_compra).trim().to_string(),
-            "venda_btc": btc_str(saldo_venda).trim().to_string(),
-            "liquido_btc": btc_str(saldo_compra.saturating_sub(saldo_venda)).trim().to_string(),
+            "compra_btc": btc_fmt(saldo_compra),
+            "venda_btc": btc_fmt(saldo_venda),
+            "liquido_btc": btc_signed(saldo_compra as i128 - saldo_venda as i128),
+            "liquido_sats": (saldo_compra as i128) - (saldo_venda as i128),
             "negocios_vistos": st.negocios_vistos,
         },
         "ini_observado_ms": ini,
@@ -346,6 +408,15 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
     st.pos += 1;
     if st.pos >= sessao.fita.len() {
         st.terminou = true;
+        // O relógio virtual nunca avança além do fim da fita.
+        if let (Some(b), Some(mh)) = (st.base_evento_ms, Some(sessao.max_hora_ms)) {
+            st.tempo_replay_ms = st.tempo_replay_ms.min(mh - b);
+        }
+    }
+    if let Some(parar) = st.parar_em {
+        if st.pos >= parar {
+            st.pausado = true; // pausa automática para evidência em ponto
+        }
     }
     true
 }
@@ -353,6 +424,9 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
 /// Fila de eventos disponível para o pacing atual?
 fn pode_processar(st: &EstadoFeed) -> bool {
     let Some(sessao) = &st.sessao else { return false };
+    if st.pausado && !st.passo_pendente {
+        return false; // pausado: nenhum evento avança
+    }
     if st.pos >= sessao.fita.len() {
         return false;
     }
@@ -367,61 +441,82 @@ fn pode_processar(st: &EstadoFeed) -> bool {
     }
 }
 
-/// Thread de feed: avança o relógio virtual e processa eventos em ordem.
+/// Um tick do feed: avança o relógio virtual conforme o pacing e processa
+/// eventos em ordem. Separado da thread para testes dirigidos.
+fn tick(st: &mut EstadoFeed, agora: Instant) {
+    if st.sessao.is_none() || st.terminou {
+        st.ultimo_tick = agora;
+        return;
+    }
+    if st.pausado && !st.passo_pendente {
+        st.ultimo_tick = agora; // pausado: relógio não avança
+        return;
+    }
+    if !st.pausado && !st.passo_pendente {
+        let dt = agora.duration_since(st.ultimo_tick).as_millis() as i64;
+        st.tempo_replay_ms += dt * st.velocidade_pct / 100;
+    }
+    st.ultimo_tick = agora;
+    let mut processados = 0;
+    while pode_processar(&st) {
+        if st.pausado {
+            break;
+        }
+        if st.passo_pendente {
+            st.passo_pendente = false;
+            st.pausado = true; // passo avança UM evento e pausa
+        }
+        processar_proxima(st);
+        processados += 1;
+        if processados > 5000 {
+            break; // proteção: nunca travar a thread
+        }
+    }
+}
+
+/// Thread de feed: chama tick a cada 25 ms.
 fn thread_feed(estado: Arc<Mutex<EstadoFeed>>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(25));
         let mut st = estado.lock().unwrap();
-        let agora = Instant::now();
-        if st.sessao.is_none() || st.terminou {
-            st.ultimo_tick = agora;
-            continue;
-        }
-        if st.pausado && !st.passo_pendente {
-            st.ultimo_tick = agora;
-            continue;
-        }
-        if !st.pausado {
-            let dt = agora.duration_since(st.ultimo_tick).as_millis() as i64;
-            st.tempo_replay_ms += dt * st.velocidade_pct / 100;
-        }
-        st.ultimo_tick = agora;
-        let mut processados = 0;
-        while pode_processar(&st) {
-            if st.passo_pendente {
-                st.passo_pendente = false;
-                st.pausado = true; // passo avança UM evento e pausa
-            }
-            processar_proxima(&mut st);
-            processados += 1;
-            if processados > 5000 {
-                break; // proteção: nunca travar a thread
-            }
-        }
+        tick(&mut st, Instant::now());
     });
 }
 
 // ---- comandos Tauri ---------------------------------------------------------
 
 /// Carrega a sessão no estado (comando e auto-load do `--carregar`).
+/// Falha na carga (arquivo ilegível, pasta errada) LIMPA o estado: a mesa
+/// nunca continua exibindo cotações de uma sessão antiga.
+fn limpar_estado(st: &mut EstadoFeed) {
+    st.sessao = None;
+    st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
+    st.pos = 0;
+    st.negocios_vistos = 0;
+    st.tempo_replay_ms = 0;
+    st.base_evento_ms = None;
+    st.pausado = false;
+    st.passo_pendente = false;
+    st.terminou = false;
+    st.ultimo_tick = Instant::now();
+}
+
 fn carregar_no_estado(st: &mut EstadoFeed, pasta: &str) -> Result<(), String> {
-    let (sessao, bloqueios) = carregar_sessao(pasta)
-        .map_err(|e| format!("não foi possível carregar: {e}"))?;
+    let (sessao, bloqueios) = match carregar_sessao(pasta) {
+        Ok(x) => x,
+        Err(e) => {
+            st.bloqueios = vec![format!("falha na troca de sessão: {e}")];
+            limpar_estado(st);
+            return Ok(());
+        }
+    };
     st.bloqueios = bloqueios;
+    limpar_estado(st);
     if st.bloqueios.is_empty() {
-        st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
         st.sessao = Some(sessao);
-        st.pos = 0;
-        st.negocios_vistos = 0;
-        st.tempo_replay_ms = 0;
-        st.base_evento_ms = None;
         st.pausado = false;
-        st.passo_pendente = false;
-        st.terminou = false;
-        st.ultimo_tick = Instant::now();
-    } else {
-        st.sessao = None; // bloqueada: nada de cotação
     }
+    // bloqueada: sessao continua None (limpar_estado) -> nada de cotação.
     Ok(())
 }
 
@@ -438,38 +533,57 @@ fn mesa_estado(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
     estado_json(&st)
 }
 
+fn cmd_pausar(st: &mut EstadoFeed) {
+    st.pausado = true;
+    st.passo_pendente = false;
+}
+
+fn cmd_retomar(st: &mut EstadoFeed) {
+    st.pausado = false;
+    st.passo_pendente = false;
+    st.ultimo_tick = Instant::now(); // retomada não pula relógio
+}
+
+fn cmd_passo(st: &mut EstadoFeed) -> Result<(), String> {
+    if st.terminou || st.sessao.is_none() {
+        return Err("sem sessão ou fim da gravação".into());
+    }
+    st.passo_pendente = true;
+    st.pausado = false; // a thread processa UM evento e volta a pausar
+    Ok(())
+}
+
+fn cmd_velocidade(st: &mut EstadoFeed, pct: i64) {
+    st.velocidade_pct = pct.clamp(1, 10_000);
+}
+
 #[tauri::command]
 fn mesa_pausar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
     let mut st = estado.lock().unwrap();
-    st.pausado = true;
-    st.passo_pendente = false;
+    cmd_pausar(&mut st);
     json!({ "pausado": true })
 }
 
 #[tauri::command]
 fn mesa_retomar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
     let mut st = estado.lock().unwrap();
-    st.pausado = false;
-    st.passo_pendente = false;
-    st.ultimo_tick = Instant::now();
+    cmd_retomar(&mut st);
     json!({ "pausado": false })
 }
 
 #[tauri::command]
 fn mesa_passo(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
     let mut st = estado.lock().unwrap();
-    if st.terminou || st.sessao.is_none() {
-        return json!({ "ok": false, "motivo": "sem sessão ou fim da gravação" });
+    match cmd_passo(&mut st) {
+        Ok(()) => json!({ "ok": true }),
+        Err(motivo) => json!({ "ok": false, "motivo": motivo }),
     }
-    st.passo_pendente = true;
-    st.pausado = false; // a thread processa UM evento e volta a pausar
-    json!({ "ok": true })
 }
 
 #[tauri::command]
 fn mesa_velocidade(estado: State<'_, Arc<Mutex<EstadoFeed>>>, pct: i64) -> Value {
     let mut st = estado.lock().unwrap();
-    st.velocidade_pct = pct.clamp(1, 10_000);
+    cmd_velocidade(&mut st, pct);
     json!({ "velocidade_pct": st.velocidade_pct })
 }
 
@@ -515,7 +629,11 @@ fn modo_verificar(args: &[String]) -> ! {
         let linha = (n + 1) as u64;
         if pontos.contains(&linha) {
             let quadro = replay.quadro(negocio_idx as u64, linha);
-            let ult = sessao.negocios.get(negocio_idx.saturating_sub(1));
+            let ult = if negocio_idx == 0 {
+                None
+            } else {
+                sessao.negocios.get(negocio_idx - 1)
+            };
             saida.push(json!({
                 "ponto": linha,
                 "melhor_compra": quadro.get("melhor_compra"),
@@ -526,6 +644,9 @@ fn modo_verificar(args: &[String]) -> ! {
                 "idade_recepcao_ms": quadro.get("idade_recepcao_ms"),
                 "saldo_compra_sats": ult.map(|x| x.saldo_compra_sats).unwrap_or(0),
                 "saldo_venda_sats": ult.map(|x| x.saldo_venda_sats).unwrap_or(0),
+                "saldo_liquido_sats": ult
+                    .map(|x| x.saldo_compra_sats as i128 - x.saldo_venda_sats as i128)
+                    .unwrap_or(0),
                 "negocios_vistos": negocio_idx,
             }));
         }
@@ -558,8 +679,20 @@ fn main() {
     // carregada (demonstração e evidência visual; o portão vale igual).
     let auto = args.iter().position(|a| a == "--carregar")
         .and_then(|i| args.get(i + 1).cloned());
+    let vel = args.iter().position(|a| a == "--velocidade")
+        .and_then(|i| args.get(i + 1).cloned())
+        .and_then(|s| s.parse::<i64>().ok());
+    let parar = args.iter().position(|a| a == "--parar-em-linha")
+        .and_then(|i| args.get(i + 1).cloned())
+        .and_then(|s| s.parse::<usize>().ok());
 
     let estado = Arc::new(Mutex::new(EstadoFeed::novo()));
+    if let Some(v) = vel {
+        estado.lock().unwrap().velocidade_pct = v.clamp(1, 10_000);
+    }
+    if let Some(p) = parar {
+        estado.lock().unwrap().parar_em = Some(p);
+    }
     thread_feed(estado.clone());
 
     let auto_load = auto.clone();
@@ -624,5 +757,173 @@ mod testes {
         let texto: String = fita.iter().map(|v| format!("{v}\n")).collect();
         std::fs::write(dir.join("fita-raw.jsonl"), texto).ok()?;
         carregar_sessao(dir.to_str()?).ok()
+    }
+
+    /// Sessão sintética VÁLIDA (portão limpo) em pasta nova: fita + meta
+    /// coerentes com as contagens da própria fita.
+    fn sessao_sintetica(nome: &str, linhas: &[Value]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("wt-mesa-test-{nome}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let texto: String = linhas.iter().map(|v| format!("{v}\n")).collect();
+        std::fs::write(dir.join("fita-raw.jsonl"), texto).unwrap();
+        let conta = |t: &str| linhas.iter()
+            .filter(|v| v.get("tipo").and_then(|x| x.as_str()) == Some(t)).count();
+        let horas: Vec<i64> = linhas.iter().filter_map(hora_linha).collect();
+        let meta = json!({
+            "inicio_ms": horas.iter().min().copied().unwrap_or(0),
+            "fim_coleta_ms": horas.iter().max().copied().unwrap_or(0),
+            "duracao_ms": horas.iter().max().copied().unwrap_or(0)
+                - horas.iter().min().copied().unwrap_or(0),
+            "mensagens": linhas.len(),
+            "depths": conta("depth"),
+            "trades": conta("trade"),
+            "snapshots": conta("snapshot"),
+        });
+        std::fs::write(dir.join("captura.json"), meta.to_string()).unwrap();
+        dir
+    }
+
+    fn trade(linha_t: i64, hora: i64, p: &str, q: &str, m: Option<bool>) -> Value {
+        let mut raw = json!({"e": "trade", "t": linha_t, "p": p, "q": q});
+        match m {
+            Some(b) => raw["m"] = json!(b),
+            None => {}
+        }
+        json!({"tipo": "trade", "received_local_ms": hora, "raw": raw})
+    }
+
+    fn snapshot(linha_t: i64) -> Value {
+        json!({"tipo": "snapshot", "received_local_ms": linha_t, "last_update_id": 1,
+               "bids": [["90000.00", "1.0"]], "asks": [["90001.00", "1.0"]]})
+    }
+
+    fn estado_com(pasta: &std::path::Path) -> EstadoFeed {
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, pasta.to_str().unwrap()).unwrap();
+        st
+    }
+
+    #[test]
+    fn formato_btc_com_sinal_sem_truncar() {
+        assert_eq!(btc_signed(-550_232_000), "-5.50232"); // 2,17555 − 7,67787
+        assert_eq!(btc_signed(217_555_000), "2.17555");
+        assert_eq!(btc_signed(0), "0");
+        assert_eq!(btc_fmt(1), "0.00000001"); // 1 sat não vira zero
+        assert_eq!(btc_signed(-1), "-0.00000001");
+        assert_eq!(btc_fmt(100_000_000), "1");
+    }
+
+    #[test]
+    fn passo_avanca_um_evento_com_horarios_iguais() {
+        let dir = sessao_sintetica("passo", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            trade(2, 1010, "90000.50", "0.25000000", Some(true)), // MESMA hora
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        cmd_passo(&mut st).unwrap(); // snapshot
+        tick(&mut st, Instant::now());
+        assert_eq!(st.pos, 1);
+        cmd_passo(&mut st).unwrap(); // trade 1 (hora 1010)
+        tick(&mut st, Instant::now());
+        assert_eq!(st.pos, 2, "passo avança exatamente um evento");
+        assert_eq!(st.tempo_replay_ms, 0, "passo não avança o relógio");
+        cmd_passo(&mut st).unwrap(); // trade 2, mesma hora do anterior
+        tick(&mut st, Instant::now());
+        assert_eq!(st.pos, 3, "horários iguais não causam pulo");
+    }
+
+    #[test]
+    fn pausa_congela_relógio_e_retomada_nao_pula() {
+        let dir = sessao_sintetica("pausa", &[
+            snapshot(1000),
+            trade(1, 1500, "90000.50", "0.50000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let mut st = estado_com(&dir);
+        st.velocidade_pct = 100;
+        let t0 = Instant::now();
+        tick(&mut st, t0); // base=1000, tempo=0; trade em 1500 não cabe ainda
+        assert_eq!(st.pos, 1);
+        cmd_pausar(&mut st);
+        tick(&mut st, t0 + Duration::from_secs(60));
+        assert_eq!(st.tempo_replay_ms, 0, "pausado: relógio não avança");
+        assert_eq!(st.pos, 1, "pausado: nenhum evento avança");
+        cmd_retomar(&mut st); // ultimo_tick resetado: sem pulo de 60 s
+        let t1 = Instant::now();
+        tick(&mut st, t1);
+        assert!(st.tempo_replay_ms <= 500, "retomada não pula relógio");
+    }
+
+    #[test]
+    fn relógio_nao_avança_além_do_fim_da_fita() {
+        let dir = sessao_sintetica("fim", &[
+            snapshot(1000),
+            trade(1, 1200, "90000.50", "0.50000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let mut st = estado_com(&dir);
+        st.velocidade_pct = 10_000;
+        st.tempo_replay_ms = 10_000; // relógio virtual já adiantado
+        tick(&mut st, Instant::now());
+        assert!(st.terminou);
+        let antes = st.tempo_replay_ms;
+        tick(&mut st, Instant::now() + Duration::from_secs(3600));
+        assert_eq!(st.tempo_replay_ms, antes, "fim da fita: relógio parado");
+        assert!(antes <= 2000 - 1000, "teto = maior horário da fita");
+    }
+
+    #[test]
+    fn troca_de_sessao_falhas_limpa_estado_antigo() {
+        let dir = sessao_sintetica("troca", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let mut st = estado_com(&dir);
+        st.velocidade_pct = 10_000;
+        for _ in 0..10 {
+            tick(&mut st, Instant::now());
+        }
+        assert!(st.sessao.is_some());
+        // Troca para pasta inexistente: estado limpo, sem cotação antiga.
+        carregar_no_estado(&mut st, "pasta-que-nao-existe").unwrap();
+        assert!(st.sessao.is_none(), "falha na troca não mantém cotação");
+        assert_eq!(st.pos, 0);
+        assert!(st.bloqueios.iter().any(|m| m.contains("troca de sessão")));
+    }
+
+    #[test]
+    fn duplicata_exata_nao_soma_saldo() {
+        let dir = sessao_sintetica("duplicata", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            trade(1, 1011, "90000.50", "0.50000000", Some(false)), // reenvio exato
+            trade(2, 1012, "90000.50", "0.25000000", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let (s, bloqueios) = carregar_sessao(dir.to_str().unwrap()).unwrap();
+        assert!(bloqueios.is_empty(), "{:?}", bloqueios);
+        assert_eq!(s.negocios.len(), 3); // a fita mostra o reenvio (3 linhas de trade)
+        let ultimo = s.negocios.last().unwrap();
+        assert_eq!(ultimo.saldo_compra_sats, 50_000_000, "reenvio não soma");
+        assert_eq!(ultimo.saldo_venda_sats, 25_000_000);
+    }
+
+    #[test]
+    fn campo_numerico_invalido_bloqueia_sessao() {
+        let dir = sessao_sintetica("invalido", &[
+            snapshot(1000),
+            trade(1, 1010, "abc", "0.50000000", Some(false)), // p inválido
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let (_, bloqueios) = carregar_sessao(dir.to_str().unwrap()).unwrap();
+        assert!(bloqueios.iter().any(|m| m.contains("numérico")), "{:?}", bloqueios);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        assert!(st.sessao.is_none(), "campo inválido não exibe cotação");
     }
 }

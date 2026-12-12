@@ -16,7 +16,12 @@ Cobre:
    cálculo independente (snapshot + diffs contínuos + negócios com
    agressor pela marca `m`; lado desconhecido fora do saldo);
 3. Determinismo: mesma gravação, duas execuções headless, saída idêntica;
-4. Lado desconhecido (sem marca `m`): entra no volume, fora do saldo.
+4. Lado desconhecido (sem marca `m`): entra no volume, fora do saldo;
+5. Saldo ASSINADO: positivo, zero, negativo e troca de sinal, precisão até
+   1 sat, reenvio exato fora do saldo, ausência de dado futuro antes do
+   primeiro negócio e valor final da 151902Z (−5,50232 BTC) contra cálculo
+   independente;
+6. Campos numéricos inválidos na gravação bloqueiam a sessão (sem cotação).
 
 Uso: python scripts/binance_mesa_testes.py
 Código de saída 0 se todos os casos passarem.
@@ -99,6 +104,7 @@ def estado_independente(fita_ate: list[dict]) -> dict:
     sc = ss = 0
     hold: list[tuple] = []   # (U, u, raw) retidos antes do snapshot
     snapshots = 0
+    vistos: set = set()      # reenvio exato (t, p, q, m) fora do saldo
 
     def aplicar_niveis(raw: dict) -> None:
         for p, q in raw.get("b", []):
@@ -161,6 +167,11 @@ def estado_independente(fita_ate: list[dict]) -> dict:
             raw = payload(v)
             q = sats(raw["q"])
             m = raw.get("m")
+            chave = (raw.get("t"), raw.get("p"), raw.get("q"),
+                     m if isinstance(m, bool) else None)
+            if chave in vistos:
+                continue  # reenvio exato: fita mostra, saldo não soma
+            vistos.add(chave)
             if m is True:
                 ss += q
             elif m is False:
@@ -173,6 +184,7 @@ def estado_independente(fita_ate: list[dict]) -> dict:
         "uid": uid,
         "saldo_compra_sats": sc,
         "saldo_venda_sats": ss,
+        "saldo_liquido_sats": sc - ss,
     }
 
 
@@ -310,11 +322,145 @@ def caso_lado_desconhecido_fora_do_saldo():
                   "e contado no volume (3 negócios)")
 
 
+def caso_saldo_assinado_151902z():
+    """Saldo ASSINADO da sessão de referência: final 2,17555 − 7,67787 =
+    −5,50232 BTC, conferido contra cálculo independente no fim e no meio."""
+    outdir = pasta_exclusiva("saldo-151902z")
+    pasta = copiar_sessao(outdir / "sessao")
+    r = rodar_verificar(pasta, "1500,3006")
+    if r.get("bloqueado"):
+        return False, f"bloqueada: {r.get('motivos')}"
+    fita = ler_fita(pasta)
+    for p in r["pontos"]:
+        esp = estado_independente(fita[: int(p["ponto"])])
+        if p["saldo_liquido_sats"] != esp["saldo_liquido_sats"]:
+            return False, (f"ponto {p['ponto']}: liq {p['saldo_liquido_sats']} "
+                           f"!= {esp['saldo_liquido_sats']}")
+    fim = next(p for p in r["pontos"] if p["ponto"] == 3006)
+    if fim["saldo_liquido_sats"] != -550_232_000:
+        return False, f"final {fim['saldo_liquido_sats']} != -550232000 (−5,50232 BTC)"
+    return True, "saldo assinado: final −5,50232 BTC e meio conferidos"
+
+
+def sessao_sintetica_saldos(outdir: Path) -> Path:
+    pasta = outdir / "sessao"
+    pasta.mkdir(parents=True, exist_ok=True)
+
+    def tr(t, p, q, m):
+        raw = {"e": "trade", "t": t, "p": p, "q": q}
+        if m is not None:
+            raw["m"] = m
+        return {"tipo": "trade", "received_local_ms": 1000 + t, "raw": raw}
+
+    linhas = [
+        {"tipo": "snapshot", "received_local_ms": 1000, "last_update_id": 1,
+         "bids": [["90000.00", "1.0"]], "asks": [["90001.00", "1.0"]]},
+        tr(1, "90000.50", "1.00000000", False),   # compra 1.0 -> positivo
+        tr(2, "90000.50", "1.00000000", True),    # venda 1.0 -> zero
+        tr(1, "90000.50", "1.00000000", False),   # reenvio exato -> não soma
+        {"tipo": "trade", "received_local_ms": 1005,
+         "raw": {"e": "trade", "t": 4, "p": "90000.50", "q": "0.50000000"}},  # desconhecido
+        tr(5, "90000.50", "0.00000001", False),   # 1 sat
+        tr(6, "90000.50", "0.00000002", True),    # 2 sats -> −1 sat
+        {"tipo": "fim_coleta", "received_local_ms": 9000, "em_utc": "x"},
+    ]
+    (pasta / "fita-raw.jsonl").write_text(
+        "\n".join(json.dumps(l) for l in linhas) + "\n", encoding="utf-8")
+    (pasta / "captura.json").write_text(json.dumps({
+        "inicio_ms": 1000, "fim_coleta_ms": 9000, "duracao_ms": 8000,
+        "mensagens": len(linhas), "depths": 0, "trades": 6, "snapshots": 1}),
+        encoding="utf-8")
+    return pasta
+
+
+def caso_saldo_assinado_sintetico():
+    """Positivo, zero, negativo, troca de sinal, precisão de 1 sat,
+    reenvio exato e lado desconhecido: pontos x cálculo independente."""
+    outdir = pasta_exclusiva("saldo-sintetico")
+    pasta = sessao_sintetica_saldos(outdir)
+    r = rodar_verificar(pasta, "2,3,4,5,6,7")
+    if r.get("bloqueado"):
+        return False, f"sessão sintética bloqueada: {r.get('motivos')}"
+    fita = ler_fita(pasta)
+    esperados = {2: 100_000_000, 3: 0, 4: 0, 5: 0, 6: 1, 7: -1}
+    for p in r["pontos"]:
+        esp = estado_independente(fita[: int(p["ponto"])])
+        if p["saldo_liquido_sats"] != esp["saldo_liquido_sats"]:
+            return False, (f"ponto {p['ponto']}: {p['saldo_liquido_sats']} "
+                           f"!= {esp['saldo_liquido_sats']}")
+        if p["saldo_liquido_sats"] != esperados[p["ponto"]]:
+            return False, (f"ponto {p['ponto']}: {p['saldo_liquido_sats']} "
+                           f"!= esperado {esperados[p['ponto']]}")
+    return True, "positivo/zero/negativo/troca de sinal/1 sat/duplicata/desconhecido ok"
+
+
+def caso_sem_futuro_antes_primeiro_negocio():
+    """Antes do primeiro negócio: nenhum negócio exibido e saldo zero; na
+    linha do primeiro negócio, só ele conta (sem dado futuro)."""
+    outdir = pasta_exclusiva("sem-futuro")
+    pasta = sessao_sintetica_saldos(outdir)
+    r = rodar_verificar(pasta, "1,2")
+    if r.get("bloqueado"):
+        return False, f"bloqueada: {r.get('motivos')}"
+    p1 = next(p for p in r["pontos"] if p["ponto"] == 1)  # só snapshot
+    if p1["negocios_vistos"] != 0 or p1["saldo_liquido_sats"] != 0:
+        return False, f"ponto pré-negócio com dado: {p1}"
+    p2 = next(p for p in r["pontos"] if p["ponto"] == 2)
+    if p2["negocios_vistos"] != 1 or p2["saldo_liquido_sats"] != 100_000_000:
+        return False, f"ponto do 1º negócio: {p2}"
+    return True, "sem dado futuro antes do 1º negócio; 1º negócio conta uma vez"
+
+
+def caso_campos_invalidos_bloqueiam():
+    """Gravação malformada: preço inválido, negócio sem horário e contagem
+    divergente bloqueiam a sessão (não exibem cotação)."""
+    outdir = pasta_exclusiva("invalidos")
+
+    def editar(pasta: Path, fn) -> None:
+        linhas = [json.loads(l) for l in
+                  (pasta / "fita-raw.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+        fn(linhas)
+        (pasta / "fita-raw.jsonl").write_text(
+            "\n".join(json.dumps(l) for l in linhas) + "\n", encoding="utf-8")
+
+    a = outdir / "preco-invalido"
+    pasta = sessao_sintetica_saldos(a)
+    editar(pasta, lambda l: l[1]["raw"].update(p="abc"))
+    r = rodar_verificar(pasta, "2")
+    if not r.get("bloqueado") or not any("numérico" in m for m in r.get("motivos", [])):
+        return False, f"preço inválido não bloqueado: {r}"
+
+    b = outdir / "sem-hora"
+    pasta = sessao_sintetica_saldos(b)
+
+    def sem_hora(l):
+        del l[1]["received_local_ms"]
+
+    editar(pasta, sem_hora)
+    r = rodar_verificar(pasta, "2")
+    if not r.get("bloqueado") or not any("received_local_ms" in m for m in r.get("motivos", [])):
+        return False, f"negócio sem horário não bloqueado: {r}"
+
+    c = outdir / "divergente"
+    pasta = sessao_sintetica_saldos(c)
+    meta = json.loads((pasta / "captura.json").read_text(encoding="utf-8"))
+    meta["trades"] = meta["trades"] + 1
+    (pasta / "captura.json").write_text(json.dumps(meta), encoding="utf-8")
+    r = rodar_verificar(pasta, "2")
+    if not r.get("bloqueado") or not any("divergente" in m for m in r.get("motivos", [])):
+        return False, f"divergência de contagem não bloqueada: {r}"
+    return True, "preço inválido, falta de horário e divergência bloqueiam"
+
+
 CASOS = [
     ("portão: sessões incompletas", caso_portao_sessoes_incompletas),
     ("pontos vs cálculo independente", caso_pontos_vs_calculo_independente),
     ("determinismo headless", caso_determinismo),
     ("lado desconhecido fora do saldo", caso_lado_desconhecido_fora_do_saldo),
+    ("saldo assinado 151902Z (final −5,50232)", caso_saldo_assinado_151902z),
+    ("saldo assinado sintético (sinais/precisão/duplicata)", caso_saldo_assinado_sintetico),
+    ("sem dado futuro antes do 1º negócio", caso_sem_futuro_antes_primeiro_negocio),
+    ("campos inválidos/divergência bloqueiam", caso_campos_invalidos_bloqueiam),
 ]
 
 

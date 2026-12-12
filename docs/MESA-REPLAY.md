@@ -55,28 +55,56 @@ agressor, horários e ids vêm da fita.
 
 ## Testes
 
-- `scripts/binance_mesa_testes.py` — **4/4**: portão (truncada, metadados
+- `scripts/binance_mesa_testes.py` — **8/8**: portão (truncada, metadados
   vazios, falha declarada, pasta inexistente), pontos da gravação x cálculo
   independente em Python (melhores ofertas, spread, uid e saldo na linha do
   snapshot COM ponte e em pontos adiante), determinismo headless (duas
-  execuções idênticas) e lado desconhecido fora do saldo.
+  execuções idênticas), lado desconhecido fora do saldo, saldo assinado
+  151902Z (final −5,50232 BTC), saldo sintético (positivo/zero/negativo/troca
+  de sinal/1 sat/reenvio exato/desconhecido), ausência de dado futuro antes
+  do 1º negócio e campos inválidos/divergência bloqueando.
+- Testes unitários Rust do `wt-mesa`: **10/10** (formato com sinal sem
+  truncar, passo = 1 evento com horários iguais, pausa congela relógio,
+  retomada sem pulo, teto do relógio no fim da fita, troca de sessão falha
+  limpa estado, duplicata fora do saldo, campo inválido bloqueia).
 - Sessões de teste são cópias em `data/binance/mesa-testes/` (originais
   preservadas). O modo headless `wt-mesa verificar --pasta P --pontos
   "l1,l2"` existe para os testes e para conferência sem GUI.
 - Regressões do marco: `cargo test --locked --offline -p wt-core` 59 lib +
   9 integração; suíte do livro 31/31; negócios 16/16.
 
-## Evidência visual
+### Rodada corretiva 1 (revisão do PIT sobre 05b8c2b)
 
-`data/binance/mesa-evidencia/mesa-151902Z-final.png`: janela da mesa com a
-sessão de referência `livro-20261212T151902Z` ao fim do replay (100%):
-livro 1.150 compra / 1.041 venda, spread 0,01 USDT, uid 105213454253
-(idêntico ao conferido em `pontos-151902Z.json`), fita com agressor
-COMPRA/VENDA/DESC e saldo, relógio 2026-12-12 15:19:07, origem
-"data-api.binance.vision + data-stream.binance.vision", estado `valido`,
-idade de profundidade 1 ms. `pontos-151902Z.json`: estados headless nos
-pontos 166 (pré-snapshot: ressincronizando, sem cotação válida), 177
-(linha da foto, ponte aplicada), 1.500 e 3.006 (fim).
+- **Saldo assinado**: o total e o saldo por linha saem com sinal
+  (`i128`, nada de `saturating_sub` que zerava negativos); formato até 8
+  casas decimais sem zeros à direita — 1 sat aparece como 0.00000001, não
+  como zero. Reenvio EXATO (t, p, q, m) entra na fita mas não soma saldo
+  (mesma regra da verificação de negócios). Tela e JSON conferidos contra
+  cálculo independente: 151902Z final −5,50232 BTC (2,17555 − 7,67787).
+- **Sem dado futuro**: contagem zero não consulta o negócio 1 (o
+  `saturating_sub(1)` antigo vazava o primeiro negócio antes de qualquer
+  negócio ser processado — achado do PIT, corrigido no JSON e no headless).
+- **Validação numérica**: `t`, `p`, `q` e `received_local_ms` inválidos ou
+  ausentes num negócio bloqueiam a sessão (motivo por linha); fim
+  incoerente, contagens divergentes e falha declarada seguem bloqueando.
+- **Troca de sessão**: falha na carga (pasta errada/ilegível) LIMPA o
+  estado; a mesa nunca continua exibindo cotação de sessão antiga.
+- **Relógio**: passo avança exatamente UM evento mesmo com horários
+  iguais e não avança o relógio; pausa congela; retomada não pula;
+  silêncio avança pelo pacing; no fim o relógio tem teto (maior horário da
+  fita). `--velocidade N` e `--parar-em-linha L` no CLI; o seletor da UI
+  espelha a velocidade efetiva.
+- **Evidência visual só da janela** (sem área de trabalho privada):
+  `mesa-151902Z-intermediario.png` (1500/3006, 49,9%, PAUSADO, saldo
+  −3,10437 BTC / 969 negócios == headless −310437000 sats) e
+  `mesa-151902Z-final.png` (3006/3006, 100%, fim, saldo −5,50232 BTC /
+  2027 negócios, idade 54 ms fim_coleta). Capturas via
+  `captura_mesa.ps1` (recorte pelo retângulo da janela). Capturas de tela
+  cheia antigas removidas. `pontos-151902Z.json` regenerado com
+  `saldo_liquido_sats`.
+- Limitação observada: a vazão da thread de feed depende da carga da
+  máquina (capturas de evidência usam 100× e pausa automática para serem
+  determinísticas).
 
 ## Limitações desta fatia
 
