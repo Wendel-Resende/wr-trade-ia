@@ -9,6 +9,8 @@ use crate::model::{BookSnapshot, Candle, Tick};
 
 #[derive(Debug, Clone)]
 pub enum MarketEvent {
+    /// Negócio efetivo com identificação própria, independente da cotação.
+    Trade(crate::flow::Trade),
     Candle { symbol: String, candle: Candle },
     Tick { symbol: String, tick: Tick },
     /// Snapshot do livro de ofertas (tape/DOM).

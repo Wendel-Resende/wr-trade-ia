@@ -1,0 +1,60 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WR Trade IA | Replay do motor de fluxo</title>
+<style>
+:root{color-scheme:dark;--up:#3dd9b1;--down:#ff7185;--amber:#ffc070;--base:#101721;--edge:#293444;--dim:#9eaec5}*{box-sizing:border-box}
+body{margin:auto;background:#080d14;color:#eef5fc;font:15px 'Segoe UI',sans-serif;max-width:1580px;padding:18px}button,select{padding:8px 13px;border:1px solid #344257;color:#e3ebf7;background:#172232;cursor:pointer;font:600 14px 'Segoe UI',sans-serif;border-radius:5px}button:hover,button.on,#play{color:var(--amber);background:#362a1f;border-color:#b88649}header,nav,footer,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid var(--edge);padding:0 0 15px}h1{font-size:21px;margin:0;letter-spacing:-.6px}h1 span,.amber{color:var(--amber)}.up{color:var(--up)}.down{color:var(--down)}.sp{flex:1}small,footer,summary{font:13px 'Segoe UI',sans-serif;color:var(--dim)}nav{margin:14px 0;gap:7px}nav button{font-size:13px}input{accent-color:var(--amber);flex:1;min-width:150px;cursor:pointer}.box{padding:17px;background:var(--base);border:1px solid var(--edge);border-radius:6px;min-width:0}main{display:grid;grid-template-columns:1.65fr 1fr;gap:10px}h2{margin:0;font-size:15px;font-weight:600}h3{font-size:clamp(21px,2vw,32px);letter-spacing:-.8px;margin:14px 0 6px}p{margin:8px 0 15px;line-height:1.5;color:#c2cede;font-size:14px}b,td{font-family:Consolas,monospace}strong{font:600 21px Consolas,monospace}svg{display:block;width:100%;height:clamp(118px,18vh,210px);margin:6px 0}article{grid-row:span 2}.axis{display:flex;justify-content:space-between;color:var(--dim);font:12px Consolas,monospace}.rule{border-top:1px solid var(--edge);margin:16px 0}.bar{display:flex;overflow:hidden;height:10px;background:#798599;border-radius:3px;margin:9px 0 12px}.bar i{background:var(--up)}.bar i+i{margin-left:auto;background:var(--down)}table{width:100%;border-collapse:collapse}th,td{text-align:right;border-bottom:1px solid var(--edge);padding:10px 3px}th:first-child,td:first-child{text-align:left}th{font-size:12px;color:var(--dim);font-weight:500}td:last-child{font:600 13px 'Segoe UI',sans-serif}tr.active{background:#1c2838}footer{margin:14px 0}summary{cursor:pointer;color:var(--amber)}#play{min-width:90px}
+@media(max-width:940px){main{grid-template-columns:1fr}article{grid-row:auto;order:2}body{padding:9px}.box{padding:12px}nav{gap:5px}nav button{padding:7px}header small{font-size:12px}.line{gap:6px}input{order:4;min-width:100%}header .sp{display:none}}
+</style></head><body>
+<header><h1><span>WR</span> Trade IA</h1><small>Leitura de fluxo &nbsp; / &nbsp; Replay offline</small><div class="sp"></div><b class="amber">● SIMULAÇÃO</b><small>Sem ordens</small></header>
+<nav><select id="asset" aria-label="Ativo"><option>WIN</option><option>WDO</option></select><button id="play">▶ Iniciar</button><input id="scrub" type="range" min="0" max="145" value="84" aria-label="Tempo de replay"><b id="time"></b><small>de 12:06</small></nav>
+<nav id="jump"><small>Ir para</small></nav>
+<main>
+<article class="box"><div class="line"><h2>Último preço</h2><div class="sp"></div><strong id="price"></strong></div><svg id="priceplot" viewBox="0 0 650 160" preserveAspectRatio="none"></svg><div class="axis" id="a1"></div><div class="rule"></div>
+<div class="line"><h2>Saldo acumulado · contratos identificados</h2><div class="sp"></div><strong id="cvd"></strong></div><svg id="flowplot" viewBox="0 0 650 160" preserveAspectRatio="none"></svg><div class="axis" id="a2"></div>
+<div class="rule"></div><small>Desde o início da fita · Amostras de 5 s · Faixa dourada indica o intervalo selecionado. Escalas independentes.</small></article>
+<section class="box"><div class="line" id="period"><h2>Preço × agressão</h2><div class="sp"></div><button>15 s</button><button>1 min</button><button>5 min</button></div>
+<h3 id="status"></h3><p id="reason"></p>
+<div class="line"><b class="up" id="buy"></b><div class="sp"></div><b class="down" id="sell"></b></div>
+<div class="bar"><i id="b"></i><i id="s"></i></div>
+<div class="line"><small id="unknown"></small><div class="sp"></div><small id="volume"></small></div>
+<div class="rule"></div><div class="line"><small>Saldo anterior</small><b id="prev"></b><div class="sp"></div><small>Atual</small><b id="now"></b></div></section>
+<section class="box"><h2>Comparação de intervalos</h2><table><thead><tr><th>Janela</th><th>Pontos</th><th>Saldo</th><th>Leitura</th></tr></thead><tbody id="matrix"></tbody></table><p id="note"></p></section>
+</main><footer><span id="stats"></span><div class="sp"></div><span>Motor Rust · Fonte simulada · Sem conexão à bolsa</span></footer>
+<details><summary>Como interpretar o teste</summary><p>O saldo soma contratos agredidos na compra e subtrai os agredidos na venda. Sem lado conhecido, o negócio continua no volume e fica fora do saldo. Com menos de 90% de volume identificado a classificação é suspensa. Na simulação, 60% do volume identificado definem predominância e dois passos de preço definem deslocamento. Os parâmetros ainda precisam de validação em pregão.</p><p>O preço de referência é o último até o início da janela. O saldo anterior usa o intervalo imediatamente anterior de mesma duração. Durante uma pausa superior a cinco segundos sem negócios a leitura é suspensa. Os gráficos mantêm o histórico disponível. A classificação descreve o intervalo encerrado, sem prever o próximo.</p></details>
+<script>
+const data=/*FRAMES*/null;
+const $=id=>document.getElementById(id),fmt=x=>x==null?'—':x.toLocaleString('pt-BR'),sign=x=>(x>0?'+':'')+fmt(x),clock=x=>[Math.floor(x/60),x%60].map(v=>String(v).padStart(2,'0')).join(':');
+const words={Up:['Alta com compra','O preço subiu e a agressão compradora predominou.','up'],Down:['Queda com venda','O preço caiu e a agressão vendedora predominou.','down'],BuyStalled:['Compra sem avanço','A compra predominou e o preço variou menos de dois passos.'],SellStalled:['Venda sem avanço','A venda predominou e o preço variou menos de dois passos.'],BuyAgainstDrop:['Compra com queda','A compra predominou, mas o preço caiu. Há divergência.'],SellAgainstRise:['Venda com alta','A venda predominou, mas o preço subiu. Há divergência.'],Warming:['Aquecendo','Ainda falta histórico para completar esta janela.'],Stale:['Leitura suspensa','Último negócio há mais de 5 s. Gráficos históricos.'],LowCoverage:['Lado incerto','Menos de 90% do volume tem agressor identificado.'],Balanced:['Equilíbrio','Nenhum lado atingiu o limite de predominância.'],Sparse:['Dados esparsos','Há uma pausa longa entre negócios na janela.']};
+let i=84,j=1,timer;
+const labels=['15 s','1 min','5 min'];
+function plot(id,list,key,color){
+ const pts=list.map(f=>f[key]),hi=Math.max(...pts),lo=Math.min(...pts),end=list.at(-1).s||1;
+ const y=v=>hi===lo?80:142-124*(v-lo)/(hi-lo),x=s=>s/end*650,left=Math.max(0,x(end-[15,60,300][j]));
+ const points=list.map(f=>x(f.s)+','+y(f[key])).join(' ');
+ const grid=[18,49,80,111,142].map(a=>'<path d="M0 '+a+'H650" stroke="#263344"/>').join('');
+ $(id).innerHTML=grid+'<rect x="'+left+'" width="'+(650-left)+'" height="160" fill="#ffa93212"/><polyline points="'+points+'" fill="none" stroke="'+color+'" vector-effect="non-scaling-stroke" stroke-width="2.3"/>'+[hi,lo].map((v,k)=>'<text x="3" y="'+(k?157:12)+'" fill="#a7b7cb" font-size="12">'+fmt(v)+'</text>').join('');
+}
+function show(){
+ const list=data[$('asset').value].slice(0,i+1),f=list.at(-1),q=f.w[j],meta=words[q.r],stale=q.r==='Stale';
+ $('scrub').value=i;$('time').textContent=clock(f.s);
+ $('price').textContent=fmt(f.p);$('cvd').textContent=sign(f.d);
+ $('a1').innerHTML=$('a2').innerHTML=[0,.25,.5,.75,1].map(x=>'<span>'+clock(Math.floor(f.s*x))+'</span>').join('');
+ plot('priceplot',list,'p','#86bcff');plot('flowplot',list,'d','#36d4b2');
+ $('status').textContent=meta[0];$('status').className=meta[2]||'amber';$('reason').textContent=meta[1];
+ const {buy,sell,unknown}=q.v,n=buy+sell+unknown;
+ $('buy').textContent='Compra '+fmt(stale?null:buy);$('sell').textContent='Venda '+fmt(stale?null:sell);
+ $('b').style.width=(stale?0:buy/(n||1)*100)+'%';$('s').style.width=(stale?0:sell/(n||1)*100)+'%';
+ $('volume').textContent='Total '+fmt(stale?null:n);$('unknown').textContent='Sem lado '+fmt(stale?null:unknown);
+ $('prev').textContent=sign(q.a);$('now').textContent=sign(stale?null:q.d);
+ $('matrix').innerHTML=f.w.map((v,k)=>'<tr class="'+(k===j?'active':'')+'"><td>'+labels[k]+'</td><td>'+sign(v.m==null?null:v.m*f.tick)+'</td><td>'+sign(stale?null:v.d)+'</td><td class="'+(words[v.r][2]||'amber')+'">'+words[v.r][0]+'</td></tr>').join('');
+ $('note').textContent=q.r==='LowCoverage'?'Saldo parcial quando há agressões conhecidas.':q.a==null?'Comparação anterior indisponível.':'Mudança do saldo frente ao intervalo anterior de '+labels[j]+': '+sign(q.d-q.a)+' contratos.';
+ $('stats').textContent=fmt(f.n)+' negócios aceitos · '+f.dup+' repetições descartadas';
+ document.querySelectorAll('#period button').forEach((el,k)=>el.classList.toggle('on',j===k));
+ document.querySelectorAll('#jump button').forEach(el=>el.classList.toggle('on',Number(el.value)===i));
+}
+function stop(){clearInterval(timer);timer=null;$('play').textContent='▶ Iniciar'}
+$('play').onclick=()=>{if(timer)return stop();if(i===145)i=0;show();$('play').textContent='Ⅱ Pausar';timer=setInterval(()=>{i++;show();if(i===145)stop()},350)};
+$('asset').onchange=show;$('scrub').oninput=e=>{stop();i=+e.target.value;show()};
+document.querySelectorAll('#period button').forEach((el,k)=>el.onclick=()=>{j=k;show()});
+['07:00 · Alta','08:00 · Sem avanço','09:00 · Divergência','10:00 · Queda','11:00 · Sem lado','12:06 · Pausa'].forEach((s,k)=>{let b=document.createElement('button');b.textContent=s;b.value=[84,96,108,120,132,145][k];b.onclick=()=>{stop();i=Number(b.value);j=1;show()};$('jump').append(b)});
+if(data)show();else $('status').textContent='Gere o replay com scripts/flow_demo.py.';
+</script></body></html>
