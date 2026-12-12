@@ -120,8 +120,17 @@ impl Metricas {
         self.vwap_den += n.qtd_sats as i128;
         if self.vwap_den > 0 {
             self.vwap_serie.push((n.recep_ms, (self.vwap_num / self.vwap_den) as i64));
-            if self.vwap_serie.len() > 8192 {
-                self.vwap_serie.drain(..4096); // teto de memória em sessões longas
+            // Sessão longa: decima a série in-place (mantém forma e
+            // extremos, sem salto grande); o ACUMULADO da sessão vive em
+            // vwap_num/vwap_den e nunca se perde.
+            while self.vwap_serie.len() > 8192 {
+                let last = *self.vwap_serie.last().unwrap();
+                let mut out: Vec<(i64, i64)> =
+                    self.vwap_serie.iter().copied().step_by(2).collect();
+                if out.last() != Some(&last) {
+                    out.push(last);
+                }
+                self.vwap_serie = out;
             }
         }
         let tick = n.preco_micros.div_euclid(10_000); // 0,01 USDT
@@ -495,10 +504,14 @@ fn estado_json(st: &EstadoFeed) -> Value {
         sessao.negocios.get(st.negocios_vistos - 1)
     };
     let agora_ms = st.instante_ms;
-    // Velas COMPLETAS no estado: a tabela da UI mostra as últimas 12 e o
-    // gráfico de candles usa todas (só dados já processados).
-    let velas: Vec<Value> = st.metricas.candles.iter()
-        .map(|(b, c)| {
+    // Janela visível de velas no estado (últimas 900): gráfico de tempo
+    // legível sem carregar sessões longas inteiras; o acumulado da sessão
+    // (VWAP num/den, n_contados) permanece completo no estado.
+    let velas_all: Vec<(i64, &CandleAgg)> = st.metricas.candles.iter()
+        .rev().take(900).rev()
+        .map(|(b, c)| (*b, c))
+        .collect();
+    let velas: Vec<Value> = velas_all.iter().map(|(b, c)| {
             let parcial = agora_ms.map_or(true, |a| (b + 1) * st.metricas.periodo_ms > a);
             json!({
                 "ini_ms": b * st.metricas.periodo_ms,
@@ -510,6 +523,10 @@ fn estado_json(st: &EstadoFeed) -> Value {
                 "vol_btc": btc_fmt(c.vol_sats),
                 "vol_compra_btc": btc_fmt(c.vol_buy_sats),
                 "vol_venda_btc": btc_fmt(c.vol_sell_sats),
+                // Contrato numérico da janela: gráficos usam os sats;
+                // as tabelas usam as strings btc acima.
+                "vol_sats": c.vol_sats, "vol_buy_sats": c.vol_buy_sats,
+                "vol_sell_sats": c.vol_sell_sats,
                 "liq_btc": btc_signed(c.liq),
                 "liq_sats": c.liq,
                 "n": c.n,
@@ -1360,6 +1377,53 @@ mod testes {
         assert_eq!(st.metricas.vwap_serie[2].0, 2600);
         let e = estado_json(&st);
         assert_eq!(e["metricas"]["vwap_serie"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn contrato_numerico_janela_e_sessao_longa() {
+        // Contrato da janela: estado expõe vol_sats NUMÉRICOS (o gráfico
+        // de volume usa sats, não as strings btc das tabelas).
+        let dir = sessao_sintetica("contrato", &[
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.10000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        cmd_passo(&mut st).unwrap();
+        tick(&mut st, Instant::now());
+        cmd_passo(&mut st).unwrap();
+        tick(&mut st, Instant::now());
+        let e = estado_json(&st);
+        let v = &e["metricas"]["velas"][0];
+        assert_eq!(v["vol_sats"].as_u64(), Some(10_000_000));
+        assert_eq!(v["vol_buy_sats"].as_u64(), Some(10_000_000));
+        assert_eq!(v["vol_sell_sats"].as_u64(), Some(0));
+        assert_eq!(v["liq_sats"].as_i64(), Some(10_000_000));
+
+        // Sessão longa (8500 negócios): série decimada in-place (sem salto
+        // grande de 4096 pontos) e o ACUMULADO da sessão preservado exato.
+        let mut m = Metricas::novo(1000);
+        let mut num: i128 = 0;
+        let mut den: i128 = 0;
+        for i in 0..8500i64 {
+            let p = 90_000_000_000 + (i % 7) * 100_000;
+            let q: u64 = 1_000_000;
+            num += (p as i128) * (q as i128);
+            den += q as i128;
+            m.registrar(&LinhaNegocio {
+                linha: (i + 2) as u64, t: i, preco_micros: p, qtd_sats: q,
+                agressor: if i % 2 == 0 { "buy" } else { "sell" },
+                e_ms: None, recep_ms: 1000 + i * 1000,
+                saldo_compra_sats: 0, saldo_venda_sats: 0, conta: true,
+            });
+        }
+        assert!(m.vwap_serie.len() <= 8192, "série com teto");
+        assert!(m.vwap_serie.len() > 2000, "decimação gradual");
+        assert_eq!(m.vwap_num, num, "acumulado da sessão preservado");
+        assert_eq!(m.vwap_den, den);
+        assert_eq!(m.vwap_serie.last().unwrap().1, (num / den) as i64);
+        assert_eq!(m.candles.len(), 8500);
     }
 
     #[test]

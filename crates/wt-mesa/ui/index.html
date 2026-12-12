@@ -36,7 +36,7 @@
   button.warn { border-color: var(--amber); color: var(--amber); }
   main { flex: 1; display: grid; grid-template-columns: 1.1fr 1fr;
          grid-template-rows: minmax(0, 1fr) minmax(0, 360px);
-         gap: 1px; background: var(--line); overflow: hidden; }
+         gap: 1px; background: var(--line); overflow: auto; }
   .linha2 { grid-column: 1 / -1; display: grid; grid-template-columns: 1.2fr 1fr;
             gap: 1px; background: var(--line); overflow: hidden; min-height: 0; }
   .linha2.graficos { grid-template-columns: 1.5fr 1fr 1fr; }
@@ -51,8 +51,13 @@
        para os gráficos manterem altura legível (nada cortado) */
     main { grid-template-columns: 1fr; overflow: auto;
            grid-template-rows: minmax(240px, 320px) minmax(200px, 260px) auto; }
-    .linha2 { grid-template-columns: 1fr; grid-template-rows: 300px 300px; }
-    .linha2.graficos { grid-template-columns: 1fr; grid-template-rows: 300px 300px 300px; }
+    /* empilhamento com ALTURA FIXA por painel: o grid de main não
+       garante a altura da linha dos gráficos em janela estreita */
+    .linha2 { display: block; }
+    .linha2 > section { height: 300px; margin-bottom: 1px; }
+    /* trilha auto de main colapsa a 0 quando as outras trilhas já
+       consomem a altura; o mínimo força a linha a existir e rolar */
+    #linha2-graficos { min-height: 902px; }
   }
   section { background: var(--panel2); overflow: auto; padding: 8px 12px; }
   h2 { font-size: 11px; color: var(--dim); text-transform: uppercase;
@@ -68,6 +73,8 @@
   .parcial { color: var(--amber); font-weight: 700; }
   /* títulos da fita visíveis ao rolar, sem recorte de linhas atrás:
      bloco contínuo e opaco (h2 fixo + cabeçalho da tabela fixo) */
+  /* sem padding-top na seção: linhas não espiam atrás do título fixo */
+  #sec-fita { padding: 0 12px 8px; }
   #sec-fita h2 { position: sticky; top: 0; z-index: 3; background: var(--panel2);
                  margin: 0; height: 24px; line-height: 24px; padding: 0;
                  box-shadow: 0 1px 0 var(--line); }
@@ -373,7 +380,9 @@ function renderCandles(m) {
   for (let t = Math.ceil(t0 / passo) * passo; t <= t1; t += passo) {
     s += `<text x='${X(t).toFixed(1)}' y='${H - 8}' fill='#7a8699' font-size='11' text-anchor='middle'>${fmtH(t)}</text>`;
   }
-  const cw = Math.max(2, (W - PL - PR) / vel.length * 0.6);
+  // Largura pelo DURADOR REAL do eixo: lacunas de tempo ficam vazias.
+  const per = m.periodo_ms || 1000;
+  const cw = Math.max(1.5, per / (t1 - t0) * (W - PL - PR) * 0.6);
   for (const v of vel) {
     const x = X(v.ini_ms + 500);
     const cor = v.c_micros >= v.o_micros ? "#2ecc71" : "#e74c3c";
@@ -387,6 +396,8 @@ function renderCandles(m) {
     const pts = serie.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
     s += `<polyline points='${pts}' fill='none' stroke='#58a6ff' stroke-width='1.6'/>`;
   }
+  s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
+       `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial</text>`;
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles 1 s e VWAP cumulativo'>${s}</svg>`;
 }
 
@@ -410,13 +421,16 @@ function renderVolLiq(m) {
     const x = X(v.ini_ms + 500);
     const hvol = v.vol_sats / vmax * (volBase - volTop - 6);
     s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${(volBase - hvol).toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hvol).toFixed(1)}' fill='#2c4a33'/>`;
-    const hliq = Math.abs(v.liq_sats) / lmax * ((H - PB - zeroLiq) - 4);
-    if (v.liq_sats >= 0) {
-      s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${(zeroLiq - hliq).toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hliq).toFixed(1)}' fill='#2ecc71'/>`;
-    } else {
-      s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${zeroLiq.toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hliq).toFixed(1)}' fill='#e74c3c'/>`;
+    // zero de saldo não vira barra positiva
+    if (v.liq_sats !== 0) {
+      const hliq = Math.abs(v.liq_sats) / lmax * ((H - PB - zeroLiq) - 4);
+      const cor = v.liq_sats > 0 ? "#2ecc71" : "#e74c3c";
+      const y = v.liq_sats > 0 ? zeroLiq - hliq : zeroLiq;
+      s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${y.toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hliq).toFixed(1)}' fill='${cor}'/>`;
     }
   }
+  s += `<text x='${PL}' y='${PT - 0}' fill='#7a8699' font-size='11'>` +
+       `volume do intervalo (bar) · saldo verde/vermelho; zero sem barra</text>`;
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='volume e saldo por intervalo'>${s}</svg>`;
 }
 
@@ -424,34 +438,49 @@ function renderPerfil(m) {
   const box = $("ch-perfil");
   let vp = m.volume_preco || [];
   if (!vp.length) return vazio(box, "sem volume processado ainda");
-  // Faixas de preço legíveis: agrupa ticks de 0,01 em bandas quando há
-  // muitos níveis (barras continuam alinhadas ao preço).
-  if (vp.length > 120) {
-    const passo = Math.ceil(vp.length / 120);
-    const bandas = [];
-    for (let i = 0; i < vp.length; i += passo) {
-      const grupo = vp.slice(i, i + passo);
-      const tot = grupo.reduce((a, p) => a + p.tot_sats, 0);
-      const buy = grupo.reduce((a, p) => a + p.buy_sats, 0);
-      const sell = grupo.reduce((a, p) => a + p.sell_sats, 0);
-      bandas.push({ preco: grupo[0].preco, preco_fim: grupo[grupo.length - 1].preco,
-                    tot_sats: tot, buy_sats: buy, sell_sats: sell });
-    }
-    vp = bandas;
+  // Bandas de LARGURA MONETÁRIA constante (0,05 USDT = 5 ticks de 0,01):
+  // posição pelo preço (lacunas de preço ficam vazias), rótulo e unidade
+  // identificados, e soma de volume/lados conferida antes de desenhar.
+  const TICK = 10000;          // 0,01 USDT
+  const BANDA = TICK * 5;      // 0,05 USDT
+  const mapa = new Map();
+  let soma_tot = 0, soma_buy = 0, soma_sell = 0;
+  for (const p of vp) {
+    const k = Math.floor(p.preco_micros / BANDA);
+    const e = mapa.get(k) || { k, tot_sats: 0, buy_sats: 0, sell_sats: 0 };
+    e.tot_sats += p.tot_sats;
+    e.buy_sats += p.buy_sats;
+    e.sell_sats += p.sell_sats;
+    mapa.set(k, e);
+    soma_tot += p.tot_sats;
+    soma_buy += p.buy_sats;
+    soma_sell += p.sell_sats;
   }
-  const W = 620, H = 430, PL = 84, PR = 14, PT = 12, PB = 26;
-  const vmax = Math.max(1, ...vp.map(p => p.tot_sats));
-  const rows = [...vp].reverse(); // preço mais alto em cima
-  const rowH = (H - PT - PB) / rows.length;
+  const bandas = [...mapa.values()].sort((a, b) => a.k - b.k);
+  const stot = bandas.reduce((a, b) => a + b.tot_sats, 0);
+  const sbuy = bandas.reduce((a, b) => a + b.buy_sats, 0);
+  const ssell = bandas.reduce((a, b) => a + b.sell_sats, 0);
+  if (stot !== soma_tot || sbuy !== soma_buy || ssell !== soma_sell) {
+    return vazio(box, "perfil: soma das faixas divergente — dados não exibidos");
+  }
+  const W = 620, H = 430, PL = 84, PR = 14, PT = 26, PB = 26;
+  const lo = bandas[0].k * BANDA;
+  const hi = bandas[bandas.length - 1].k * BANDA + BANDA;
+  const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
+  const rowH = BANDA / (hi - lo) * (H - PT - PB);
+  const vmax = Math.max(1, ...bandas.map(p => p.tot_sats));
   let s = "";
-  const passo = Math.max(1, Math.ceil(rows.length / 8));
-  for (let i = 0; i < rows.length; i += passo) {
-    const y = PT + i * rowH;
-    s += `<text x='${PL - 6}' y='${(y + rowH / 2 + 4).toFixed(1)}' fill='#7a8699' font-size='11' text-anchor='end'>${rows[i].preco}</text>`;
+  s += `<text x='${PL}' y='${PT - 12}' fill='#7a8699' font-size='11'>` +
+       `faixa de ${(BANDA / 1e6).toFixed(2)} USDT (5 ticks) · vol BTC · ` +
+       `■ compra ■ venda · máx ${(vmax / 1e8).toFixed(4)} BTC</text>`;
+  const passo = Math.max(1, Math.ceil(bandas.length / 8));
+  for (let i = 0; i < bandas.length; i += passo) {
+    const p = bandas[i];
+    s += `<text x='${PL - 6}' y='${(Y(p.k * BANDA) + rowH / 2 + 4).toFixed(1)}' ` +
+         `fill='#7a8699' font-size='11' text-anchor='end'>${(p.k * BANDA / 1e6).toFixed(2)}</text>`;
   }
-  for (let i = 0; i < rows.length; i++) {
-    const p = rows[i];
-    const y = PT + i * rowH;
+  for (const p of bandas) {
+    const y = Y(p.k * BANDA);
     const h = Math.max(1, rowH - 1);
     const wTot = p.tot_sats / vmax * (W - PL - PR);
     const wBuy = p.buy_sats / vmax * (W - PL - PR);
@@ -460,7 +489,6 @@ function renderPerfil(m) {
     s += `<rect x='${PL}' y='${y.toFixed(1)}' width='${wBuy.toFixed(1)}' height='${h.toFixed(1)}' fill='#2ecc71'/>`;
     s += `<rect x='${(PL + wBuy).toFixed(1)}' y='${y.toFixed(1)}' width='${wSell.toFixed(1)}' height='${h.toFixed(1)}' fill='#e74c3c'/>`;
   }
-  s += `<text x='${PL}' y='${H - 8}' fill='#7a8699' font-size='11'>compra | venda · máx ${(vmax / 1e8).toFixed(4)} BTC</text>`;
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='perfil de volume por preço'>${s}</svg>`;
 }
 
@@ -508,7 +536,26 @@ setInterval(atualizar, 150);
   try {
     if (!window.__TAURI__) return;
     const cfg = await invoke("mesa_config");
-    if (cfg && cfg.visao === "graficos") setVisao("graficos");
+    if (cfg && cfg.visao === "graficos") {
+      setVisao("graficos");
+      // janela estreita: leva os gráficos para a visão ao abrir
+      // (main é o container rolável; nada fica cortado fora da tela)
+      // main nasce escondido até a sessão carregar, e a janela pode ser
+      // redimensionada depois do load: a cada volta, confere tamanho
+      // atual e estado visível antes de rolar até os gráficos.
+      for (let i = 0; i < 150; i++) {
+        await new Promise(r => setTimeout(r, 150));
+        const el = document.getElementById("ch-candles");
+        const pn = $("painel");
+        if (window.innerWidth <= 1100
+            && pn.style.display !== "none"
+            && el && el.innerHTML) {
+          el.scrollIntoView({ block: "start" });
+          if (pn.scrollTop < 100) pn.scrollTop = pn.scrollHeight;
+          break;
+        }
+      }
+    }
     if (!cfg || !cfg.auto_troca) return;
     const [inv, val] = cfg.auto_troca;
     const espera = (ms) => new Promise(r => setTimeout(r, ms));

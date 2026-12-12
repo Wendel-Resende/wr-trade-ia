@@ -229,6 +229,40 @@ agressor, horários e ids vêm da fita.
   1500 PAUSADO, controles intactos); `pontos-151902Z-com-metricas.json`
   regenerado com a série.
 
+## Rodada corretiva visual (r6)
+
+- **Contrato da janela corrigido**: `renderVolLiq` usava `vol_sats`, que o
+  `estado_json` não enviava nas velas (só strings `*_btc`) — daí o NaN.
+  Agora as velas trazem `vol_sats`/`vol_buy_sats`/`vol_sell_sats` numéricos
+  para os gráficos; as tabelas seguem com as strings btc.
+- **Zero não vira barra**: saldo 0 do intervalo não desenha barra; sem
+  dados, o painel mostra estado claro (“sem volume/velas processadas”).
+- **Largura temporal real**: candles e barras dimensionados pelo durador
+  do eixo (`periodo_ms`); lacunas de tempo ficam vazias.
+- **Perfil com faixas de largura monetária constante** (0,05 USDT =
+  5 ticks de 0,01): posição pelo preço (lacunas de preço preservadas),
+  rótulo da faixa e unidade identificados, e soma de volume/lados
+  conferida em tela antes de desenhar (divergência = estado de erro).
+- **Sessão longa**: a série VWAP decima in-place (mantém forma e
+  extremos) acima de 8192 pontos; o acumulado da sessão vive em
+  `vwap_num/vwap_den` e nunca se perde; estado envia janela de 900
+  velas (gráfico de tempo legível). Teste com 8500 negócios: série com
+  teto, decimação gradual, acumulado exato.
+- **Faixa cortada acima da fita**: removida (sem padding-top na seção;
+  o título fixo não deixa linha espiar atrás).
+- **Janela estreita**: trilha auto de `main` colapsava a 0 quando as
+  outras trilhas consumiam a altura (linha dos gráficos com 2 px);
+  `min-height` forçado na linha, `main` rolável e a UI leva os gráficos
+  para a visão ao abrir em janela estreita. Controles fixos no topo.
+- **Verificações**: unit **19/19** (contrato numérico + sessão longa);
+  mesa **11/11**; regressões wt-core 11 blocos, livro 31/31,
+  negócios 16/16.
+- **Evidência r6** (área cliente, sem sobrescrever r5): 
+  `graficos-final-r6.png` (1520×940, fim, candles+VWAP+volume/saldo
+  com barras reais e perfil parcial rolável), `graficos-estreito-graficos-r6.png`
+  (980×720 rolado até os três gráficos, controles intactos, estado
+  válido 3006/3006 −5,50232 BTC).
+
 ## Limitações desta fatia
 
 - Somente replay gravado; leitura ao vivo e histórico não estão aqui.
