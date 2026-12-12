@@ -85,12 +85,15 @@ struct Metricas {
     vwap_den: i128, // Σ qtd_sats
     vol_preco: std::collections::BTreeMap<i64, (u64, u64, u64)>, // tick -> (tot, buy, sell) sats
     n_contados: u64,
+    /// Série cumulativa do VWAP: (instante, micros) após cada negócio
+    /// contado — cada ponto usa SOMENTE o que já foi processado.
+    vwap_serie: Vec<(i64, i64)>,
 }
 
 impl Metricas {
     fn novo(periodo_ms: i64) -> Self {
         Metricas { periodo_ms, candles: Default::default(), vwap_num: 0, vwap_den: 0,
-                   vol_preco: Default::default(), n_contados: 0 }
+                   vol_preco: Default::default(), n_contados: 0, vwap_serie: Vec::new() }
     }
 
     fn registrar(&mut self, n: &LinhaNegocio) {
@@ -115,6 +118,12 @@ impl Metricas {
         e.liq += delta;
         self.vwap_num += (n.preco_micros as i128) * (n.qtd_sats as i128);
         self.vwap_den += n.qtd_sats as i128;
+        if self.vwap_den > 0 {
+            self.vwap_serie.push((n.recep_ms, (self.vwap_num / self.vwap_den) as i64));
+            if self.vwap_serie.len() > 8192 {
+                self.vwap_serie.drain(..4096); // teto de memória em sessões longas
+            }
+        }
         let tick = n.preco_micros.div_euclid(10_000); // 0,01 USDT
         let v = self.vol_preco.entry(tick).or_insert((0, 0, 0));
         v.0 += n.qtd_sats;
@@ -486,7 +495,9 @@ fn estado_json(st: &EstadoFeed) -> Value {
         sessao.negocios.get(st.negocios_vistos - 1)
     };
     let agora_ms = st.instante_ms;
-    let velas: Vec<Value> = st.metricas.candles.iter().rev().take(12).rev()
+    // Velas COMPLETAS no estado: a tabela da UI mostra as últimas 12 e o
+    // gráfico de candles usa todas (só dados já processados).
+    let velas: Vec<Value> = st.metricas.candles.iter()
         .map(|(b, c)| {
             let parcial = agora_ms.map_or(true, |a| (b + 1) * st.metricas.periodo_ms > a);
             json!({
@@ -505,21 +516,36 @@ fn estado_json(st: &EstadoFeed) -> Value {
                 "parcial": parcial,
             })
         }).collect();
+    // Volume por preço completo (tabela fatia o top 10; perfil usa todos).
     let mut vp: Vec<(i64, (u64, u64, u64))> =
         st.metricas.vol_preco.iter().map(|(k, v)| (*k, *v)).collect();
-    vp.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(b.0.cmp(&a.0)));
-    vp.truncate(10);
+    vp.sort_by(|a, b| a.0.cmp(&b.0));
     let vol_preco: Vec<Value> = vp.iter().map(|(k, v)| json!({
         "preco_micros": k * 10_000,
         "preco": formatar_preco(k * 10_000).trim().to_string(),
         "vol_btc": btc_fmt(v.0),
         "compra_btc": btc_fmt(v.1),
         "venda_btc": btc_fmt(v.2),
+        "tot_sats": v.0, "buy_sats": v.1, "sell_sats": v.2,
     })).collect();
     let vwap_micros = if st.metricas.vwap_den > 0 {
         Some(st.metricas.vwap_num / st.metricas.vwap_den)
     } else {
         None
+    };
+    // Série do VWAP para o gráfico: reduzida a ~400 pontos para o estado
+    // (o headless `verificar` emite a série completa).
+    let serie_all = &st.metricas.vwap_serie;
+    let serie: Vec<[i64; 2]> = if serie_all.len() <= 400 {
+        serie_all.iter().map(|&(t, v)| [t, v]).collect()
+    } else {
+        let step = (serie_all.len() / 400).max(1);
+        let mut out: Vec<[i64; 2]> = (0..serie_all.len()).step_by(step)
+            .map(|i| [serie_all[i].0, serie_all[i].1]).collect();
+        if let Some(last) = serie_all.last() {
+            out.push([last.0, last.1]);
+        }
+        out
     };
     let saldo_compra = ultimo_neg.map(|n| n.saldo_compra_sats).unwrap_or(0);
     let saldo_venda = ultimo_neg.map(|n| n.saldo_venda_sats).unwrap_or(0);
@@ -572,6 +598,7 @@ fn estado_json(st: &EstadoFeed) -> Value {
             "vwap": vwap_micros.map(|x| formatar_preco(i64::try_from(x).unwrap_or(0)).trim().to_string()),
             "n_contados": st.metricas.n_contados,
             "velas": velas,
+            "vwap_serie": serie,
             "volume_preco": vol_preco,
         },
     })
@@ -787,9 +814,11 @@ fn mesa_passo(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
 /// Configuração para a UI: sequência automática de troca de sessão
 /// (--auto-troca INVALIDA,VALIDA) para verificar válida→inválida→válida
 /// na janela com o handler real do botão.
-fn mesa_config(auto: tauri::State<'_, Option<(String, String)>>) -> Value {
+fn mesa_config(auto: tauri::State<'_, Option<(String, String)>>,
+               visao: tauri::State<'_, String>) -> Value {
     let v = auto.inner().clone();
-    json!({ "auto_troca": v.map(|(a, b)| json!([a, b])) })
+    json!({ "auto_troca": v.map(|(a, b)| json!([a, b])),
+            "visao": visao.inner().clone() })
 }
 
 #[tauri::command]
@@ -886,6 +915,8 @@ fn modo_verificar(args: &[String]) -> ! {
                     "vol_preco": metricas.vol_preco.iter().map(|(k, v)| json!({
                         "tick": k, "tot_sats": v.0, "buy_sats": v.1, "sell_sats": v.2,
                     })).collect::<Vec<_>>(),
+                    "vwap_serie": metricas.vwap_serie.iter()
+                        .map(|&(t, v)| json!([t, v])).collect::<Vec<_>>(),
                 },
             }));
         }
@@ -924,6 +955,11 @@ fn main() {
     let parar = args.iter().position(|a| a == "--parar-em-linha")
         .and_then(|i| args.get(i + 1).cloned())
         .and_then(|s| s.parse::<usize>().ok());
+    // Visão inicial da UI (tabelas|gráficos) para evidência dos gráficos.
+    let visao = args.iter().position(|a| a == "--visao")
+        .and_then(|i| args.get(i + 1).cloned())
+        .filter(|v| v == "tabelas" || v == "graficos")
+        .unwrap_or_else(|| "tabelas".to_string());
     // Troca automática na janela (verificação válida→inválida→válida):
     // a UI dispara o handler real do botão nos dois passos.
     let auto_troca: Option<(String, String)> = args
@@ -960,6 +996,7 @@ fn main() {
             Ok(())
         })
         .manage(auto_troca)
+        .manage(visao)
         .invoke_handler(tauri::generate_handler![
             mesa_carregar,
             mesa_estado,
@@ -1290,6 +1327,39 @@ mod testes {
         let (_, bloqueios2) = carregar_sessao(dir2.to_str().unwrap()).unwrap();
         assert!(bloqueios2.iter().any(|m| m.contains("anterior ao último evento")),
                 "{bloqueios2:?}");
+    }
+
+    #[test]
+    fn vwap_serie_cumulativa_sem_futuro() {
+        let dir = sessao_sintetica("serie", &[
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.10000000", Some(false)),
+            trade(2, 2000, "90002.00", "0.30000000", Some(true)),
+            trade(2, 2100, "90002.00", "0.30000000", Some(true)), // reenvio
+            trade(3, 2600, "90001.00", "0.10000000", None),
+            json!({"tipo": "fim_coleta", "received_local_ms": 9000}),
+        ]);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        for _ in 0..3 {
+            cmd_passo(&mut st).unwrap();
+            tick(&mut st, Instant::now());
+        }
+        assert_eq!(st.metricas.vwap_serie.len(), 2, "reenvio não entra na série");
+        assert_eq!(st.metricas.vwap_serie[0].0, 1500);
+        assert_eq!(st.metricas.vwap_serie[1].0, 2000);
+        assert_eq!(st.metricas.vwap_serie[1].1,
+                   (st.metricas.vwap_num / st.metricas.vwap_den) as i64,
+                   "último ponto = VWAP cumulativo do instante");
+        cmd_passo(&mut st).unwrap(); // reenvio
+        tick(&mut st, Instant::now());
+        assert_eq!(st.metricas.vwap_serie.len(), 2);
+        cmd_passo(&mut st).unwrap(); // desconhecido entra
+        tick(&mut st, Instant::now());
+        assert_eq!(st.metricas.vwap_serie.len(), 3);
+        assert_eq!(st.metricas.vwap_serie[2].0, 2600);
+        let e = estado_json(&st);
+        assert_eq!(e["metricas"]["vwap_serie"].as_array().unwrap().len(), 3);
     }
 
     #[test]

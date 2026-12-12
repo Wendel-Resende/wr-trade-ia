@@ -201,13 +201,41 @@ agressor, horários e ids vêm da fita.
   15:19:57.934 e mesmo saldo); a vazão real depende da carga da
   máquina e não é prometida como velocidade efetiva.
 
+### Marco visual (gráficos reais) — sobre 289861d
+
+- **Gráficos integrados à mesa desktop offline** (SVG inline, sem
+  biblioteca nova, referência visual `Mesa-WR.html` sem dados dela):
+  candles 1 s com preço/tempo legíveis e VWAP cumulativo **até cada
+  instante** (série `(hora, micros)` por negócio contado; o ponto final
+  nunca aparece em pontos anteriores); volume e saldo por intervalo;
+  perfil de volume em barras alinhadas ao preço (comprado|vendido),
+  com bandas de 0,01 agregadas quando há muitos níveis.
+- **Alternância tabelas/gráficos** na barra de controles; detalhes
+  tabulares permanecem acessíveis (tabela fatia últimas 12 velas e top
+  10 por volume). Livro com melhores ofertas destacados e fita legível
+  mantidos nas duas visões.
+- **Tamanhos diferentes**: janela estreita (≤1100 px) empilha e rola o
+  main com controles fixos — nada cortado (captura 980×720).
+- **Motor único**: mesmos dados processados das tabelas; `--visao
+  graficos` abre já na visão de gráficos para evidência; período 1 s,
+  vela parcial em âmbar, pausa/passo/retomada/fim/troca inalterados.
+- **Verificações**: `vwap_serie` conferida contra cálculo independente
+  em 177/1500/3006 (comprimento = negócios contados; último ponto =
+  VWAP do instante — sem futuro); unitários **18/18** (série cumulativa
+  sem reenvio); mesa **11/11**; regressões wt-core 11 blocos, livro
+  31/31, negócios 16/16.
+- **Evidência**: `mesa-evidencia/graficos-final-r5.png` (1520×940, fim,
+  candles+VWAP+volume/saldo+perfil) e `graficos-1500-r5.png` (980×720,
+  1500 PAUSADO, controles intactos); `pontos-151902Z-com-metricas.json`
+  regenerado com a série.
+
 ## Limitações desta fatia
 
 - Somente replay gravado; leitura ao vivo e histórico não estão aqui.
-- Velas, VWAP e volume por preço são TABELAS, não gráficos; período fixo
-  em 1 s nesta fatia; volume por preço é histograma de ticks de 0,01 USDT,
-  não footprint. A prévia `Mesa-WR.html` segue como referência visual com
-  dados fictícios.
+- Gráficos são SVG inline (sem biblioteca): sem zoom/pan; perfil usa
+  bandas quando há muitos ticks de 0,01; período fixo 1 s; não é
+  footprint. A prévia `Mesa-WR.html` segue como referência visual com
+  dados fictícios (nada de dados dela nesta fatia).
 - Sem sinal de compra/venda nesta fatia (fora de escopo, por decisão).
 - A janela usa o WebView2 do sistema; o build não altera a instalação
   existente (app NSIS preservado).

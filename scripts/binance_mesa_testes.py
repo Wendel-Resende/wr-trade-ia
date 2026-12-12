@@ -461,6 +461,7 @@ def metricas_independentes(fita_ate: list[dict]) -> dict:
     candles: dict[int, dict] = {}
     vp: dict[int, list] = {}
     vnum = vden = n = 0
+    serie: list[tuple] = []
     vistos: set = set()
     for v in fita_ate:
         if v.get("tipo") != "trade":
@@ -497,8 +498,9 @@ def metricas_independentes(fita_ate: list[dict]) -> dict:
         elif m is False:
             e[1] += q
         n += 1
+        serie.append((int(v["received_local_ms"]), vnum // vden))
     return {"vwap_num": vnum, "vwap_den": vden, "n_contados": n,
-            "velas": candles, "vol_preco": vp}
+            "velas": candles, "vol_preco": vp, "serie": serie}
 
 
 def conferir_metricas(r: dict, fita: list[dict]):
@@ -516,6 +518,10 @@ def conferir_metricas(r: dict, fita: list[dict]):
         if esp_vm is not None and (gm.get("vwap_micros") is None
                                    or int(gm["vwap_micros"]) != esp_vm):
             return f"ponto {p['ponto']}: vwap_micros divergente"
+        serie_h = [tuple(x) for x in gm.get("vwap_serie", [])]
+        if serie_h != [tuple(x) for x in esp["serie"]]:
+            return (f"ponto {p['ponto']}: vwap_serie divergente "
+                    f"(len {len(serie_h)} != {len(esp['serie'])})")
         instante = max((int(v["received_local_ms"]) for v in fita[: int(p["ponto"])]
                         if isinstance(v.get("received_local_ms"), int)), default=None)
         for x in gm["velas"]:

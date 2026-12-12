@@ -35,8 +35,25 @@
   button.primary { border-color: var(--green); color: var(--green); }
   button.warn { border-color: var(--amber); color: var(--amber); }
   main { flex: 1; display: grid; grid-template-columns: 1.1fr 1fr;
-         grid-template-rows: minmax(0, 1fr) minmax(0, 320px);
+         grid-template-rows: minmax(0, 1fr) minmax(0, 360px);
          gap: 1px; background: var(--line); overflow: hidden; }
+  .linha2 { grid-column: 1 / -1; display: grid; grid-template-columns: 1.2fr 1fr;
+            gap: 1px; background: var(--line); overflow: hidden; min-height: 0; }
+  .linha2.graficos { grid-template-columns: 1.5fr 1fr 1fr; }
+  .linha2 > section { background: var(--panel2); overflow: auto; padding: 6px 10px;
+                      min-height: 0; }
+  .chart { width: 100%; height: calc(100% - 24px); min-height: 240px; }
+  .chart svg { display: block; width: 100%; height: 100%; }
+  .empty { display: grid; place-content: center; height: 100%; color: var(--dim);
+           text-align: center; padding: 10px; }
+  @media (max-width: 1100px) {
+    /* janela estreita: controles fixos fora do main; o conteúdo rola
+       para os gráficos manterem altura legível (nada cortado) */
+    main { grid-template-columns: 1fr; overflow: auto;
+           grid-template-rows: minmax(240px, 320px) minmax(200px, 260px) auto; }
+    .linha2 { grid-template-columns: 1fr; grid-template-rows: 300px 300px; }
+    .linha2.graficos { grid-template-columns: 1fr; grid-template-rows: 300px 300px 300px; }
+  }
   section { background: var(--panel2); overflow: auto; padding: 8px 12px; }
   h2 { font-size: 11px; color: var(--dim); text-transform: uppercase;
        letter-spacing: 1px; margin: 6px 0; }
@@ -101,6 +118,8 @@
     <option value="5000">50×</option>
     <option value="10000">100×</option>
   </select>
+  <button id="btn-tab" class="primary">tabelas</button>
+  <button id="btn-graf">gráficos</button>
 </div>
 <div id="bloqueio">
   <h1>SESSÃO BLOQUEADA — cotações não exibidas</h1>
@@ -121,6 +140,7 @@
       <tbody id="fita-corpo"></tbody>
     </table>
   </section>
+  <div id="linha2-tabelas" class="linha2">
   <section id="sec-velas">
     <h2>candles temporais OHLCV + saldo por intervalo (1 s) — fonte de horário: recepção local; vela parcial marcada</h2>
     <table id="velas">
@@ -143,6 +163,21 @@
       <tbody id="volpreco-corpo"></tbody>
     </table>
   </section>
+  </div>
+  <div id="linha2-graficos" class="linha2 graficos" style="display:none">
+    <section id="sec-candles">
+      <h2>candles 1 s + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)</h2>
+      <div class="chart" id="ch-candles"></div>
+    </section>
+    <section id="sec-volliq">
+      <h2>volume e saldo por intervalo (1 s)</h2>
+      <div class="chart" id="ch-volliq"></div>
+    </section>
+    <section id="sec-perfil">
+      <h2>perfil de volume por preço (ticks de 0,01 USDT)</h2>
+      <div class="chart" id="ch-perfil"></div>
+    </section>
+  </div>
 </main>
 <div class="aviso" id="aviso">
   Dados gravados (replay): processamento sequencial pela gravação, sem evento
@@ -277,7 +312,7 @@ async function atualizar() {
     const m = e.metricas || {};
     $("vwap").textContent = m.vwap || "—";
     $("vwap-n").textContent = m.n_contados === undefined ? "—" : m.n_contados;
-    $("velas-corpo").innerHTML = (m.velas || []).map(v => {
+    $("velas-corpo").innerHTML = (m.velas || []).slice(-12).map(v => {
       const liqcls = v.liq_sats < 0 ? "neg" : "pos";
       return `<tr><td class='txt'>${new Date(v.ini_ms).toISOString().slice(11, 23)}</td>`
         + `<td>${v.o}</td><td>${v.h}</td><td>${v.l}</td><td>${v.c}</td>`
@@ -285,10 +320,160 @@ async function atualizar() {
         + `<td class='${liqcls}'>${v.liq_btc}</td><td>${v.n}</td>`
         + `<td class='txt'>${v.parcial ? "<span class='parcial'>parcial</span>" : "fechada"}</td></tr>`;
     }).join("");
-    $("volpreco-corpo").innerHTML = (m.volume_preco || []).map(p =>
-      `<tr><td>${p.preco}</td><td>${p.vol_btc}</td><td>${p.compra_btc}</td><td>${p.venda_btc}</td></tr>`).join("");
+    $("volpreco-corpo").innerHTML = [...(m.volume_preco || [])]
+      .sort((a, b) => b.tot_sats - a.tot_sats).slice(0, 10)
+      .map(p => `<tr><td>${p.preco}</td><td>${p.vol_btc}</td><td>${p.compra_btc}</td><td>${p.venda_btc}</td></tr>`).join("");
+    e_ultimo = e;
+    if (visao === "graficos") renderGraficos(e);
   } catch (err) { /* janela fechando */ }
 }
+
+// ---- gráficos (SVG inline; mesmo motor, só dados já processados) ----
+let visao = "tabelas";
+let e_ultimo = null;
+
+const fmtH = (ms) => new Date(ms).toISOString().slice(11, 19);
+
+function vazio(box, txt) {
+  box.innerHTML = `<div class='empty'>${txt}</div>`;
+}
+
+function renderGraficos(e) {
+  const m = e.metricas || {};
+  const seguro = (fn, id) => {
+    try { fn(m); } catch (err) { vazio($(id), "erro ao desenhar: " + err); }
+  };
+  seguro(renderCandles, "ch-candles");
+  seguro(renderVolLiq, "ch-volliq");
+  seguro(renderPerfil, "ch-perfil");
+}
+
+function renderCandles(m) {
+  const box = $("ch-candles");
+  const vel = m.velas || [];
+  const serie = m.vwap_serie || [];
+  if (!vel.length) return vazio(box, "sem velas processadas ainda");
+  const W = 1000, H = 430, PL = 74, PR = 12, PT = 14, PB = 30;
+  const t0 = vel[0].ini_ms;
+  const t1 = Math.max(vel[vel.length - 1].ini_ms + 1000, t0 + 1000);
+  let lo = Infinity, hi = -Infinity;
+  for (const v of vel) { lo = Math.min(lo, v.l_micros); hi = Math.max(hi, v.h_micros); }
+  for (const s of serie) { lo = Math.min(lo, s[1]); hi = Math.max(hi, s[1]); }
+  const pad = (hi - lo) * 0.08 || 100000;
+  lo -= pad; hi += pad;
+  const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
+  const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
+  let s = "";
+  for (let i = 0; i <= 4; i++) {
+    const p = lo + (hi - lo) * i / 4;
+    s += `<line x1='${PL}' y1='${Y(p).toFixed(1)}' x2='${W - PR}' y2='${Y(p).toFixed(1)}' stroke='#1d2733'/>`;
+    s += `<text x='${PL - 6}' y='${(Y(p) + 4).toFixed(1)}' fill='#7a8699' font-size='12' text-anchor='end'>${(p / 1e6).toFixed(2)}</text>`;
+  }
+  const passo = Math.max(10000, Math.ceil((t1 - t0) / 6 / 10000) * 10000);
+  for (let t = Math.ceil(t0 / passo) * passo; t <= t1; t += passo) {
+    s += `<text x='${X(t).toFixed(1)}' y='${H - 8}' fill='#7a8699' font-size='11' text-anchor='middle'>${fmtH(t)}</text>`;
+  }
+  const cw = Math.max(2, (W - PL - PR) / vel.length * 0.6);
+  for (const v of vel) {
+    const x = X(v.ini_ms + 500);
+    const cor = v.c_micros >= v.o_micros ? "#2ecc71" : "#e74c3c";
+    s += `<line x1='${x.toFixed(1)}' y1='${Y(v.h_micros).toFixed(1)}' x2='${x.toFixed(1)}' y2='${Y(v.l_micros).toFixed(1)}' stroke='${cor}'/>`;
+    const yO = Y(v.o_micros), yC = Y(v.c_micros);
+    const top = Math.min(yO, yC), hgt = Math.max(1, Math.abs(yO - yC));
+    s += `<rect x='${(x - cw / 2).toFixed(1)}' y='${top.toFixed(1)}' width='${cw.toFixed(1)}' height='${hgt.toFixed(1)}' fill='${cor}'` +
+         (v.parcial ? ` stroke='#d29922' stroke-dasharray='3 2'` : "") + `/>`;
+  }
+  if (serie.length > 1) {
+    const pts = serie.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
+    s += `<polyline points='${pts}' fill='none' stroke='#58a6ff' stroke-width='1.6'/>`;
+  }
+  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles 1 s e VWAP cumulativo'>${s}</svg>`;
+}
+
+function renderVolLiq(m) {
+  const box = $("ch-volliq");
+  const vel = m.velas || [];
+  if (!vel.length) return vazio(box, "sem intervalos processados ainda");
+  const W = 620, H = 430, PL = 64, PR = 10, PT = 12, PB = 26;
+  const t0 = vel[0].ini_ms, t1 = Math.max(vel[vel.length - 1].ini_ms + 1000, t0 + 1000);
+  const vmax = Math.max(1, ...vel.map(v => v.vol_sats));
+  const lmax = Math.max(1, ...vel.map(v => Math.abs(v.liq_sats)));
+  const volTop = PT, volBase = PT + (H - PT - PB) * 0.55;
+  const zeroLiq = (volBase + H - PB) / 2;
+  const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
+  const bw = Math.max(2, (W - PL - PR) / vel.length * 0.7);
+  let s = "";
+  s += `<text x='${PL - 6}' y='${volTop + 10}' fill='#7a8699' font-size='11' text-anchor='end'>${(vmax / 1e8).toFixed(3)}</text>`;
+  s += `<line x1='${PL}' y1='${volBase}' x2='${W - PR}' y2='${volBase}' stroke='#1d2733'/>`;
+  s += `<line x1='${PL}' y1='${zeroLiq}' x2='${W - PR}' y2='${zeroLiq}' stroke='#1d2733'/>`;
+  for (const v of vel) {
+    const x = X(v.ini_ms + 500);
+    const hvol = v.vol_sats / vmax * (volBase - volTop - 6);
+    s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${(volBase - hvol).toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hvol).toFixed(1)}' fill='#2c4a33'/>`;
+    const hliq = Math.abs(v.liq_sats) / lmax * ((H - PB - zeroLiq) - 4);
+    if (v.liq_sats >= 0) {
+      s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${(zeroLiq - hliq).toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hliq).toFixed(1)}' fill='#2ecc71'/>`;
+    } else {
+      s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${zeroLiq.toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hliq).toFixed(1)}' fill='#e74c3c'/>`;
+    }
+  }
+  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='volume e saldo por intervalo'>${s}</svg>`;
+}
+
+function renderPerfil(m) {
+  const box = $("ch-perfil");
+  let vp = m.volume_preco || [];
+  if (!vp.length) return vazio(box, "sem volume processado ainda");
+  // Faixas de preço legíveis: agrupa ticks de 0,01 em bandas quando há
+  // muitos níveis (barras continuam alinhadas ao preço).
+  if (vp.length > 120) {
+    const passo = Math.ceil(vp.length / 120);
+    const bandas = [];
+    for (let i = 0; i < vp.length; i += passo) {
+      const grupo = vp.slice(i, i + passo);
+      const tot = grupo.reduce((a, p) => a + p.tot_sats, 0);
+      const buy = grupo.reduce((a, p) => a + p.buy_sats, 0);
+      const sell = grupo.reduce((a, p) => a + p.sell_sats, 0);
+      bandas.push({ preco: grupo[0].preco, preco_fim: grupo[grupo.length - 1].preco,
+                    tot_sats: tot, buy_sats: buy, sell_sats: sell });
+    }
+    vp = bandas;
+  }
+  const W = 620, H = 430, PL = 84, PR = 14, PT = 12, PB = 26;
+  const vmax = Math.max(1, ...vp.map(p => p.tot_sats));
+  const rows = [...vp].reverse(); // preço mais alto em cima
+  const rowH = (H - PT - PB) / rows.length;
+  let s = "";
+  const passo = Math.max(1, Math.ceil(rows.length / 8));
+  for (let i = 0; i < rows.length; i += passo) {
+    const y = PT + i * rowH;
+    s += `<text x='${PL - 6}' y='${(y + rowH / 2 + 4).toFixed(1)}' fill='#7a8699' font-size='11' text-anchor='end'>${rows[i].preco}</text>`;
+  }
+  for (let i = 0; i < rows.length; i++) {
+    const p = rows[i];
+    const y = PT + i * rowH;
+    const h = Math.max(1, rowH - 1);
+    const wTot = p.tot_sats / vmax * (W - PL - PR);
+    const wBuy = p.buy_sats / vmax * (W - PL - PR);
+    const wSell = p.sell_sats / vmax * (W - PL - PR);
+    s += `<rect x='${PL}' y='${y.toFixed(1)}' width='${wTot.toFixed(1)}' height='${h.toFixed(1)}' fill='#233041'/>`;
+    s += `<rect x='${PL}' y='${y.toFixed(1)}' width='${wBuy.toFixed(1)}' height='${h.toFixed(1)}' fill='#2ecc71'/>`;
+    s += `<rect x='${(PL + wBuy).toFixed(1)}' y='${y.toFixed(1)}' width='${wSell.toFixed(1)}' height='${h.toFixed(1)}' fill='#e74c3c'/>`;
+  }
+  s += `<text x='${PL}' y='${H - 8}' fill='#7a8699' font-size='11'>compra | venda · máx ${(vmax / 1e8).toFixed(4)} BTC</text>`;
+  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='perfil de volume por preço'>${s}</svg>`;
+}
+
+function setVisao(v) {
+  visao = v;
+  $("linha2-tabelas").style.display = v === "tabelas" ? "grid" : "none";
+  $("linha2-graficos").style.display = v === "graficos" ? "grid" : "none";
+  $("btn-tab").className = v === "tabelas" ? "primary" : "";
+  $("btn-graf").className = v === "graficos" ? "primary" : "";
+  if (e_ultimo) renderGraficos(e_ultimo);
+}
+$("btn-tab").onclick = () => setVisao("tabelas");
+$("btn-graf").onclick = () => setVisao("graficos");
 
 // Caminho real do botão “carregar sessão” (a troca automática da janela
 // usa o MESMO handler, com texto literal nos motivos).
@@ -323,6 +508,7 @@ setInterval(atualizar, 150);
   try {
     if (!window.__TAURI__) return;
     const cfg = await invoke("mesa_config");
+    if (cfg && cfg.visao === "graficos") setVisao("graficos");
     if (!cfg || !cfg.auto_troca) return;
     const [inv, val] = cfg.auto_troca;
     const espera = (ms) => new Promise(r => setTimeout(r, ms));
