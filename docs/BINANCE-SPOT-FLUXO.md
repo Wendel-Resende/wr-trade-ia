@@ -27,7 +27,19 @@ python scripts/binance_flow_check.py --raw data\binance\<sessao>\fita-raw.jsonl
 
 O passo 3 gera na pasta da gravação: `fita-normalizada.jsonl` (entrada do
 `wt_flow`), `normalizacao.json` (o que passou, o que foi para quarentena e
-por quê) e `verificacao.json` (conferência independente, veredito PASS/FAIL).
+por quê, incluindo a trilha de recepção local) e `verificacao.json`
+(conferência independente quadro a quadro: esperado e obtido lado a lado,
+veredito PASS, PASS_COM_NOTAS ou FAIL).
+
+Testes negativos offline (servidor WebSocket falso em localhost, sem internet):
+
+```powershell
+python scripts/binance_testes_negativos.py
+```
+
+Cobre falha ao reconectar, queda com retomada e IDs descontínuos, janela
+omitida no quadro e linha inválida na gravação, além da recusa de sobrescrever
+sessão existente.
 
 Passos separados, quando quiser inspecionar cada peça:
 
@@ -51,7 +63,7 @@ Get-Content -Encoding utf8 <fita.jsonl> | .\target\debug\wt_flow.exe
 | Preço | string decimal lida com exatidão inteira em milionésimos de USDT. A Binance manda 8 casas com zeros à direita; zeros além do tick são tolerados, precisão real além de milionésimos vai para quarentena. Tick do BTCUSDT: 0,01 USDT = 10 000 micros. |
 | Quantidade | satoshi (1 BTC = 100 000 000 satoshi), unidade explícita e exata para até 8 casas. Fração de BTC **não** é contrato. Limite do motor: `u32` satoshi ≈ 42,95 BTC por negócio. |
 | Agressor | marca `m` ("is the buyer the market maker?"): `m=true` → comprador é maker → agressor `sell`; `m=false` → comprador é taker → agressor `buy`; ausente → `unknown` (entra no volume, fora do saldo). **Nunca** inferido do preço ou da cor da vela. Campo `M` é "Ignore" na documentação da própria Binance e é descartado. |
-| Horários | `time_ms` = `T` (execução, UTC ms), `received_ms` = `E` (evento na Binance). O atraso `E - T` e a recepção local (`received_local_ms`) ficam medidos, não assumidos. Relógio local sem verificação NTP. |
+| Horários | `time_ms` = `T` (execução, UTC ms), `received_ms` = `E` (evento na Binance), `received_local_ms` (relógio local na recepção) formam a trilha de auditoria; os três ficam distintos no relatório de normalização. `E - T` é a diferença entre hora do evento e hora da execução na Binance, **não** é atraso de rede. `recepção local - E` é referência de recepção: o relógio local não é verificado por NTP e o valor não é, por si, causa comprovada de atraso nem de descalibração. |
 | Identificação e sequência | `trade_id`/`seq` = ID próprio do negócio (`t`). A Binance **não** publica garantia de sequência sem lacunas; saltos de `t` são listados no relatório e travam o replay no ponto exato. Nada é renumerado; duplicata idêntica passa adiante e o motor conta sem somar volume. |
 
 ## Evidência da primeira captura real (12/12/2026 12:23–12:25 UTC)
@@ -63,12 +75,51 @@ Sessão `capture-20261212T122358Z`, uma conexão, zero quedas:
 - Volumes conferidos com `Decimal` independente (mesma fronteira de janela):
   compra 162 896 000 sats, venda 784 348 000 sats, desconhecido 0
 - Janelas de 15 s e 60 s terminando no último quadro: conferidas, sem divergência
-- Atraso `E - T`: 0–1 ms (mediana 1 ms). Recepção local: ~4,8 s constantes,
-  explicados em grande parte por relógio local ~4 s adiantado face ao servidor
-  Binance (medido via endpoint público `/api/v3/time`, RTT ~1,5 s)
+- `E - T` (hora do evento menos hora da execução na Binance): 0–1 ms
+  (mediana 1 ms). Não é atraso de rede.
+- Recepção local menos `E`: ~4,8 s quase constantes. Uma medição pontual via
+  endpoint público `/api/v3/time` (RTT ~1,5 s) sugiu relógio local ~4 s
+  adiantado face ao servidor, o que é **hipótese coerente**, não causa
+  comprovada; a gravação preserva `T`, `E` e recepção local separados para
+  que isso possa ser reavaliado sem depender de nenhuma das hipóteses.
 - Replay anterior (WIN/WDO sintético) revalidado: 2 163 negócios e 146 quadros
   por ativo, byte a byte, sem regressão
 - Testes: 46 na lib (7 novos do conector) + 9 de integração, todos verdes
+
+## Rodada corretiva (mesma data, após revisão do PIT)
+
+1. **Verificação quadro a quadro sem PASS silencioso**: a conferência agora
+   exige janelas de 15 s e 60 s em cada ponto solicitado, compara horários
+   (alvo versus `as_of` real, com desvio registrado), volumes, acumulados,
+   preço último e hora do último negócio contra a fita bruta até aquele
+   ponto, e grava esperado e obtido no relatório. Saída incompleta de quadros,
+   ponto sem posição válida, erro de esquema, quarentena, queda registrada,
+   aviso de silêncio e replay travado impedem PASS limpo (vereditos
+   PASS_COM_NOTAS ou FAIL, com motivo).
+2. **Captura robusta**: `captura.json` é gravado em qualquer desfecho
+   (sucesso, falha de conexão, interrupção); tentativas limitadas com motivo
+   nos metadados; fita parcial preservada; sessão existente não é
+   sobrescrita (recusa com exit 2); queda é distinguida de silêncio, com aviso
+   quando o silêncio final não tem queda registrada por trás.
+3. **Contagem de lacunas**: `wt_binance` mostrava `ausentes + 1` quando o
+   campo já era a contagem de ausentes; corrigido e coberto pelos testes.
+4. **Trilha de auditoria T / E / recepção local**: a normalização registra o
+   atraso recepção local menos `E` dos negócios aceitos (estatísticas no
+   relatório); a quarentena continua fora da trilha.
+5. **Testes negativos offline** (`scripts/binance_testes_negativos.py`,
+   6 casos, todos em localhost): falha ao reconectar com metadados preservados;
+   queda com retomada e IDs saltados (lacuna real listada, replay trava no
+   ponto exato, sem PASS); IDs descontínuos direto na gravação; janela omitida
+   detectada; linha inválida com quarentena contada; recusa de sobrescrita.
+6. **Revalidação da sessão original** `capture-20261212T122358Z` com o
+   verificador novo: PASS quadro a quadro (5 pontos, 0 divergências). A
+   gravação crua original foi preservada; a verificação da primeira versão
+   ficou guardada como `verificacao-v1-da4373d.json`.
+
+Números de testes conferidos pelo resultado: `cargo test --locked -p wt-core`
+47 testes na lib (9 do conector) + 9 de integração, 0 falhas; replay
+WIN/WDO anterior revalidado (2 163 negócios e 146 quadros por ativo);
+6/6 casos negativos.
 
 ## Limitações (ditas antes de qualquer uso)
 

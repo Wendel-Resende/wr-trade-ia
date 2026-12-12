@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
 """Verificação independente da fita Binance Spot gravada e do replay no motor.
 
-Não usa a lógica Rust para calcular os valores esperados: faz a contagem com
+Não usa a lógica Rust para calcular os valores esperados: refaz as contas com
 `decimal.Decimal` direto sobre a gravação crua e compara com o que o motor
-(`wt_binance` + `wt_flow`) devolveu. Conferências:
+(`wt_binance` + `wt_flow`) devolveu, QUADRO A QUADRO:
 
 1. Integridade da gravação: linhas JSON válidas, esquema `@trade`, IDs sem
    salto (lacunas listadas, nunca renumeradas), duplicatas idênticas.
-2. Volumes por lado (compra/venda/desconhecido) em satoshi: totais e janelas
-   de 15 s e 60 s terminando no último quadro, com a mesma fronteira do motor
-   (intervalo aberto à esquerda, fechado à direita, sobre a hora de execução T).
-3. Replay: quadros do `wt_flow` comparados quadro a quadro com o cálculo
-   independente; volume acumulado, duplicatas e preço último.
-4. Atraso: E - T (execução -> evento Binance) e recepção local - E, com
-   mínimo/mediana/p95/máximo. Relógio local sem verificação NTP.
+2. Em cada ponto solicitado: volume acumulado, contagem, preço último, hora do
+   último negócio e janelas de 15 s e 60 s conferidos contra a fita BRUTA até
+   aquele ponto (mesma fronteira do motor: intervalo aberto à esquerda,
+   fechado à direita, sobre a hora de execução T). Esperado e obtido ficam no
+   relatório, lado a lado.
+3. Atrasos: diferença entre hora do evento e hora da execução na Binance (E-T)
+   e recepção local menos E. Nenhum dos dois é apresentado como atraso de rede
+   comprovado; relógio local sem verificação NTP.
+4. PASS só sai limpo sem erro de esquema, sem quarentena, sem queda de
+   conexão registrada, sem aviso de silêncio e sem saída incompleta de
+   qualquer processo. Qualquer um desses casos limita o veredito a
+   PASS_COM_NOTAS ou FAIL, com o motivo no relatório.
 
 Uso (PowerShell, na raiz do projeto):
     python scripts/binance_flow_check.py --raw data\\binance\\<sessao>\\fita-raw.jsonl
@@ -61,11 +66,7 @@ def dec_to_int(text: str, scale: int):
 
 
 def ler_raw(caminho: Path):
-    """Parseia a gravação crua. Devolve (negocios, problemas).
-
-    negócios: lista de dicts com t, T, E, price_micros, qty_sats, side, lag_local.
-    problemas: (linha, motivo) para o que não passou o esquema básico.
-    """
+    """Parseia a gravação crua. Devolve (negocios, problemas)."""
     negocios = []
     problemas = []
     with open(caminho, encoding="utf-8") as f:
@@ -94,7 +95,11 @@ def ler_raw(caminho: Path):
             except Exception as exc:
                 problemas.append((n, f"campos t/T/E: {exc}"))
                 continue
-            price = dec_to_int(str(payload["p"]), 6)
+            price = dec_to_int(str(payload["p"]), 8)
+            if price is not None and price % 100 != 0:
+                price = None  # precisão além de milionésimos
+            if price is not None:
+                price //= 100
             qty = dec_to_int(str(payload["q"]), 8)
             if price is None or qty is None:
                 problemas.append((n, "preço/quantidade fora da unidade"))
@@ -110,16 +115,26 @@ def ler_raw(caminho: Path):
     return negocios, problemas
 
 
-def volumes(negocios, fim_ms=None, duracao_ms=None):
-    """Volumes por lado em satoshi sobre negócios com T no intervalo
-    (fim - duração, fim] — mesma fronteira do motor. Duplicatas do mesmo ID
-    contam uma vez, como no motor."""
-    vol = {"buy": 0, "sell": 0, "unknown": 0}
+def dedup(negocios):
+    """Uma ocorrência por ID, na ordem de chegada (como o motor)."""
     vistos = set()
+    out = []
     for x in negocios:
         if x["t"] in vistos:
             continue
         vistos.add(x["t"])
+        out.append(x)
+    return out
+
+
+def volumes_ate(negocios, seq_limite, fim_ms=None, duracao_ms=None):
+    """Volumes por lado em satoshi sobre negócios com t <= seq_limite e,
+    opcionalmente, T no intervalo (fim - duração, fim] — mesma fronteira do
+    motor. Duplicatas contam uma vez."""
+    vol = {"buy": 0, "sell": 0, "unknown": 0}
+    for x in negocios:
+        if x["t"] > seq_limite:
+            continue
         if fim_ms is not None and not (fim_ms - duracao_ms < x["T"] <= fim_ms):
             continue
         vol[x["side"] or "unknown"] += x["qty"]
@@ -132,13 +147,13 @@ def continuity(negocios):
     for a, b in zip(ids, ids[1:]):
         if b > a + 1:
             lacunas.append({"de": a, "ate": b, "ausentes": b - a - 1})
-    vistos = {}
+    vistos = set()
     duplicadas = 0
     for x in negocios:
         if x["t"] in vistos:
             duplicadas += 1
         else:
-            vistos[x["t"]] = x
+            vistos.add(x["t"])
     return lacunas, duplicadas, ids
 
 
@@ -146,7 +161,7 @@ def colocar_quadros(fita, alvos_ms):
     """Posições de quadro seguras para o wt_flow sobre a fita já normalizada
     pelo Rust: um quadro com relógio F após o negócio i exige received_i <= F
     < received_{i+1} e F crescente. Sem posição válida para um alvo, o alvo é
-    pulado (registrado)."""
+    pulado (registrado; o veredito não pode sair PASS limpo com ponto pulado)."""
     quadros = []
     clock = -1
     pulados = []
@@ -193,17 +208,64 @@ def montar_entrada(fita, quadros, header):
     return linhas
 
 
+def esperado_para(fita, i, negocios):
+    """Esperado independente para o quadro na posição i: tudo que a gravação
+    crua tem até o negócio fita[i], com Decimal."""
+    seq = fita[i]["seq"]
+    vol = volumes_ate(negocios, seq)
+    ate = [x for x in negocios if x["t"] <= seq]
+    ultimo = ate[-1] if ate else None
+    return {
+        "seq_limite": seq,
+        "contagem": len(ate),
+        "volume": vol,
+        "preco_ultimo_micros": ultimo["price"] if ultimo else None,
+        "hora_ultimo_negocio_ms": ultimo["T"] if ultimo else None,
+    }
+
+
+def conferir_quadro(frame, esperado, negocios, as_of_ms):
+    """Compara um quadro do motor com o esperado, incluindo janelas 15/60 s.
+    Devolve a lista de divergências (vazia = quadro confere)."""
+    div = []
+
+    def cmp(nome, obtido, esper):
+        if obtido != esper:
+            div.append({"item": nome, "obtido": obtido, "esperado": esper})
+
+    acc = frame.get("accumulated") or {}
+    cmp("acumulado.compra_sats", acc.get("buy"), esperado["volume"]["buy"])
+    cmp("acumulado.venda_sats", acc.get("sell"), esperado["volume"]["sell"])
+    cmp("acumulado.desconhecido_sats", acc.get("unknown"), esperado["volume"]["unknown"])
+    cmp("contagem.aceitos", frame.get("accepted"), esperado["contagem"])
+    cmp("preco_ultimo_micros", frame.get("last_price_micros"), esperado["preco_ultimo_micros"])
+    cmp("hora_ultimo_negocio_ms", frame.get("last_trade_ms"), esperado["hora_ultimo_negocio_ms"])
+    for janela in JANELAS_MS:
+        w = next((w for w in frame.get("windows", [])
+                  if w.get("duration_ms") == janela), None)
+        if w is None:
+            div.append({"item": f"janela_{janela}.omitida", "obtido": None,
+                        "esperado": "quadro deveria conter a janela"})
+            continue
+        vol = volumes_ate(negocios, esperado["seq_limite"],
+                          fim_ms=as_of_ms, duracao_ms=janela)
+        cmp(f"janela_{janela}.compra", (w.get("volume") or {}).get("buy"), vol["buy"])
+        cmp(f"janela_{janela}.venda", (w.get("volume") or {}).get("sell"), vol["sell"])
+        cmp(f"janela_{janela}.desconhecido", (w.get("volume") or {}).get("unknown"), vol["unknown"])
+    return div
+
+
 def rodar(cmd, entrada: str):
     proc = subprocess.run(cmd, input=entrada.encode("utf-8"),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    return proc.returncode, proc.stdout.decode("utf-8", "replace"), proc.stderr.decode("utf-8", "replace")
+    return (proc.returncode, proc.stdout.decode("utf-8", "replace"),
+            proc.stderr.decode("utf-8", "replace"))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--raw", required=True, help="fita-raw.jsonl da captura")
     parser.add_argument("--sessao", default=None, help="session da fita (padrão: nome da pasta)")
-    parser.add_argument("--keep-temp", action="store_true")
     args = parser.parse_args()
 
     raw_path = Path(args.raw)
@@ -214,10 +276,20 @@ def main() -> int:
     sessao = args.sessao or pasta.name
 
     negocios, problemas = ler_raw(raw_path)
+    negocios = dedup(negocios)
     if not negocios:
         print("gravação sem negócios válidos", file=sys.stderr)
         return 1
     lacunas, duplicadas, ids = continuity(negocios)
+
+    # metadados da captura, quando existirem ao lado da gravação
+    captura_meta = {}
+    meta_path = pasta / "captura.json"
+    if meta_path.exists():
+        try:
+            captura_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            captura_meta = {"erro_leitura": "captura.json"}
 
     # ---- normalização com o binário Rust
     fita_path = pasta / "fita-normalizada.jsonl"
@@ -234,66 +306,67 @@ def main() -> int:
     linhas_fita = fita_path.read_text(encoding="utf-8").splitlines()
     header = json.loads(linhas_fita[0])
     fita = [json.loads(l) for l in linhas_fita[1:]]
-    if not fita:
-        print("fita normalizada vazia: nada a reproduzir", file=sys.stderr)
-        return 1
-    alvos = [fita[0]["time_ms"] + j * 15_000 for j in (1, 2, 3, 4)]
-    quadros, pulados = colocar_quadros(fita, alvos)
-    entrada = "\n".join(montar_entrada(fita, quadros, header)) + "\n"
-    rc, out, err = rodar([str(APP_FLOW)], entrada)
-    frames = [json.loads(l) for l in out.splitlines() if l.strip()]
-    replay_travado = None
-    if rc != 0:
-        replay_travado = err.strip()
-        print(f"wt_flow travou ({rc}): {err.strip()}", file=sys.stderr)
-        print("nota: lacuna de IDs trava o replay no ponto exato; nada é renumerado.",
-              file=sys.stderr)
-
-    # ---- conferências
     divergencias = []
-    if replay_travado:
-        divergencias.append({"item": "replay", "motor": replay_travado,
-                             "independente": "conclusão esperada com lacuna de IDs"})
+    pontos = []
+    pulados = []
+    replay_travado = None
+    if not fita:
+        divergencias.append({"item": "fita", "obtido": "vazia",
+                             "esperado": "ao menos um negócio normalizado"})
+    else:
+        alvos = [fita[0]["time_ms"] + j * 15_000 for j in (1, 2, 3, 4)]
+        quadros, pulados = colocar_quadros(fita, alvos)
+        entrada = "\n".join(montar_entrada(fita, quadros, header)) + "\n"
+        rc, out, err = rodar([str(APP_FLOW)], entrada)
+        frames = [json.loads(l) for l in out.splitlines() if l.strip()]
+        if rc != 0:
+            replay_travado = err.strip()
+            print(f"wt_flow travou ({rc}): {replay_travado}", file=sys.stderr)
+            print("nota: lacuna de IDs trava o replay no ponto exato; nada é renumerado.",
+                  file=sys.stderr)
+        if len(frames) != len(quadros):
+            divergencias.append({
+                "item": "quadros.saida_incompleta",
+                "obtido": len(frames), "esperado": len(quadros)})
+        for q, frame in zip(quadros, frames):
+            esperado = esperado_para(fita, q["pos"], negocios)
+            div = conferir_quadro(frame, esperado, negocios, q["as_of_ms"])
+            if div:
+                divergencias.extend({**d, "quadro_as_of_ms": q["as_of_ms"]} for d in div)
+            pontos.append({
+                "alvo_ms": q["alvo_ms"],
+                "as_of_ms": q["as_of_ms"],
+                "desvio_ms": (q["as_of_ms"] - q["alvo_ms"]) if q["alvo_ms"] else None,
+                "esperado": esperado,
+                "obtido": {
+                    "accumulated": frame.get("accumulated"),
+                    "accepted": frame.get("accepted"),
+                    "duplicates": frame.get("duplicates"),
+                    "last_price_micros": frame.get("last_price_micros"),
+                    "last_trade_ms": frame.get("last_trade_ms"),
+                    "windows": [{"duration_ms": w.get("duration_ms"),
+                                 "volume": w.get("volume")}
+                                for w in frame.get("windows", [])],
+                },
+                "divergencias": div,
+            })
+        for alvo in pulados:
+            divergencias.append({
+                "item": "quadro.ponto_nao_verificado", "obtido": None,
+                "esperado": f"ponto {alvo} sem posição de quadro válida"})
 
-    def conferir(nome, obtido, esperado):
-        ok = obtido == esperado
-        if not ok:
-            divergencias.append({"item": nome, "motor": obtido, "independente": esperado})
-        return ok
+    # ---- contagens entre gravação crua, normalização e motor
+    def conferir(nome, obtido, esper):
+        if obtido != esper:
+            divergencias.append({"item": nome, "obtido": obtido, "esperado": esper})
 
-    # 1. quadros finais x cálculo independente
-    fim = negocios[-1]["T"]
-    if not frames:
-        frames = [None]
-    frame_final = frames[-1]
-    if frame_final is None:
-        frame_final = {"accumulated": {"buy": 0, "sell": 0, "unknown": 0},
-                       "accepted": 0, "duplicates": 0, "last_price_micros": 0,
-                       "windows": [], "as_of_ms": 0}
-    conferir("acumulado.compra_sats", frame_final["accumulated"]["buy"],
-             volumes(negocios)["buy"])
-    conferir("acumulado.venda_sats", frame_final["accumulated"]["sell"],
-             volumes(negocios)["sell"])
-    conferir("acumulado.desconhecido_sats", frame_final["accumulated"]["unknown"],
-             volumes(negocios)["unknown"])
-    conferir("aceitos", frame_final["accepted"], report["emitidos"])
-    conferir("duplicatas_motor", frame_final["duplicates"], report["duplicatas"])
-    conferir("preco_ultimo_micros", frame_final["last_price_micros"], negocios[-1]["price"])
-    for janela in JANELAS_MS:
-        w = next((w for w in frame_final["windows"] if w["duration_ms"] == janela), None)
-        if w is None:
-            continue
-        v = volumes(negocios, fim_ms=frame_final["as_of_ms"], duracao_ms=janela)
-        conferir(f"janela_{janela}.compra", w["volume"]["buy"], v["buy"])
-        conferir(f"janela_{janela}.venda", w["volume"]["sell"], v["sell"])
-        conferir(f"janela_{janela}.desconhecido", w["volume"]["unknown"], v["unknown"])
+    conferir("ids.distintos_vs_lidas", len(ids), len(negocios))
+    conferir("normalizacao.linhas", report["linhas_raw"],
+             len(negocios) + len(problemas))
+    if fita:
+        conferir("fita.linhas", len(fita), report["emitidos"] + report["duplicatas"])
 
-    # 2. contagens entre gravação crua, normalização e motor
-    conferir("fita.linhas", len(fita), report["emitidos"] + report["duplicatas"])
-    conferir("normalizacao.linhas", report["linhas_raw"], len(negocios) + len(problemas))
-    conferir("aceitos_vs_ids_distintos", frame_final["accepted"], len(ids))
-
-    # 3. atrasos
+    # ---- atrasos e recepção (sem atribuir causa comprovada)
     latencias = [x["E"] - x["T"] for x in negocios]
     lags_locais = [x["lag_local"] for x in negocios if x["lag_local"] is not None]
 
@@ -303,15 +376,44 @@ def main() -> int:
         return {"min": min(vals), "mediana": int(statistics.median(vals)),
                 "p95": pct(vals, 95), "max": max(vals)}
 
+    # ---- veredito sem PASS silencioso
+    notas = []
+    if problemas:
+        notas.append(f"{len(problemas)} linha(s) com erro de esquema na gravação crua")
+    if report.get("quarentenados"):
+        notas.append(f"{report['quarentenados']} negócio(s) em quarentena na normalização")
+    if report.get("lacunas_ids"):
+        notas.append("lacuna(s) de IDs na gravação")
+    quedas = captura_meta.get("quedas") or []
+    if quedas:
+        notas.append(f"{len(quedas)} queda(s) de conexão registrada(s) na captura")
+    if captura_meta.get("aviso_silencio_final"):
+        notas.append(captura_meta["aviso_silencio_final"])
+    if captura_meta.get("falha"):
+        notas.append(f"captura incompleta: {captura_meta['falha']}")
+    if replay_travado:
+        notas.append(f"replay travado: {replay_travado}")
+    if pulados:
+        notas.append(f"{len(pulados)} ponto(s) solicitado(s) sem quadro")
+
+    if divergencias:
+        veredito = "FAIL"
+    elif notas:
+        veredito = "PASS_COM_NOTAS"
+    else:
+        veredito = "PASS"
+
     resultado = {
-        "replay_travado": replay_travado,
+        "veredito": veredito,
+        "notas": notas,
+        "divergencias": divergencias,
         "sessao": sessao,
         "arquivo_raw": str(raw_path),
         "fonte": "Binance Spot BTCUSDT, dados públicos (data-stream.binance.vision)",
         "unidades": {"preco": "milionésimos de USDT", "quantidade": "satoshi (1e-8 BTC)"},
         "contagens": {
             "linhas_raw": report["linhas_raw"],
-            "negocios_validos": len(negocios),
+            "negocios_validos_distintos": len(ids),
             "emitidos": report["emitidos"],
             "duplicatas": report["duplicatas"],
             "quarentenados": report["quarentenados"],
@@ -320,29 +422,37 @@ def main() -> int:
         "ids": {"primeiro": ids[0], "ultimo": ids[-1], "distintos": len(ids),
                 "lacunas": lacunas},
         "volume_sats": {
-            "compra": volumes(negocios)["buy"],
-            "venda": volumes(negocios)["sell"],
-            "desconhecido": volumes(negocios)["unknown"],
-            "total": sum(volumes(negocios).values()),
+            "compra": volumes_ate(negocios, ids[-1])["buy"],
+            "venda": volumes_ate(negocios, ids[-1])["sell"],
+            "desconhecido": volumes_ate(negocios, ids[-1])["unknown"],
+            "total": sum(volumes_ate(negocios, ids[-1]).values()),
         },
-        "janela_final_sats": {
-            str(j): volumes(negocios, fim_ms=frame_final["as_of_ms"], duracao_ms=j)
-            for j in JANELAS_MS
+        "pontos_verificados": pontos,
+        "atraso_evento_menos_execucao_E_menos_T": {
+            **resumo(latencias),
+            "nota": "diferença entre hora do evento e hora da execução na Binance; "
+                    "não é atraso de rede",
         },
-        "atraso_evento_execucao_ms_E_menos_T": resumo(latencias),
-        "atraso_recepcao_local_ms": resumo(lags_locais),
-        "nota_relogio": "relógio local sem verificação NTP; usado só como referência de recepção",
-        "quadros_replay": [{"as_of_ms": q["as_of_ms"], "alvo_ms": q["alvo_ms"]} for q in quadros],
-        "alvos_pulados": pulados,
-        "divergencias": divergencias,
-        "veredito": "PASS" if not divergencias and not lacunas else
-                    ("PASS_COM_NOTAS" if not divergencias else "FAIL"),
+        "recepcao_local_menos_E": {
+            **(resumo(lags_locais) or {}),
+            "nota": "relógio local sem verificação NTP; referência de recepção, "
+                    "não causa comprovada de atraso nem de descalibração",
+            "normalizacao": report.get("recebimento_local"),
+        },
+        "captura": {k: captura_meta.get(k)
+                    for k in ("inicio_utc", "fim_utc", "duracao_ms", "mensagens",
+                              "conexoes_tentadas", "conexoes_estabelecidas",
+                              "quedas", "silencio_final_ms", "maior_silencio_ms",
+                              "aviso_silencio_final", "falha")
+                    if k in captura_meta},
     }
     saida = pasta / "verificacao.json"
     saida.write_text(json.dumps(resultado, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps(resultado, ensure_ascii=False, indent=2))
+    print(json.dumps({k: resultado[k] for k in
+                      ("veredito", "notas", "divergencias", "contagens", "ids")},
+                     ensure_ascii=False, indent=2))
     print(f"\nverificacao.json gravado em {saida}")
-    return 0 if resultado["veredito"] != "FAIL" else 1
+    return 0 if veredito != "FAIL" else 1
 
 
 if __name__ == "__main__":

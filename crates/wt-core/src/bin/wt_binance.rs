@@ -73,9 +73,9 @@ fn normalize(args: &[String]) -> ExitCode {
         match normalizer.push_line(idx + 1, line) {
             LineOutcome::Emitted { trade, gap_after } => {
                 if let Some((from, to, missing)) = gap_after {
+                    // `missing` já é a contagem de IDs ausentes (to - from - 1).
                     eprintln!(
-                        "aviso: lacuna de IDs entre {from} e {to} ({} IDs ausentes) antes da linha {}",
-                        missing + 1,
+                        "aviso: lacuna de IDs entre {from} e {to} ({missing} IDs ausentes) antes da linha {}",
                         idx + 1
                     );
                 }
@@ -95,6 +95,7 @@ fn normalize(args: &[String]) -> ExitCode {
     if let Err(e) = fs::write(&out_path, tape) {
         return fail(&format!("escrita de {}: {e}", out_path));
     }
+    let local_stats = local_reception_stats(&normalizer.local_lags);
     let report = serde_json::json!({
         "arquivo_raw": raw_path,
         "arquivo_fita": out_path,
@@ -111,6 +112,7 @@ fn normalize(args: &[String]) -> ExitCode {
         "lacunas_ids": normalizer.gaps.iter().map(|(a, b, m)| {
             serde_json::json!({"de": a, "ate": b, "ausentes": m})
         }).collect::<Vec<_>>(),
+        "recebimento_local": local_stats,
         "nota_unidades": {
             "preco": "milionésimos de USDT",
             "quantidade": "satoshi (1 BTC = 100000000 satoshi); fração de BTC não é contrato",
@@ -135,6 +137,35 @@ fn normalize(args: &[String]) -> ExitCode {
         normalizer.gaps.len()
     );
     ExitCode::SUCCESS
+}
+
+/// Estatísticas do atraso recepção local - hora do evento (E).
+/// Referência de auditoria: relógio local sem verificação NTP; não é, por si,
+/// causa comprovada de atraso de rede nem de descalibração do relógio.
+fn local_reception_stats(lags: &[i64]) -> serde_json::Value {
+    if lags.is_empty() {
+        return serde_json::json!({
+            "valores": 0,
+            "nota": "gravação sem received_local_ms; sem referência de recepção local"
+        });
+    }
+    let mut sorted = lags.to_vec();
+    sorted.sort_unstable();
+    let n = sorted.len();
+    let pct = |p: f64| -> i64 {
+        let k = ((p / 100.0) * (n as f64 - 1.0)).round() as usize;
+        sorted[k.min(n - 1)]
+    };
+    let sum: i64 = sorted.iter().sum();
+    serde_json::json!({
+        "valores": n,
+        "min_ms": sorted[0],
+        "mediana_ms": pct(50.0),
+        "p95_ms": pct(95.0),
+        "max_ms": sorted[n - 1],
+        "media_ms": sum / n as i64,
+        "nota": "atraso recepção local menos hora do evento (E); relógio local sem verificação NTP, usado só como referência de recepção"
+    })
 }
 
 fn main() -> ExitCode {

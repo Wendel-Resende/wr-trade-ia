@@ -195,6 +195,11 @@ pub struct Normalizer {
     pub duplicates: u64,
     pub quarantined: Vec<Quarantined>,
     pub gaps: Vec<(u64, u64, u64)>,
+    /// Atraso recepção local menos hora do evento (E), quando a gravação traz
+    /// `received_local_ms`. Referência de recepção: o relógio local não é
+    /// verificado por NTP e este valor não é, por si, causa comprovada de
+    /// atraso de rede nem de descalibração.
+    pub local_lags: Vec<i64>,
 }
 
 impl Normalizer {
@@ -209,6 +214,7 @@ impl Normalizer {
             duplicates: 0,
             quarantined: Vec::new(),
             gaps: Vec::new(),
+            local_lags: Vec::new(),
         }
     }
 
@@ -243,7 +249,7 @@ impl Normalizer {
     fn push_payload(
         &mut self,
         line_no: usize,
-        _received_local_ms: Option<i64>,
+        received_local_ms: Option<i64>,
         p: TradePayload,
     ) -> LineOutcome {
         let TradePayload { e, E, s, t, p: price_s, q: qty_s, T, m, .. } = p;
@@ -360,6 +366,9 @@ impl Normalizer {
         self.last_time = Some(trade_ms);
         self.last_received = Some(event_ms);
         self.emitted += 1;
+        if let Some(local) = received_local_ms {
+            self.local_lags.push(local - event_ms);
+        }
         let trade = NormalizedTrade {
             trade_id: t.to_string(),
             seq: t,
@@ -473,6 +482,19 @@ mod testes {
             _ => panic!("esperava emitido"),
         }
         assert_eq!(n.emitted, 3);
+    }
+
+    #[test]
+    fn trilha_de_recepcao_local_registrada() {
+        let mut n = Normalizer::new(opts());
+        // raw() grava received_local_ms = E + 5 -> atraso de referência 5 ms.
+        n.push_line(1, &raw(1, 1_000, 1_000, "90000.00", "0.001", Some(true)));
+        n.push_line(2, &raw(2, 2_000, 2_000, "90000.01", "0.001", Some(false)));
+        assert_eq!(n.local_lags, vec![5, 5]);
+        // Quarentena não entra na trilha (só negócios aceitos).
+        let mut n2 = Normalizer::new(opts());
+        n2.push_line(1, "{\"received_local_ms\":9,\"raw\":{\"e\":\"depthUpdate\",\"E\":1,\"s\":\"BTCUSDT\",\"t\":1,\"p\":\"1.00\",\"q\":\"1\",\"T\":1}}");
+        assert!(n2.local_lags.is_empty());
     }
 
     #[test]
