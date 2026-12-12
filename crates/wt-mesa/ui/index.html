@@ -68,6 +68,7 @@
   <span class="chip">origem <b id="origem">—</b></span>
   <span class="chip">símbolo <b id="simbolo">—</b></span>
   <span class="chip">relógio <b id="relogio">—</b></span>
+  <span class="chip">ref <b id="ref-rel">—</b></span>
   <span class="chip">progresso <b id="progresso">—</b></span>
   <span id="estado" class="badge ressinc">sem sessão</span>
   <span class="chip">idade prof. <b id="idade">—</b></span>
@@ -173,6 +174,11 @@ async function atualizar() {
       $("painel").style.display = "none";
       $("bloqueio").style.display = "block";
       $("motivos").innerHTML = (e.motivos || []).map(m => `<li>${m}</li>`).join("");
+      // cabeçalho sem dados antigos: tudo volta a "—"
+      for (const id of ["pasta", "origem", "simbolo", "relogio", "progresso",
+                        "idade", "ultneg", "bolsa", "saldo", "ref-rel"]) {
+        $(id).textContent = "—";
+      }
       badgeEstado("bloqueada");
       return;
     }
@@ -183,6 +189,7 @@ async function atualizar() {
     $("origem").textContent = e.sessao.origem;
     $("simbolo").textContent = e.sessao.simbolo;
     $("relogio").textContent = e.relogio_utc || "—";
+    $("ref-rel").textContent = e.relogio_ref || "—";
     $("progresso").textContent = `${e.progresso.processado}/${e.progresso.total} (${e.progresso.pct}%)`
       + (e.progresso.terminou ? " · fim" : e.pausado ? " · PAUSADO" : "");
     const q = e.quadro || {};
@@ -229,7 +236,7 @@ setInterval(atualizar, 150);
   try {
     if (!window.__TAURI__) return;
     const e = await invoke("mesa_estado");
-    if (!e.sessao) {
+    if (!e.sessao && !e.bloqueado && !e.carga_requisitada) {
       await invoke("mesa_carregar", { pasta: $("inp-pasta").value });
     }
   } catch (err) { /* janela fechando */ }

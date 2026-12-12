@@ -368,7 +368,8 @@ def sessao_sintetica_saldos(outdir: Path) -> Path:
         "\n".join(json.dumps(l) for l in linhas) + "\n", encoding="utf-8")
     (pasta / "captura.json").write_text(json.dumps({
         "inicio_ms": 1000, "fim_coleta_ms": 9000, "duracao_ms": 8000,
-        "mensagens": len(linhas), "depths": 0, "trades": 6, "snapshots": 1}),
+        "mensagens": 7,  # contrato: depths + trades + snapshots (auditoria fora)
+        "depths": 0, "trades": 6, "snapshots": 1}),
         encoding="utf-8")
     return pasta
 

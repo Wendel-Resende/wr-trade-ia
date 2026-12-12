@@ -49,6 +49,7 @@ struct LinhaNegocio {
     recep_ms: i64,
     saldo_compra_sats: u64, // acumulado até e incluindo este negócio
     saldo_venda_sats: u64,
+    conta: bool, // false = reenvio exato (entra na fita, fora do saldo/métrica)
 }
 
 struct SessaoCarregada {
@@ -71,6 +72,7 @@ struct EstadoFeed {
     base_evento_ms: Option<i64>,
     pausado: bool,
     passo_pendente: bool,
+    carga_requisitada: bool, // --carregar explícito: auto-carga da UI não substitui
     velocidade_pct: i64, // 100 = tempo real; 1000 = 10x
     parar_em: Option<usize>, // pausa automática nesta linha (evidência)
     terminou: bool,
@@ -89,6 +91,7 @@ impl EstadoFeed {
             base_evento_ms: None,
             pausado: false,
             passo_pendente: false,
+            carga_requisitada: false,
             velocidade_pct: 1000,
             parar_em: None,
             terminou: false,
@@ -156,6 +159,16 @@ fn validar_sessao(fita: &[Value], meta: &Value) -> Vec<String> {
     let tem_fim = fita.iter().any(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("fim_coleta"));
     if !tem_fim {
         motivos.push("fita sem fim_coleta: sessão incompleta ou truncada".into());
+    } else {
+        let n_fim = fita.iter()
+            .filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("fim_coleta")).count();
+        if n_fim != 1 {
+            motivos.push(format!("fim_coleta: {} linhas na fita (contrato: 1)", n_fim));
+        }
+        let ultima = fita.last().and_then(|v| v.get("tipo")).and_then(|t| t.as_str());
+        if ultima != Some("fim_coleta") {
+            motivos.push("fim_coleta não é terminal: a última linha da fita não é fim_coleta".into());
+        }
     }
     let snapshots = fita.iter()
         .filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("snapshot")).count();
@@ -183,7 +196,8 @@ fn validar_sessao(fita: &[Value], meta: &Value) -> Vec<String> {
     if meta.get("intervalo_invalido_aberto").is_some() {
         motivos.push("sessão terminou sem recuperação confirmada (intervalo inválido aberto)".into());
     }
-    // Contagens brutas: fita x metadados.
+    // Contagens brutas: fita x metadados (mensagens pelo contrato
+    // depths + trades + snapshots; linhas de auditoria e fim_coleta fora).
     let d_fit = fita.iter().filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("depth")).count();
     let t_fit = fita.iter().filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("trade")).count();
     for (campo, na_fita) in [("depths", d_fit), ("trades", t_fit), ("snapshots", snapshots)] {
@@ -191,6 +205,12 @@ fn validar_sessao(fita: &[Value], meta: &Value) -> Vec<String> {
             if m as usize != na_fita {
                 motivos.push(format!("contagem divergente ({campo}): fita={na_fita} metadados={m}"));
             }
+        }
+    }
+    if let Some(m) = meta.get("mensagens").and_then(|x| x.as_i64()) {
+        let contrato = (d_fit + t_fit + snapshots) as i64;
+        if m != contrato {
+            motivos.push(format!("contagem divergente (mensagens): meta={m} contrato depth+trade+snapshot={contrato}"));
         }
     }
     motivos
@@ -250,7 +270,7 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
             Some(Value::Bool(b)) => Some(*b),
             _ => None,
         };
-        let preco = parse_preco_micros(p_str).filter(|x| *x >= 0);
+        let preco = parse_preco_micros(p_str).filter(|x| *x > 0);
         let qtd = parse_qtd_sats(q_str).filter(|x| *x > 0);
         let recep = v.get("received_local_ms").and_then(|x| x.as_i64());
         if t.is_none() || preco.is_none() || qtd.is_none() || recep.is_none() {
@@ -291,6 +311,7 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
             recep_ms: recep.unwrap_or(0),
             saldo_compra_sats: sc,
             saldo_venda_sats: ss,
+            conta: !duplicata,
         });
     }
     let origem = meta.get("fonte_dados").and_then(|x| x.as_str()).unwrap_or("origem não registrada").to_string();
@@ -374,6 +395,14 @@ fn estado_json(st: &EstadoFeed) -> Value {
         "relogio_utc": relogio_ms.map(utc_hms_millis),
         "pausado": st.pausado,
         "velocidade_pct": st.velocidade_pct,
+        "carga_requisitada": st.carga_requisitada,
+        "relogio_ref": if st.terminou {
+            "fim_coleta"
+        } else if st.pausado {
+            "pausado_no_ultimo_evento"
+        } else {
+            "recepcao_local_em_andamento"
+        },
         "quadro": quadro,
         "negocios": negocio_rows,
         "saldo": {
@@ -687,6 +716,9 @@ fn main() {
         .and_then(|s| s.parse::<usize>().ok());
 
     let estado = Arc::new(Mutex::new(EstadoFeed::novo()));
+    if auto.is_some() {
+        estado.lock().unwrap().carga_requisitada = true;
+    }
     if let Some(v) = vel {
         estado.lock().unwrap().velocidade_pct = v.clamp(1, 10_000);
     }
@@ -775,7 +807,7 @@ mod testes {
             "fim_coleta_ms": horas.iter().max().copied().unwrap_or(0),
             "duracao_ms": horas.iter().max().copied().unwrap_or(0)
                 - horas.iter().min().copied().unwrap_or(0),
-            "mensagens": linhas.len(),
+            "mensagens": conta("depth") + conta("trade") + conta("snapshot"),
             "depths": conta("depth"),
             "trades": conta("trade"),
             "snapshots": conta("snapshot"),
@@ -925,5 +957,97 @@ mod testes {
         let mut st = EstadoFeed::novo();
         carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
         assert!(st.sessao.is_none(), "campo inválido não exibe cotação");
+    }
+
+    #[test]
+    fn contrato_fim_coleta_e_mensagens() {
+        // (a) dois fim_coleta: bloqueia
+        let dir = sessao_sintetica("fim-dup", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2100}),
+        ]);
+        let (_, b) = carregar_sessao(dir.to_str().unwrap()).unwrap();
+        assert!(b.iter().any(|m| m.contains("2 linhas")), "{:?}", b);
+        // (b) fim_coleta não terminal: bloqueia
+        let dir = sessao_sintetica("fim-meio", &[
+            snapshot(1000),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+            trade(1, 2100, "90000.50", "0.50000000", Some(false)),
+        ]);
+        let (_, b) = carregar_sessao(dir.to_str().unwrap()).unwrap();
+        assert!(b.iter().any(|m| m.contains("não é terminal")), "{:?}", b);
+        // (c) preço zero: bloqueia (preço positivo)
+        let dir = sessao_sintetica("preco-zero", &[
+            snapshot(1000),
+            trade(1, 1010, "0.00", "0.50000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let (_, b) = carregar_sessao(dir.to_str().unwrap()).unwrap();
+        assert!(b.iter().any(|m| m.contains("numérico")), "{:?}", b);
+        // (d) mensagens fora do contrato: bloqueia
+        let dir = sessao_sintetica("mensagens", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let meta_path = dir.join("captura.json");
+        let mut meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+        meta["mensagens"] = json!(99);
+        std::fs::write(&meta_path, meta.to_string()).unwrap();
+        let (_, b) = carregar_sessao(dir.to_str().unwrap()).unwrap();
+        assert!(b.iter().any(|m| m.contains("mensagens")), "{:?}", b);
+    }
+
+    #[test]
+    fn ids_conflitantes_contam_separado() {
+        // Mesmo t com conteúdo diferente: eventos separados, somam cada um.
+        let dir = sessao_sintetica("conflito", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.10000000", Some(false)),
+            trade(1, 1011, "90000.50", "0.20000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let (s, bloqueios) = carregar_sessao(dir.to_str().unwrap()).unwrap();
+        assert!(bloqueios.is_empty(), "{:?}", bloqueios);
+        let ultimo = s.negocios.last().unwrap();
+        assert_eq!(ultimo.saldo_compra_sats, 30_000_000);
+        assert_eq!(s.negocios.len(), 2);
+    }
+
+    #[test]
+    fn ciclo_valida_invalida_valida_sem_dados_antigos() {
+        let bom = sessao_sintetica("ciclo-bom", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let ruim = sessao_sintetica("ciclo-ruim", &[
+            snapshot(1000),
+            trade(1, 1010, "xyz", "0.50000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, bom.to_str().unwrap()).unwrap();
+        st.velocidade_pct = 10_000;
+        st.tempo_replay_ms = 10_000;
+        tick(&mut st, Instant::now());
+        let e1 = estado_json(&st);
+        assert!(!e1["sessao"].is_null());
+        assert!(e1["saldo"]["liquido_sats"].as_i64().unwrap_or(0) > 0);
+        // Sessão inválida no meio: estado limpo, sem saldo/cotação antiga.
+        carregar_no_estado(&mut st, ruim.to_str().unwrap()).unwrap();
+        let e2 = estado_json(&st);
+        assert!(e2["sessao"].is_null());
+        assert_eq!(e2["bloqueado"], true);
+        assert!(e2.get("saldo").is_none(), "saldo antigo vazaria no bloqueio");
+        // Volta a sessão válida: recomeça limpa.
+        carregar_no_estado(&mut st, bom.to_str().unwrap()).unwrap();
+        let e3 = estado_json(&st);
+        assert!(!e3["sessao"].is_null());
+        assert_eq!(e3["progresso"]["processado"], 0);
+        assert_eq!(e3["saldo"]["liquido_sats"], 0);
     }
 }
