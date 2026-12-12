@@ -27,26 +27,40 @@ chaves, ordens, MT5 ou instalação.
   `[U;u]` (caso degenerado `u` == `lastUpdateId` deixa o próximo evento com
   `U` == `lastUpdateId` + 1 e continuidade perfeita — aceito; `U` >
   `lastUpdateId` + 1 é perda real); passo 3 oficial: snapshot estritamente
-  mais antigo que o primeiro evento retido → repetição com snapshot novo.
-  Sem ponte válida o livro NÃO é habilitado (nunca se avança por cima de
-  perda ou falha do REST). Gap de update IDs, reconexão ou estouro do buffer
-  repetem o procedimento, tudo gravado na fita em ordem (`ponte`,
-  `ponte_falha`, `snapshot_solicitado`, `snapshot_recebido`,
+  mais antigo que o primeiro evento do PROCEDIMENTO (global da sessão) →
+  repetição com snapshot novo. A pré-checagem de continuidade roda antes de
+  aprovar qualquer ponte (nada parcial é aplicado como válido). Sem ponte
+  válida o livro NÃO é habilitado (nunca se avança por cima de perda ou
+  falha do REST). Gap de update IDs, reconexão ou estouro do buffer repetem o
+  procedimento com o estado reiniciado por ciclo (`hold`, contador; limite
+  efetivo comprovado em estouros repetidos), tudo gravado na fita em ordem
+  (`ponte`, `ponte_falha`, `snapshot_solicitado`, `snapshot_recebido`,
   `snapshot_falhou`, `buffer_cheio`, `gap_detectado`, `queda_de_conexao`,
-  `periodo_invalido`).
+  `recuperacao_concluida`, `periodo_invalido`). Período inválido usa o
+  INÍCIO OBSERVADO (última profundidade contínua conhecida), sem período
+  artificial; recuperação só é dada como concluída depois que a ponte
+  confirma continuidade; queda/lacuna sem recuperação deixa
+  `intervalo_invalido_aberto` nos metadados.
 - **Replay determinístico** (`wt_livro replay`): mesma fita, mesmos quadros,
-  sempre. Quadros JSON com melhores ofertas, spread, níveis, totais, estado e
-  id de update; relatório final com contadores, ponte inicial e tempo de
-  processamento. Idade separada: `idade_recepcao_ms` (referência
-  `fim_coleta`), `ultimos_negocios_ms` e `idade_bolsa_ms` (relógio E); acima
-  de 5 s o terminal mostra **defasado com motivo**, mesmo havendo negócios.
+  sempre. Retenção e ponte em CADA ciclo de sincronização (eventos recebidos
+  durante o REST de um snapshot novo são retidos e aplicados pela ponte, não
+  ao livro velho). Quadros JSON com melhores ofertas, spread, níveis, totais,
+  estado, idade unificada (`idade_recepcao_ms` com `idade_fonte`, só diff
+  aplicado renova; `ultimos_negocios_ms`; `idade_bolsa_ms` com relógio E) e
+  `estado_exibido` comum ao terminal; relatório final com contadores, ponte
+  inicial (origem: linha do snapshot; aplicação: linha de cada diff) e tempo
+  de processamento. Acima de 5 s de silêncio de profundidade o terminal e os
+  quadros mostram **defasado com motivo**, mesmo havendo negócios.
 - **Verificador independente** (`scripts/binance_livro_check.py`): gera a
   grade de quadros ESPERADA por conta própria (simulação em `Decimal` sobre a
   fita crua, sem tocar no Rust) e exige do replay a mesma quantidade de
   quadros, ordem, linha, `as_of`, estado, níveis exatos, totais e contadores.
   Omissão, duplicação ou adulteração é FAIL; sessão sem `captura.json` (ou
-  corrompido) é FAIL com motivo marcado. Mede inicialização (solicitação,
-  recebimento, latência, primeiro evento aplicado por IDs e horários),
+  corrompido) é FAIL com motivo marcado; sessão incompleta/truncada (sem
+  `fim_coleta`), sem sincronização, só com metadados ou com intervalo
+  inválido aberto também é FAIL; contagens brutas são reconciliadas (fita x
+  metadados). Mede inicialização (solicitação, recebimento, latência,
+  primeiro evento aplicado por IDs e horários, origem x aplicação),
   silêncios durante/fim POR CANAL e reconcilia captura × replay × simulação,
   sem frase automática de interpretação.
 - **Terminal** (`wt_livro display`): melhores ofertas com barras, spread,
@@ -88,16 +102,24 @@ mais de 8 casas; nada é arredondado.
   solicitado às ...744493 e recebido às ...746634 (latência 2.141 ms),
   `lastUpdateId` 105213422084; 22 eventos retidos, 15 superados, 7 aplicados;
   primeiro aplicado `U`=105213422085 = `lastUpdateId` + 1 (caso degenerado
-  documentado acima — continuidade perfeita, nenhuma perda).
+  documentado acima — continuidade perfeita, nenhuma perda). Origem x
+  aplicação separadas na evidência: snapshot (origem) na linha 177; primeiro
+  diff aplicado na linha 166. Quadros com idade unificada (`idade_fonte`,
+  só diff aplicado renova). Medição distingue 100.028 ms de coleta e
+  5.003 ms de fechamento.
 - `data/binance/livro-20261212T135204Z` (sessão antiga, revalidada com o
-  verificador novo): 105 s, 3.239 mensagens, 19 quadros, zero divergências,
-  **PASS_COM_NOTAS** (11 eventos antigos descartados; reconciliação mostra a
-  divergência entre a contagem de resincronismo da captura antiga e o
-  replay — a captura antiga não fazia ponte, o replay sim).
+  verificador novo): 105 s, 3.239 mensagens, 19 quadros, grade conferida sem
+  divergências; **FAIL** no critério novo por `sessao.sem_fim_coleta` (a
+  captura antiga não gravava o fim da coleta: evidência truncada). 11 eventos
+  antigos descartados; reconciliação mostra a divergência entre a contagem de
+  resincronismo da captura antiga e o replay (a captura antiga não fazia
+  ponte, o replay sim).
 - `data/binance/livro-20261212T134907Z` (sessão com stall real no fim,
-  revalidada): 15 quadros, zero divergências, **PASS_COM_NOTAS** com a nota
-  honesta de 12.785 ms sem mensagens antes do fechamento e sem queda por
-  trás — medição por canal, sem frase automática de "retomou sem perda".
+  revalidada): 15 quadros, grade conferida sem divergências; **FAIL** no
+  critério novo por `sessao.sem_fim_coleta` (mesmo motivo). A nota honesta
+  de 12.785 ms sem mensagens antes do fechamento e sem queda por trás segue
+  registrada — medição por canal, sem frase automática de "retomou sem
+  perda".
 - Sessão `livro-20261212T145129Z` (intermediária, com o guardião antigo): 53
   ressincronismos em 1 conexão — loop FALSO do guardião que ignorava os
   eventos retidos durante a busca REST de ~2 s; corrigido pela ponte oficial
@@ -109,21 +131,70 @@ mais de 8 casas; nada é arredondado.
   diffs contínuos, remoção por zero, evento antigo, lacuna com reinício,
   sobreposição, trades fora do livro, ordenação de profundidade.
 - Offline (`scripts/binance_livro_testes.py`, fitas sintéticas em D:):
-  **22/22** — snapshot+diffs, remoção por zero, perda com ressincronização,
+  **28/28** — snapshot+diffs, remoção por zero, perda com ressincronização,
   reconexão com snapshot novo, sobreposição e dados antigos, trades
   separados do livro, determinismo do replay (quadros byte a byte idênticos),
   ponte inicial por IDs, ponte falha sem avanço, quarentena atômica do
   evento, snapshot inválido não habilita; capturas com fábricas injetadas
   (snapshot lento, falha+repetição do REST, REST sempre falho, buffer cheio,
-  queda e reconexão); verificador dirigido (grade completa, omissão,
-  duplicação, níveis adulterados, metadados ausentes, metadados corrompidos).
+  queda e reconexão, queda sem recuperação, estouro repetido); verificador
+  dirigido (grade completa, omissão, duplicação, níveis adulterados,
+  metadados ausentes, metadados corrompidos, mutação de idade/estado/índice);
+  reentrada real (evento no REST do 2º snapshot aplicado pela ponte, sem
+  quadro válido no intervalo inválido; ponte falha seguida de sucesso);
+  idade unificada (quadros com idade, defasagem por silêncio com negócios
+  continuando).
 - Regressão: `cargo test --locked --offline -p wt-core` 56 lib + 9
   integração verdes; suíte de negócios 16/16; `flow_demo` WIN/WDO ok.
 
+### Quinta rodada (revisão do PIT sobre 2beb6d3)
+
+1. **Reentrada real no replay**: retenção e invalidação em CADA ciclo de
+   sincronização, não só no primeiro. Marcadores `snapshot_solicitado` e
+   `buffer_cheio` na fita abrem/zeram o ciclo; eventos recebidos durante o
+   REST de um snapshot novo são retidos e aplicados pela ponte (cenário
+   dirigido: 2ª foto S=200, diff 201 alterando o topo, sem outro diff que
+   mascare o erro -> topo/ID 201 finais e nenhum quadro válido no intervalo
+   inválido). Passo 3 oficial compara o snapshot com o primeiro evento do
+   PROCEDIMENTO (global da sessão), não com o primeiro do ciclo: o caso
+   degenerado `u == lastUpdateId` pode ocorrer em qualquer ciclo e a
+   continuidade de cada ciclo é verificada pela pré-checagem da ponte
+   (não se aprova ponte antes de confirmar continuidade).
+2. **Captura**: estado reiniciado por ciclo (`hold`, contador; o estouro do
+   buffer não deixa o hold crescer sem fim — limite efetivo comprovado em
+   estouros repetidos); período inválido com INÍCIO OBSERVADO (última
+   profundidade contínua conhecida), sem período artificial `agora-1`;
+   conclusão da recuperação marcada só depois que a ponte confirma
+   continuidade (`recuperacao_concluida`); queda/lacuna sem recuperação
+   deixa `intervalo_invalido_aberto` nos metadados (incompletude evidente).
+3. **Idade unificada** (terminal, quadros e relatório): relógio do replay
+   por quadro (recepção da linha atual), referência `fim_coleta_ms` da fita;
+   só diff APLICADO renova a idade de profundidade (inválidos e antigos não
+   renovam); `idade_fonte` declara a evidência (`fim_coleta`,
+   `recepcao_quadro` ou `sem_evidencia` quando falta); defasagem por
+   silêncio visível mesmo com negócios continuando (`estado_exibido` comum
+   aos três formatos).
+4. **Verificador**: sessão incompleta/truncada (sem `fim_coleta`), sem
+   sincronização (sem snapshot), só com metadados ou com intervalo inválido
+   aberto são FAIL; contagens brutas reconciliadas (fita x metadados);
+   evidência da ponte separa ORIGEM (linha do snapshot) e APLICAÇÃO (linha
+   de cada diff retido — na sessão de referência, origem 177 e primeiro
+   aplicado 166); índice de quadro entra na grade comparada.
+5. **Medição**: `duracao_coleta_ms` (início -> fim da coleta) e
+   `duracao_fechamento_ms` (encerramento à parte) distinguem 100.028 ms de
+   coleta e 5.003 ms de fechamento da sessão `livro-20261212T151902Z`
+   (total 105.031 ms), com vazão de gravação sobre a coleta.
+6. **Sessões legadas** (`livro-20261212T135204Z` e `livro-20261212T134907Z`)
+   passam a FAIL no verificador novo por `sessao.sem_fim_coleta`: a captura
+   antiga não gravava o fim da coleta, ou seja, evidência truncada pelo
+   critério novo. A grade em si segue conferida sem divergências. Gravações
+   originais preservadas (nenhuma alterada).
+
 ### Medição (carga descrita em `medicao-livro.json`)
 
-Sessão `livro-20261212T151902Z`: coleta de 105 s com 28,6 msg/s (2.027
-negócios + 973 depths + 1 snapshot). Replay da mesma gravação:
+Sessão `livro-20261212T151902Z`: coleta de 100.028 ms com ~30 msg/s (2.027
+negócios + 973 depths + 1 snapshot) e fechamento de 5.003 ms à parte. Replay
+da mesma gravação:
 
 | Métrica | Valor |
 |---|---|

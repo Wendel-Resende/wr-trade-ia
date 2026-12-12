@@ -99,8 +99,11 @@ class CapturaLivro:
         self.inicial_depths = 0   # eventos de profundidade retidos na ponte
         self.inicial_trades = 0
         self.hold: list[tuple] = []        # (U, u) retidos aguardando a ponte
-        self.U_primeiro_evento: int | None = None  # passo 3 oficial
+        self.U_primeiro_evento: int | None = None  # passo 3 oficial (por ciclo)
         self.ponte_falhas = 0
+        self.ultimo_depth_continuo_ms: int | None = None  # início observado
+        self.intervalo_invalido_aberto: dict | None = None
+        self.hold_max_observado = 0
         self.ultimo_u: int | None = None
         self.ressincronizacoes = 0
         self.tentativas_snapshot = 0
@@ -155,6 +158,12 @@ class CapturaLivro:
         self.tentativas_snapshot += 1
         self.meta["tentativas_snapshot"] = self.tentativas_snapshot
         self.fase = "inicializacao"
+        # Estado reiniciado POR CICLO: o replay espelha com os marcadores
+        # buffer_cheio/snapshot_solicitado na fita. U_primeiro_evento NÃO é
+        # reiniciado: o passo 3 oficial compara o snapshot com o primeiro
+        # evento do PROCEDIMENTO (da sessão); o caso degenerado u == S pode
+        # ocorrer em qualquer ciclo e a continuidade é verificada pela ponte.
+        self.hold = []
         self.inicial_depths = 0
         self.inicial_trades = 0
         self._snap_solicitado_ms = agora_ms()
@@ -206,6 +215,15 @@ class CapturaLivro:
         if ponte_ok:
             self.ultimo_u = max(luid, rem[-1][1]) if rem else luid
             self.ponte_falhas = 0
+            if self.intervalo_invalido_aberto is not None:
+                # Conclusão da recuperação: marcada só depois que a ponte
+                # confirmou continuidade.
+                self.decidir("recuperacao_concluida",
+                             de_ms=self.intervalo_invalido_aberto["de_ms"],
+                             ate_ms=recebido,
+                             motivo=self.intervalo_invalido_aberto["motivo"],
+                             last_update_id=luid)
+                self.intervalo_invalido_aberto = None
         else:
             self.ponte_falhas += 1  # nunca habilita por cima da falha
         self.decidir("ponte" if ponte_ok else "ponte_falha",
@@ -268,28 +286,43 @@ class CapturaLivro:
             if self.U_primeiro_evento is None and isinstance(U, int):
                 self.U_primeiro_evento = U
             if self.fase == "inicializacao":
+                # Grava primeiro: a linha pertence ao ciclo atual e a ordem da
+                # fita precisa espelhar o que o replay verá (marcadores).
+                self.gravar({"tipo": "depth", "stream": stream, "fase": self.fase,
+                             "received_local_ms": agora, "raw": payload})
+                self._conta_mensagem()
                 self.inicial_depths += 1
-                if isinstance(U, int) and isinstance(u, int):
-                    self.hold.append((U, u))
                 if self.inicial_depths > self.buffer_max:
                     # Estouro do buffer: não se avança por cima; reinicia o
-                    # procedimento com snapshot novo (eventos retidos ficam
-                    # na fita e o replay os superará pelo último snapshot).
+                    # procedimento com snapshot novo. O estado do ciclo é
+                    # zerado (hold, contador, U primeiro); o replay zera o
+                    # hold nos marcadores buffer_cheio/snapshot_solicitado.
                     self.decidir("buffer_cheio", eventos_retidos=self.inicial_depths,
                                  limite=self.buffer_max)
                     self.iniciar_snapshot(motivo="reinicio_por_buffer_cheio")
+                    return
+                if isinstance(U, int) and isinstance(u, int):
+                    self.hold.append((U, u))
+                self.hold_max_observado = max(self.hold_max_observado, len(self.hold))
+                return
             elif self.fase == "ao_vivo":
                 if isinstance(U, int) and isinstance(u, int) and self.ultimo_u is not None \
                         and U > self.ultimo_u + 1:
-                    # Perda real: período inválido gravado e procedimento
-                    # reiniciado; o livro nunca avança por cima da perda.
+                    # Perda real: período inválido com INÍCIO OBSERVADO (última
+                    # profundidade contínua conhecida); procedimento reiniciado;
+                    # o livro nunca avança por cima da perda.
+                    de = self.ultimo_depth_continuo_ms or self.ultima_recepcao_ms or agora
                     self.decidir("gap_detectado", esperado_ate=self.ultimo_u + 1,
-                                 recebido_U=U, ultimo_u=self.ultimo_u)
-                    self.periodo_invalido(agora - 1, agora, "gap_de_update_ids")
+                                 recebido_U=U, ultimo_u=self.ultimo_u,
+                                 inicio_invalido_ms=de)
+                    self.periodo_invalido(de, agora, "gap_de_update_ids")
+                    self.intervalo_invalido_aberto = {"de_ms": de,
+                                                      "motivo": "gap_de_update_ids"}
                     self.ressincronizacoes += 1
                     self.iniciar_snapshot(motivo="gap_de_update_ids")
                 elif isinstance(u, int):
                     self.ultimo_u = max(self.ultimo_u or 0, u)
+                    self.ultimo_depth_continuo_ms = agora
         else:
             self.trades += 1
             self.ultima_recepcao_trade_ms = agora
@@ -378,8 +411,10 @@ class CapturaLivro:
                     agora = agora_ms()
                     self.meta["quedas"].append(
                         {"em_ms": agora, "em_utc": utc_iso(agora), "motivo": str(exc)})
-                    self.periodo_invalido(self.ultima_recepcao_ms or inicio, agora,
-                                          "queda_de_conexao")
+                    de_queda = self.ultimo_depth_continuo_ms or self.ultima_recepcao_ms or inicio
+                    self.periodo_invalido(de_queda, agora, "queda_de_conexao")
+                    self.intervalo_invalido_aberto = {"de_ms": de_queda,
+                                                      "motivo": "queda_de_conexao"}
                     self.decidir("queda_de_conexao", motivo=str(exc))
                     try:
                         await ws.close()
@@ -417,6 +452,18 @@ class CapturaLivro:
             0, fim_coleta - (self.ultima_recepcao_depth_ms or fim_coleta))
         meta["silencio_final_negocios_ms"] = max(
             0, fim_coleta - (self.ultima_recepcao_trade_ms or fim_coleta))
+        meta["hold_max_observado"] = self.hold_max_observado
+        if self.intervalo_invalido_aberto is not None:
+            # Queda/lacuna sem recuperação confirmada: a sessão termina com
+            # intervalo inválido aberto (evidência de incompletude).
+            meta["intervalo_invalido_aberto"] = {
+                **self.intervalo_invalido_aberto,
+                "ate_ms": fim_coleta,
+                "duracao_ms": fim_coleta - self.intervalo_invalido_aberto["de_ms"],
+            }
+            meta["nota_intervalo_invalido"] = (
+                "sessão terminou sem recuperação confirmada; intervalo "
+                "inválido gravado na fita e nos metadados")
         queda_perto = any(q["em_ms"] >= fim - silencio - 2_000 for q in meta["quedas"])
         if silencio > SILENCIO_AVISO_MS and not queda_perto and self.mensagens > 0:
             meta["aviso_silencio_final"] = (

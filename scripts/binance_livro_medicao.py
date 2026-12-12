@@ -146,12 +146,25 @@ def main() -> int:
         print("replay sem relatório", file=sys.stderr)
         return 1
 
-    duracao_sessao_ms = captura.get("duracao_ms")
-    vazao_gravacao = (total * 1000 / duracao_sessao_ms) if duracao_sessao_ms else None
+    # Coleta e fechamento são tempos distintos: duracao_coleta_ms vai do
+    # início até o FIM DA COLETA (fim_coleta_ms da fita/metadados, não o
+    # fechamento do socket); duracao_fechamento_ms é o encerramento à parte.
+    inicio_ms = captura.get("inicio_ms")
+    fim_coleta_ms = captura.get("fim_coleta_ms")
+    duracao_coleta_ms = None
+    if inicio_ms is not None and fim_coleta_ms is not None:
+        duracao_coleta_ms = fim_coleta_ms - inicio_ms
+    elif captura.get("duracao_ms") is not None:
+        # Legado sem fim_coleta: desconta o fechamento medido à parte.
+        duracao_coleta_ms = captura["duracao_ms"] - captura.get("fechamento_ms", 0)
+    duracao_fechamento_ms = captura.get("fechamento_ms")
+    vazao_gravacao = (total * 1000 / duracao_coleta_ms) if duracao_coleta_ms else None
     resultado = {
         "carga_descrita": {
             "sessao": pasta.name,
-            "duracao_coleta_ms": duracao_sessao_ms,
+            "duracao_coleta_ms": duracao_coleta_ms,
+            "duracao_fechamento_ms": duracao_fechamento_ms,
+            "duracao_total_ms": captura.get("duracao_ms"),
             "linhas": total,
             "negocios": tipos.get("trade", 0),
             "atualizacoes_profundidade": tipos.get("depth", 0),

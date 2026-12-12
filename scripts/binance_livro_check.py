@@ -96,6 +96,8 @@ class LivroPy:
         self.aplicados = 0
         self.descartados = 0
         self.resincronizacoes = 0
+        self.estado = "ressincronizando"
+        self.motivo = "sem snapshot"
 
     def snapshot(self, agora_ms, last_update_id, bids, asks):
         self.bids, self.asks = {}, {}
@@ -108,12 +110,14 @@ class LivroPy:
         self.id_livro = last_update_id
         self.ultimo_evento = agora_ms
         self.estado = "valido"
+        self.motivo = None
 
-    def invalidar(self):
+    def invalidar(self, motivo="ponte_falha"):
         self.bids, self.asks = {}, {}
         self.id_livro = None
         self.resincronizacoes += 1
         self.estado = "ressincronizando"
+        self.motivo = motivo
 
     def diff(self, U, u, E, bids, asks):
         if self.id_livro is None:
@@ -121,9 +125,12 @@ class LivroPy:
         if u < self.id_livro:
             self.descartados += 1
             self.estado = "defasado"
+            self.motivo = (f"evento antigo descartado: u={u} < id do livro "
+                           f"{self.id_livro}")
             return "ignorado"
         if U > self.id_livro + 1:
-            self.invalidar()
+            self.invalidar(f"lacuna de update IDs: esperado U<={self.id_livro + 1}, "
+                           f"recebido U={U} (livro id={self.id_livro})")
             return "ressincronizar"
         for d, mapa in ((bids, self.bids), (asks, self.asks)):
             for p, q in d:
@@ -134,6 +141,7 @@ class LivroPy:
         self.id_livro = u
         self.ultimo_evento = E
         self.estado = "valido"
+        self.motivo = None
         self.aplicados += 1
         return "aplicado"
 
@@ -158,7 +166,9 @@ class Simulacao:
 
     def __init__(self, quadros_every: int, profundidade: int):
         self.livro = LivroPy()
-        self.hold: list[tuple[int, int, dict, int]] = []  # (U, u, payload, recepção)
+        self.hold: list[tuple] = []  # (U, u, payload, recepção, linha da fita)
+        self.em_ciclo = False        # ciclo de sincronização aberto
+        self.U_primeiro_sessao = None  # passo 3 oficial (global da sessão)
         self.quadros_every = quadros_every
         self.profundidade = profundidade
         self.esperados: list[dict] = []
@@ -173,22 +183,74 @@ class Simulacao:
         self.eventos_ignorados = 0
         self.linhas_invalidas = 0
         self.periodos_invalidos = 0
+        self.eventos_fita = 0  # linhas de evento (para reconciliação bruta)
         self.decisoes: Counter = Counter()
+        self.recuperacoes = 0
+        self.pontes_falha = 0
         self.fim_coleta = None
+        self.agora = None                 # relógio do replay: última hora observada
         self.ultima_depth_recep = None
+        self.ultima_depth_valida = None   # só diff APLICADO renova
         self.ultima_trade_recep = None
-        self.ponte: dict | None = None
+        self.ultimo_E_visto = None
+        self.ponte: dict | None = None    # ponte_inicial (primeira ponte)
         self.primeiro_aplicado: dict | None = None
 
-    def _quadro(self, linha: int) -> dict:
+    def _hora_linha(self, v: dict):
+        for campo in ("received_local_ms", "em_ms", "recebido_ms", "ate_ms"):
+            x = v.get(campo)
+            if isinstance(x, int):
+                return x
+        return None
+
+    def _referencia(self):
+        return self.fim_coleta if self.fim_coleta is not None else self.agora
+
+    def _estado_exibido(self) -> str:
+        l = self.livro
+        ref = self._referencia()
+        idade = None
+        if ref is not None and self.ultima_depth_valida is not None:
+            idade = max(0, ref - self.ultima_depth_valida)
+        neg = None
+        if ref is not None and self.ultima_trade_recep is not None:
+            neg = max(0, ref - self.ultima_trade_recep)
+        if l.estado == "valido":
+            if idade is not None and idade > 5000:
+                nparte = ", negócios continuaram" if neg is not None else ""
+                nneg = f"{neg} ms" if neg is not None else "n/d"
+                return (f"defasado (profundidade sem updates há {idade} ms{nparte}; "
+                        f"últimos negócios há {nneg})")
+            return "valido"
+        return f"{l.estado} ({l.motivo})"
+
+    def _quadro(self, linha: int, idx: int = 0) -> dict:
         l = self.livro
         bids, asks = l.top(self.profundidade)
         nb, tb = len(l.bids), sum(l.bids.values())
         na, ta = len(l.asks), sum(l.asks.values())
+        ref = self._referencia()
+        idade_recepcao = None
+        if ref is not None and self.ultima_depth_valida is not None:
+            idade_recepcao = max(0, ref - self.ultima_depth_valida)
+        ultimos_negocios = None
+        if ref is not None and self.ultima_trade_recep is not None:
+            ultimos_negocios = max(0, ref - self.ultima_trade_recep)
+        idade_bolsa = None
+        if self.ultimo_E_visto is not None and l.ultimo_evento is not None:
+            idade_bolsa = max(0, self.ultimo_E_visto - l.ultimo_evento)
+        if ref is None or self.ultima_depth_valida is None:
+            idade_fonte = "sem_evidencia"
+        elif self.fim_coleta is not None:
+            idade_fonte = "fim_coleta"
+        else:
+            idade_fonte = "recepcao_quadro"
         return {
+            "quadro": idx,
             "linha": linha,
             "as_of_ms": l.ultimo_evento,
             "estado": l.estado,
+            "estado_exibido": self._estado_exibido(),
             "ultimo_update_id": l.id_livro,
             "melhor_compra": l.melhor(l.bids, True),
             "melhor_venda": l.melhor(l.asks, False),
@@ -197,6 +259,10 @@ class Simulacao:
             "asks": [list(x) for x in asks],
             "profundidade": {"compra_niveis": nb, "compra_sats": tb,
                              "venda_niveis": na, "venda_sats": ta},
+            "idade_recepcao_ms": idade_recepcao,
+            "idade_fonte": idade_fonte,
+            "ultimos_negocios_ms": ultimos_negocios,
+            "idade_bolsa_ms": idade_bolsa,
         }
 
     def _validar_diff(self, payload: dict):
@@ -215,7 +281,12 @@ class Simulacao:
         return U, u, E, bids, asks
 
     def alimentar(self, n: int, v: dict):
+        hora = self._hora_linha(v)
+        if hora is not None:
+            self.agora = hora
         tipo = v.get("tipo")
+        if tipo in ("depth", "trade", "snapshot", "ignorado"):
+            self.eventos_fita += 1
         if tipo == "snapshot":
             luid = v.get("last_update_id")
             bids, rb = ler_niveis(v.get("bids"))
@@ -226,8 +297,9 @@ class Simulacao:
             agora = v.get("recebido_ms") or v.get("received_local_ms") or 0
             self.snapshots += 1
             self.livro.snapshot(agora, luid, bids, asks)
-            if self.snapshots == 1:
-                self._ponte(n, luid)
+            # Ponte em CADA ciclo de snapshot (não só no primeiro).
+            self._ponte(n, luid)
+            self.em_ciclo = False  # ciclo concluído (espelha o replay)
         elif tipo == "depth":
             self.depths += 1
             payload = v.get("raw")
@@ -239,15 +311,22 @@ class Simulacao:
             if not isinstance(payload, dict):
                 self.eventos_invalidos += 1
                 return
+            if self.U_primeiro_sessao is None:
+                # Passo 3 oficial: primeiro evento do PROCEDIMENTO (global).
+                U0 = payload.get("U")
+                if isinstance(U0, int):
+                    self.U_primeiro_sessao = U0
             recep = v.get("received_local_ms") or 0
             self.ultima_depth_recep = recep
-            if self.snapshots == 0:
-                # Espelha o replay: retidos vão para a ponte; U/u ausentes
-                # ficam com valor 0 (serão superados pelo snapshot).
+            if isinstance(payload.get("E"), int):
+                self.ultimo_E_visto = payload.get("E")  # relógio da bolsa visto
+            if self.em_ciclo or self.snapshots == 0:
+                # Ciclo de sincronização aberto (ou antes do 1º snapshot):
+                # retido para a ponte, NÃO aplicado ao livro velho.
                 U = payload.get("U")
                 u = payload.get("u")
                 self.hold.append((U if isinstance(U, int) else 0,
-                                  u if isinstance(u, int) else 0, payload, recep))
+                                  u if isinstance(u, int) else 0, payload, recep, n))
                 return
             val = self._validar_diff(payload)
             if val is None:
@@ -258,6 +337,7 @@ class Simulacao:
             if acao == "aplicado":
                 self.aplicados += 1
                 self.desde_ultimo += 1
+                self.ultima_depth_valida = recep  # só aplicado renova a idade
                 if self.primeiro_aplicado is None:
                     self.primeiro_aplicado = {"U": U, "u": u, "E": E, "linha": n}
             elif acao == "ignorado":
@@ -267,8 +347,20 @@ class Simulacao:
         elif tipo == "trade":
             self.trades += 1
             self.ultima_trade_recep = v.get("received_local_ms") or 0
+            payload = v.get("raw")
+            if isinstance(payload, dict) and isinstance(payload.get("E"), int):
+                self.ultimo_E_visto = payload.get("E")
         elif tipo == "decisao":
-            self.decisoes[v.get("decisao", "?")] += 1
+            nome = v.get("decisao", "?")
+            self.decisoes[nome] += 1
+            if nome == "snapshot_solicitado":
+                # Novo ciclo: retenção em cada ciclo (espelha o replay).
+                self.em_ciclo = True
+                self.hold.clear()
+            elif nome == "buffer_cheio":
+                self.hold.clear()
+            elif nome == "recuperacao_concluida":
+                self.recuperacoes += 1
         elif tipo == "periodo_invalido":
             self.periodos_invalidos += 1
         elif tipo == "ignorado":
@@ -278,56 +370,79 @@ class Simulacao:
         else:
             self.linhas_invalidas += 1
         if self.desde_ultimo >= self.quadros_every:
-            self.esperados.append(self._quadro(n))
+            self.esperados.append(self._quadro(n, len(self.esperados)))
             self.desde_ultimo = 0
 
+    def _registra_ponte(self, ponte: dict) -> None:
+        if self.ponte is None:
+            self.ponte = ponte  # ponte_inicial: a primeira ponte da fita
+        if ponte["status"] == "falha":
+            self.pontes_falha += 1
+        if self.primeiro_aplicado is None and ponte["primeiro"] is not None:
+            self.primeiro_aplicado = ponte["primeiro"]
+
     def _ponte(self, n: int, luid: int):
-        """Ponte da captura inicial, tudo ou nada (regras oficiais)."""
+        """Ponte oficial em cada ciclo: pré-checagem de continuidade antes de
+        aprovar; tudo ou nada; origem (linha do snapshot) separada da
+        aplicação (linha de cada diff retido)."""
         total_retidos = len(self.hold)
-        # Passo 3 oficial: snapshot mais antigo que o primeiro evento retido
-        # -> falha (a captura repetiria com snapshot novo).
-        if self.hold and luid < self.hold[0][0]:
+        # Passo 3 oficial: snapshot mais antigo que o primeiro evento do
+        # PROCEDIMENTO (global da sessão) -> falha (repete com snapshot novo).
+        if self.U_primeiro_sessao is not None and luid < self.U_primeiro_sessao:
             self.hold.clear()
-            self.livro.invalidar()
-            self.ponte = {"status": "falha", "motivo": "snapshot_antigo_vs_buffer",
-                          "retidos": total_retidos, "superados": 0, "aplicados": 0,
-                          "primeiro": None, "last_update_id": luid}
+            self.livro.invalidar("ponte_falha: snapshot mais antigo que o "
+                                 "primeiro evento do procedimento")
+            self._registra_ponte({
+                "status": "falha", "motivo": "snapshot_antigo_vs_buffer",
+                "retidos": total_retidos, "superados": 0, "aplicados": 0,
+                "snapshot_linha": n, "primeiro": None})
             return
-        superados = sum(1 for (U, u, _, _) in self.hold if u <= luid)
-        remanescentes = [(U, u, p, r) for (U, u, p, r) in self.hold if u > luid]
+        superados = sum(1 for (U, u, _, _, _) in self.hold if u <= luid)
+        remanescentes = [(U, u, p, r, l) for (U, u, p, r, l) in self.hold
+                         if u > luid]
+        # Pré-checagem: NÃO aprova ponte sem confirmar continuidade
+        # (primeiro U <= luid + 1; cadeia U <= u anterior + 1).
+        continuo = True
+        prev_u = None
+        for i, (U, u, _, _, _) in enumerate(remanescentes):
+            limite = luid + 1 if i == 0 else (prev_u if prev_u is not None else 0) + 1
+            if U > limite:
+                continuo = False
+                break
+            prev_u = u
+        if not continuo:
+            self.hold.clear()
+            self.livro.invalidar("ponte_falha: continuidade do buffer retido "
+                                 "não confirmada")
+            self._registra_ponte({
+                "status": "falha", "motivo": "lacuna_entre_snapshot_e_stream",
+                "retidos": total_retidos, "superados": superados, "aplicados": 0,
+                "snapshot_linha": n, "primeiro": None})
+            return
         status = "sem_eventos" if not remanescentes else "ok"
-        motivo = None
         aplicados = 0
         primeiro = None
-        if remanescentes:
-            U0 = remanescentes[0][0]
-            if U0 <= luid + 1:
-                for (U, u, p, r) in remanescentes:
-                    val = self._validar_diff(p)
-                    if val is None:
-                        self.eventos_invalidos += 1
-                        continue
-                    _, _, E, bids, asks = val
-                    acao = self.livro.diff(U, u, E, bids, asks)
-                    if acao == "aplicado":
-                        aplicados += 1
-                        self.aplicados += 1
-                        if primeiro is None:
-                            primeiro = {"U": U, "u": u, "E": E, "linha": n}
-                    else:
-                        status = "falha"
-                        self.livro.invalidar()
-                        break
+        for (U, u, p, r, l) in remanescentes:
+            val = self._validar_diff(p)
+            if val is None:
+                self.eventos_invalidos += 1
+                continue
+            _, _, E, bids, asks = val
+            acao = self.livro.diff(U, u, E, bids, asks)
+            if acao == "aplicado":
+                aplicados += 1
+                self.aplicados += 1
+                if primeiro is None:
+                    primeiro = {"U": U, "u": u, "E": E, "linha": l}
             else:
                 status = "falha"
-                motivo = "lacuna_entre_snapshot_e_stream"
-                self.livro.invalidar()
+                self.livro.invalidar("ponte_falha: lacuna interna no buffer retido")
+                break
         self.hold.clear()
-        self.ponte = {"status": status, "motivo": motivo, "retidos": total_retidos,
-                      "superados": superados, "aplicados": aplicados,
-                      "primeiro": primeiro, "last_update_id": luid}
-        if self.primeiro_aplicado is None and primeiro is not None:
-            self.primeiro_aplicado = primeiro
+        self._registra_ponte({
+            "status": status, "motivo": None, "retidos": total_retidos,
+            "superados": superados, "aplicados": aplicados,
+            "snapshot_linha": n, "primeiro": primeiro})
 
 
 def rodar_replay(raw: Path, profundidade: int, quadros_every: int):
@@ -424,7 +539,7 @@ def main() -> int:
     sim = Simulacao(args.quadros_every, args.profundidade)
     for n, v in fita:
         sim.alimentar(n, v)
-    esperado_final = sim._quadro(len(fita))
+    esperado_final = sim._quadro(len(fita), len(sim.esperados))
     sim.esperados.append(esperado_final)
 
     # ---- quadros do Rust: executa o replay ou usa arquivo dirigido
@@ -454,9 +569,11 @@ def main() -> int:
             "esperado": len(sim.esperados), "obtido": len(quadros),
             "detalhe": ("omissão de quadros" if len(quadros) < len(sim.esperados)
                         else "duplicação de quadros")})
-    campos = ["linha", "as_of_ms", "estado", "ultimo_update_id",
-              "melhor_compra", "melhor_venda", "spread_micros",
-              "bids", "asks", "profundidade"]
+    campos = ["quadro", "linha", "as_of_ms", "estado", "estado_exibido",
+              "ultimo_update_id", "melhor_compra", "melhor_venda",
+              "spread_micros", "bids", "asks", "profundidade",
+              "idade_recepcao_ms", "idade_fonte", "ultimos_negocios_ms",
+              "idade_bolsa_ms"]
     for i, esp in enumerate(sim.esperados):
         if i >= len(quadros):
             break
@@ -480,7 +597,8 @@ def main() -> int:
                  ("trades_vistos", sim.trades),
                  ("eventos_invalidos", sim.eventos_invalidos),
                  ("linhas_invalidas", sim.linhas_invalidas),
-                 ("periodos_invalidos", sim.periodos_invalidos)]
+                 ("periodos_invalidos", sim.periodos_invalidos),
+                 ("pontes_falha", sim.pontes_falha)]
         for nome, esper in pares:
             obt = relatorio.get(nome)
             if obt != esper:
@@ -488,14 +606,64 @@ def main() -> int:
                                      "esperado": esper, "obtido": obt})
         if sim.ponte is not None:
             pi_obs = relatorio.get("ponte_inicial") or {}
-            for campo in ("status", "superados", "aplicados"):
+            for campo in ("status", "superados", "aplicados", "snapshot_linha"):
                 if pi_obs.get(campo) != sim.ponte[campo]:
                     divergencias.append({"item": f"relatorio.ponte_inicial.{campo}",
                                          "esperado": sim.ponte[campo],
                                          "obtido": pi_obs.get(campo)})
+            # Primeiro evento APLICADO: linha da aplicação, não a do snapshot.
+            prim_esperado = sim.ponte["primeiro"]
+            prim_obtido = pi_obs.get("primeiro")
+            if prim_esperado is not None:
+                if not isinstance(prim_obtido, list) or len(prim_obtido) != 4:
+                    divergencias.append({
+                        "item": "relatorio.ponte_inicial.primeiro",
+                        "esperado": prim_esperado, "obtido": prim_obtido})
+                else:
+                    for chave, valor in zip(("U", "u", "E", "linha"), prim_obtido):
+                        if prim_esperado[chave] != valor:
+                            divergencias.append({
+                                "item": f"relatorio.ponte_inicial.primeiro.{chave}",
+                                "esperado": prim_esperado[chave], "obtido": valor})
+            elif prim_obtido is not None:
+                divergencias.append({
+                    "item": "relatorio.ponte_inicial.primeiro",
+                    "esperado": None, "obtido": prim_obtido})
     else:
         divergencias.append({"item": "relatorio.ausente",
                              "detalhe": "replay sem relatório final"})
+
+    # ---- validação da sessão: incompleta, truncada, sem sincronização ou
+    # só com metadados vazios são FAIL.
+    if sim.fim_coleta is None:
+        divergencias.append({
+            "item": "sessao.sem_fim_coleta",
+            "detalhe": "fita sem linha fim_coleta: sessão incompleta ou truncada"})
+    if sim.snapshots == 0:
+        divergencias.append({
+            "item": "sessao.sem_sincronizacao",
+            "detalhe": "nenhum snapshot na fita: o livro nunca foi sincronizado"})
+    if sim.depths == 0 and sim.trades == 0 and sim.snapshots == 0:
+        divergencias.append({
+            "item": "sessao.so_metadados",
+            "detalhe": "fita sem eventos: apenas decisões/metadados"})
+    ivi = captura_meta.get("intervalo_invalido_aberto")
+    if ivi:
+        divergencias.append({
+            "item": "sessao.intervalo_invalido_aberto",
+            "detalhe": f"sessão terminou sem recuperação confirmada: {ivi}"})
+
+    # ---- reconciliação das contagens brutas (fita x metadados da captura)
+    if captura_meta:
+        pares_brutos = [("mensagens", sim.eventos_fita, captura_meta.get("mensagens")),
+                        ("depths", sim.depths, captura_meta.get("depths")),
+                        ("trades", sim.trades, captura_meta.get("trades")),
+                        ("snapshots", sim.snapshots, captura_meta.get("snapshots"))]
+        for nome, na_fita, na_meta in pares_brutos:
+            if na_meta is not None and na_meta != na_fita:
+                divergencias.append({
+                    "item": f"reconciliacao.contagens.{nome}",
+                    "esperado_fita": na_fita, "obtido_meta": na_meta})
 
     # ---- evidência da primeira ponte (IDs e horários)
     snap_linha = next((v for (_, v) in fita if v.get("tipo") == "snapshot"), None)

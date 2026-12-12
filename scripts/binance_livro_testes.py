@@ -343,7 +343,8 @@ class FakeWS:
 
 
 def rodar_captura_livro(outdir: Path, conexoes: list, segundos: float = 6.0,
-                        fabrica_snapshot=None, buffer_max=None):
+                        fabrica_snapshot=None, buffer_max=None,
+                        max_reconnects: int = 2):
     import subprocess
     idx = {"n": 0}
 
@@ -366,7 +367,7 @@ def rodar_captura_livro(outdir: Path, conexoes: list, segundos: float = 6.0,
     spec.loader.exec_module(mod)
     arq = open(outdir / "fita-raw.jsonl", "w", encoding="utf-8")
     try:
-        cap = mod.CapturaLivro("ws://fake", segundos, arq, 2, **kwargs)
+        cap = mod.CapturaLivro("ws://fake", segundos, arq, max_reconnects, **kwargs)
         asyncio.run(cap.executar())
         meta = cap.meta
     finally:
@@ -502,14 +503,20 @@ def caso_capture_buffer_cheio():
     if dec.count("snapshot_solicitado") < 2:
         return False, f"procedimento não reiniciado: {dec}"
     quadros, rel, _ = rodar_replay(outdir / "fita-raw.jsonl")
-    pi = rel.get("ponte_inicial") or {}
-    if pi.get("superados", 0) < 6:
-        return False, f"retidos não superados pelo snapshot novo: {pi}"
+    # Sem reinício por ciclo, os 6 retidos não seriam aplicados ao livro
+    # velho nem perdidos da fita: o snapshot novo define o livro.
     if quadros[-1]["estado"]["estado"] != "valido":
         return False, f"livro não habilitado após reinício: {quadros[-1]['estado']}"
     if quadros[-1]["melhor_compra"] is None:
         return False, "livro sem níveis após reinício"
-    return True, "buffer cheio reiniciou o procedimento; snapshot novo superou os retidos"
+    if rel.get("diffs_aplicados", 0) != 0:
+        return False, (f"diffs do ciclo estourado aplicados ao livro: "
+                       f"{rel.get('diffs_aplicados')}")
+    n_depths_fita = sum(1 for l in ler_fita(outdir) if l.get("tipo") == "depth")
+    if n_depths_fita < 6:
+        return False, f"eventos do ciclo estourado não estão na fita: {n_depths_fita}"
+    return True, ("buffer cheio reiniciou o procedimento por ciclo; livro do "
+                  "snapshot novo; eventos estourados preservados na fita")
 
 
 def caso_capture_reconexao_queda():
@@ -651,14 +658,19 @@ def rodar_check_livro(raw: Path, *extra):
 
 
 def fita_sintetica_check(outdir: Path) -> Path:
-    """Captura sintética mínima: snapshot + 10 diffs contínuos + metadados."""
+    """Captura sintética mínima: snapshot + 10 diffs contínuos + fim_coleta
+    + metadados coerentes (a nova validação exige sessão completa)."""
     linhas = [snap(100, [(P1, Q1), (P2, 300_000)], [(P3, 400_000)])]
     for i in range(10):
         linhas.append(depth(101 + i, 101 + i, bids=[(P2, 10_000 + i)], E=100 + i))
+    linhas.append({"tipo": "fim_coleta", "received_local_ms": T0 + 5000,
+                   "em_utc": "2026-12-12T00:00:05Z"})
+    eventos = 11  # snapshot + 10 diffs (fim_coleta não é evento)
     gravar_fita(outdir, linhas)
     (outdir / "captura.json").write_text(json.dumps({
-        "mensagens": len(linhas), "snapshots": 1, "ressincronizacoes_ao_vivo": 0,
-        "duracao_ms": 2000, "quedas": []}), encoding="utf-8")
+        "mensagens": eventos, "depths": 10, "trades": 0, "snapshots": 1,
+        "ressincronizacoes_ao_vivo": 0, "duracao_ms": 2000, "quedas": []}),
+        encoding="utf-8")
     return outdir / "fita-raw.jsonl"
 
 
@@ -771,6 +783,214 @@ def caso_verificador_metadados_corrompidos():
     return True, "captura.json corrompido -> FAIL metadados.corrompidos"
 
 
+
+# ---------------------------------------------------------------------------
+# Rodada do PIT: reentrada real no replay, idade unificada e estourar repetido
+
+def caso_reentrada_ciclo_replay():
+    """Reentrada real: evento recebido DURANTE o REST do 2º snapshot é retido
+    e aplicado pela ponte do novo snapshot (não ao livro velho, nem perdido).
+    Cenário dirigido: 2ª foto S=200, diff 201 alterando o topo recebido em
+    pleno REST, sem outro diff que mascare o erro."""
+    outdir = pasta_exclusiva("reentrada-ciclo")
+    P_TOP = 90_500_000_000  # 90500.00: topo trazido pelo diff 201
+    linhas = [
+        {"tipo": "snapshot", "received_local_ms": T0, "last_update_id": 100,
+         "bids": [[preco_str(P1), qtd_str(Q1)]],
+         "asks": [[preco_str(P3), qtd_str(Q1)]]},
+    ]
+    for i in range(50):  # diffs contínuos em nível não-topo
+        linhas.append(depth(101 + i, 101 + i, bids=[(P2, 1000 + i)], E=10 + i))
+    linhas.append({"tipo": "decisao", "decisao": "snapshot_solicitado",
+                   "motivo": "gap_de_update_ids", "em_ms": T0 + 600,
+                   "fase": "inicializacao"})
+    linhas.append(depth(201, 201, bids=[(P_TOP, 777_000)], E=650))  # no REST
+    linhas.append({"tipo": "snapshot", "received_local_ms": T0 + 700,
+                   "last_update_id": 200,
+                   "bids": [[preco_str(P2), qtd_str(1_000_000)]],
+                   "asks": [[preco_str(P3), qtd_str(Q1)]]})
+    linhas.append({"tipo": "fim_coleta", "received_local_ms": T0 + 900,
+                   "em_utc": "2026-12-12T00:00:00Z"})
+    raw = gravar_fita(outdir, linhas)
+    quadros, rel, _ = rodar_replay(raw, quadros_every=1)
+    final = quadros[-1]
+    if final["ultimo_update_id"] != 201:
+        return False, f"uid final {final['ultimo_update_id']}, esperado 201"
+    if final["melhor_compra"] is None or final["melhor_compra"][0] != P_TOP:
+        return False, f"topo final {final['melhor_compra']}, esperado {P_TOP}"
+    ini = next(i for i, l in enumerate(linhas)
+               if l.get("decisao") == "snapshot_solicitado")
+    fim = next(i for i, l in enumerate(linhas)
+               if i > ini and l.get("tipo") == "snapshot")
+    no_ciclo = [q for q in quadros if ini + 2 <= q["linha"] <= fim]
+    if no_ciclo:
+        return False, (f"quadros válidos no intervalo inválido: "
+                       f"{[q['quadro'] for q in no_ciclo]}")
+    return True, ("reentrada ok: diff 201 retido no ciclo aplicado pela ponte "
+                  "(uid 201, topo 90500.00); nenhum quadro no intervalo inválido")
+
+
+def caso_reentrada_ponte_falha_sucesso():
+    """Ponte falha (cadeia quebrada no buffer do ciclo) seguida de sucesso:
+    nada parcial é aplicado; o livro só volta com ponte que confirma
+    continuidade."""
+    outdir = pasta_exclusiva("reentrada-falha-sucesso")
+    linhas = [
+        {"tipo": "snapshot", "received_local_ms": T0, "last_update_id": 100,
+         "bids": [[preco_str(P1), qtd_str(Q1)]],
+         "asks": [[preco_str(P3), qtd_str(Q1)]]},
+        depth(101, 101, bids=[(P2, 500)], E=10),
+        {"tipo": "decisao", "decisao": "snapshot_solicitado", "motivo": "gap",
+         "em_ms": T0 + 100, "fase": "inicializacao"},
+        depth(201, 201, bids=[(P2, 600)], E=150),   # cadeia quebrada no ciclo
+        depth(300, 300, bids=[(P2, 700)], E=160),   # faltam 202..299
+        {"tipo": "snapshot", "received_local_ms": T0 + 200, "last_update_id": 200,
+         "bids": [[preco_str(P2), qtd_str(1_000_000)]],
+         "asks": [[preco_str(P3), qtd_str(Q1)]]},
+        {"tipo": "decisao", "decisao": "snapshot_solicitado",
+         "motivo": "ponte_falha", "em_ms": T0 + 250, "fase": "inicializacao"},
+        depth(401, 405, bids=[(P2, 800)], E=300),
+        {"tipo": "snapshot", "received_local_ms": T0 + 350, "last_update_id": 400,
+         "bids": [[preco_str(P2), qtd_str(2_000_000)]],
+         "asks": [[preco_str(P3), qtd_str(Q1)]]},
+        {"tipo": "fim_coleta", "received_local_ms": T0 + 400,
+         "em_utc": "2026-12-12T00:00:00Z"},
+    ]
+    raw = gravar_fita(outdir, linhas)
+    quadros, rel, _ = rodar_replay(raw, quadros_every=1)
+    if rel.get("pontes_falha") != 1:
+        return False, f"pontes_falha {rel.get('pontes_falha')}, esperado 1"
+    if rel.get("resincronizacoes", 0) < 1:
+        return False, f"ressincronização não registrada: {rel.get('resincronizacoes')}"
+    final = quadros[-1]
+    if final["estado"]["estado"] != "valido":
+        return False, f"estado final {final['estado']}"
+    if final["ultimo_update_id"] != 405:
+        return False, f"uid final {final['ultimo_update_id']}, esperado 405"
+    if final["melhor_compra"] != [P2, 800]:
+        return False, (f"livro parcial vazou: melhor_compra "
+                       f"{final['melhor_compra']}, esperado {[P2, 800]}")
+    return True, "ponte falhou sem aplicar nada; sucesso posterior habilitou o livro"
+
+
+def caso_queda_sem_recuperacao():
+    """Queda sem reconexão: período inválido com início observado e
+    intervalo inválido aberto nos metadados (incompletude evidente)."""
+    outdir = pasta_exclusiva("queda-sem-recuperacao")
+    msgs = [msg_trade(1), msg_depth(101, 101), msg_depth(102, 102)]
+    # uma conexão só: após a queda, max_reconnects esgota (fabrica devolve
+    # conexão sem mensagens e a captura encerra com intervalo aberto)
+    meta = rodar_captura_livro(outdir, [{"messages": msgs, "delay": 0.1,
+                                         "queda_apos": 3}],
+                               segundos=4.0, fabrica_snapshot=SNAP_OK,
+                               max_reconnects=0)
+    fita = ler_fita(outdir)
+    per = [l for l in fita if l.get("tipo") == "periodo_invalido"]
+    if not per:
+        return False, "período inválido da queda não gravado"
+    if any(l.get("de_ms") == l.get("ate_ms") - 1 for l in per):
+        return False, "período artificial agora-1 ainda presente"
+    ivi = meta.get("intervalo_invalido_aberto")
+    if not ivi:
+        return False, "intervalo inválido aberto não registrado na meta"
+    return True, (f"queda sem recuperação: período inválido de {per[0]['de_ms']} "
+                  f"a {per[0]['ate_ms']} (início observado); meta com intervalo aberto")
+
+
+def caso_estouro_repetido():
+    """Estouros repetidos: o hold é reiniciado por ciclo (limite efetivo) e
+    não cresce sem fim entre estouros."""
+    outdir = pasta_exclusiva("estouro-repetido")
+    msgs = [msg_depth(100 + i, 100 + i) for i in range(30)]
+
+    def snapshot_nunca_completa():
+        time.sleep(1.0)  # nunca completa antes do próximo estouro
+        return SNAP_OK()
+
+    meta = rodar_captura_livro(outdir, [{"messages": msgs, "delay": 0.1}],
+                               segundos=3.0, fabrica_snapshot=snapshot_nunca_completa,
+                               buffer_max=3)
+    fita = ler_fita(outdir)
+    dec = decisoes(fita)
+    n_estouros = dec.count("buffer_cheio")
+    if n_estouros < 3:
+        return False, f"estouros insuficientes: {n_estouros}"
+    hold_max = meta.get("hold_max_observado")
+    if hold_max is None or hold_max > 3:
+        return False, f"limite efetivo do hold não comprovado: {hold_max}"
+    return True, (f"{n_estouros} estouros repetidos; hold observado <= 3 "
+                  f"(máx {hold_max}); reinício por ciclo comprovado")
+
+
+def caso_idade_quadros():
+    """Idade unificada: quadros com idade_recepcao_ms não nulo, defasagem por
+    silêncio visível mesmo com negócios continuando, e fonte da idade."""
+    outdir = pasta_exclusiva("idade-quadros")
+    linhas = [
+        {"tipo": "snapshot", "received_local_ms": T0, "last_update_id": 100,
+         "bids": [[preco_str(P1), qtd_str(Q1)]],
+         "asks": [[preco_str(P3), qtd_str(Q1)]]},
+        depth(101, 101, bids=[(P2, 500)], E=10),      # último depth válido
+        trade(7, E=200),                               # negócio continua depois
+        {"tipo": "fim_coleta", "received_local_ms": T0 + 13000,
+         "em_utc": "2026-12-12T00:00:13Z"},
+    ]
+    raw = gravar_fita(outdir, linhas)
+    quadros, rel, _ = rodar_replay(raw, quadros_every=1)
+    if not quadros:
+        return False, "nenhum quadro"
+    nulas = [q["quadro"] for q in quadros if q.get("idade_recepcao_ms") is None]
+    if nulas:
+        return False, f"quadros com idade nula: {nulas}"
+    final = quadros[-1]
+    if final["idade_fonte"] != "fim_coleta":
+        return False, f"fonte da idade final: {final['idade_fonte']}"
+    meio = quadros[0]
+    if meio["idade_fonte"] != "recepcao_quadro":
+        return False, f"fonte da idade do meio: {meio['idade_fonte']}"
+    if not final["estado_exibido"].startswith("defasado (profundidade sem updates há"):
+        return False, f"defasagem por silêncio ausente: {final['estado_exibido']}"
+    if "negócios continuaram" not in final["estado_exibido"]:
+        return False, f"continuidade de negócios não evidenciada: {final['estado_exibido']}"
+    if final["ultimos_negocios_ms"] is None:
+        return False, "ultimos_negocios_ms nulo"
+    return True, (f"idade unificada: {len(quadros)} quadros com idade, defasado "
+                  f"por silêncio ({final['idade_recepcao_ms']} ms) com negócios "
+                  f"continuando")
+
+
+def caso_verificador_mutacao_idade():
+    """Mutações dirigidas no verificador: idade, estado exibido e índice de
+    quadro adulterados geram FAIL na grade."""
+    outdir = pasta_exclusiva("verificador-mutacao-idade")
+    raw = fita_sintetica_check(outdir)
+    rodar_check_livro(raw, "--quadros-every", "2")
+    base = [json.loads(l) for l in
+            (outdir / "quadros-livro.jsonl").read_text(encoding="utf-8").splitlines()
+            if l.strip()]
+    alvos = [
+        ("idade_recepcao_ms", lambda q: q.update({"idade_recepcao_ms": 999999})),
+        ("estado_exibido", lambda q: q.update({"estado_exibido": "defasado (x)"})),
+        ("quadro", lambda q: q.update({"quadro": q.get("quadro", 0) + 7})),
+    ]
+    for nome, mutar in alvos:
+        adulterados = [dict(q) for q in base]
+        for q in adulterados:
+            if q.get("tipo") == "quadro":
+                mutar(q)
+                break
+        path = outdir / f"quadros-mut-{nome}.jsonl"
+        path.write_text("\n".join(json.dumps(q) for q in adulterados),
+                        encoding="utf-8")
+        rodar_check_livro(raw, "--quadros", str(path))
+        verif = json.loads((outdir / "verificacao-livro.json").read_text(encoding="utf-8"))
+        items = [d["item"] for d in verif["divergencias"]]
+        if verif["veredito"] != "FAIL" or nome not in items:
+            return False, (f"mutação de {nome} não detectada: "
+                           f"{verif['veredito']} {items[:4]}")
+    return True, "mutações de idade, estado exibido e índice de quadro -> FAIL"
+
+
 CASOS = [
     ("snapshot + diffs contínuos", caso_snapshot_e_diffs),
     ("remoção por quantidade zero", caso_remocao_por_zero),
@@ -794,6 +1014,12 @@ CASOS = [
     ("verificador: níveis adulterados", caso_verificador_adultera_niveis),
     ("verificador: metadados ausentes", caso_verificador_metadados_ausentes),
     ("verificador: metadados corrompidos", caso_verificador_metadados_corrompidos),
+    ("reentrada: ciclo de replay", caso_reentrada_ciclo_replay),
+    ("reentrada: ponte falha e sucesso", caso_reentrada_ponte_falha_sucesso),
+    ("captura: queda sem recuperação", caso_queda_sem_recuperacao),
+    ("captura: estouro repetido", caso_estouro_repetido),
+    ("idade: quadros unificados", caso_idade_quadros),
+    ("verificador: mutação de idade/estado/índice", caso_verificador_mutacao_idade),
 ]
 
 
