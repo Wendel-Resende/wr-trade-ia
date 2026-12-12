@@ -111,14 +111,14 @@
   <span class="chip">sessão <b id="pasta">—</b></span>
   <span class="chip">origem <b id="origem">—</b></span>
   <span class="chip">símbolo <b id="simbolo">—</b></span>
-  <span class="chip">relógio <b id="relogio">—</b></span>
+  <span class="chip" title="relógio de parede da instância da mesa (recepção local); não é hora de bolsa">relógio recep. local <b id="relogio">—</b></span>
   <span class="chip">ref <b id="ref-rel">—</b></span>
   <span class="chip">ciclo <b id="ciclo">—</b></span>
-  <span class="chip">progresso <b id="progresso">—</b></span>
+  <span class="chip" title="progresso da fila; fila drenada não é fim: o fim real vem do ref/ciclo">progresso <b id="progresso">—</b></span>
   <span id="estado" class="badge ressinc">sem sessão</span>
-  <span class="chip">idade prof. <b id="idade">—</b></span>
-  <span class="chip">negócios <b id="ultneg">—</b></span>
-  <span class="chip">bolsa <b id="bolsa">—</b></span>
+  <span class="chip" title="idade da última atualização de profundidade, medida pelo relógio de recepção local">idade prof. <b id="idade">—</b></span>
+  <span class="chip" title="idade do último negócio (marca m), pelo relógio de recepção local">negócios <b id="ultneg">—</b></span>
+  <span class="chip" title="idade do último evento de bolsa (snapshot/depth/trade) pela recepção local; a hora de bolsa (UTC) de cada evento aparece nas tabelas">bolsa <b id="bolsa">—</b></span>
   <span class="chip">saldo líquido <b id="saldo">—</b></span>
   <span class="chip" id="chip-aviso" style="display:none"></span>
 </header>
@@ -302,7 +302,28 @@ async function atualizar() {
       badgeEstado("bloqueada");
       return;
     }
-    if (!e.sessao) return; // sem sessão carregada ainda
+    if (!e.sessao) {
+      // sem sessão (espera da captura nova): nada da sessão passada visível
+      for (const id of ["pasta", "origem", "simbolo", "relogio", "progresso",
+                        "idade", "ultneg", "bolsa", "saldo", "ref-rel"]) {
+        $(id).textContent = "—";
+      }
+      $("fita-corpo").replaceChildren();
+      $("velas-corpo").replaceChildren();
+      $("volpreco-corpo").replaceChildren();
+      $("livro").replaceChildren();
+      $("vwap").textContent = "—";
+      $("vwap-n").textContent = "—";
+      const cico0 = $("ciclo");
+      if (cico0) cico0.textContent = e.ciclo_vivo || "—";
+      $("ref-rel").textContent = e.relogio_ref || "—";
+      $("chip-modo").textContent = e.ao_vivo
+        ? "AO VIVO — dados públicos (sem conta, sem sinal)"
+        : "(somente replay, offline — sem conta, sem sinal)";
+      badgeEstado(e.ciclo_vivo === "aguardando"
+        ? "aguardando_leitura (sem dados da captura)" : "sem sessão");
+      return;
+    }
     $("bloqueio").style.display = "none";
     $("painel").style.display = "grid";
     $("pasta").textContent = e.sessao.pasta.split(/[\\/]/).slice(-1)[0];

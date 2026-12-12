@@ -77,6 +77,7 @@ struct VivoEstado {
     // observação DURANTE a coleta (registrada na instância da janela)
     obs_pos: usize,
     obs_ms: i64,
+    obs_ciclo: String, // último ciclo registrado (transições também se gravam)
 }
 
 fn wall_ms() -> i64 {
@@ -535,6 +536,17 @@ fn estado_json(st: &EstadoFeed) -> Value {
             "ao_vivo": st.vivo.is_some(),
             "aviso_ao_vivo": "",
             "carga_requisitada": st.carga_requisitada,
+            "ciclo_vivo": st.vivo.as_ref().map(|v| v.ciclo.clone()),
+            "relogio_ref": match st.vivo.as_ref().map(|v| v.ciclo.as_str()) {
+                Some("falha") => "falha_de_leitura_captura_encerrada",
+                Some("encerrado") => "encerrado_normal_fim_confirmado",
+                Some("interrompido") => "parada_manual_captura_encerrada",
+                Some("aguardando") => "aguardando_primeira_leitura",
+                Some(_) if st.pausado => "pausado_no_ultimo_evento",
+                Some(_) => "recepcao_local_em_andamento",
+                None if st.terminou => "fim_coleta",
+                None => "recepcao_local_em_andamento",
+            },
             "sessao": null,
         });
     };
@@ -711,16 +723,22 @@ fn estado_json(st: &EstadoFeed) -> Value {
         "pausado": st.pausado,
         "velocidade_pct": st.velocidade_pct,
         "carga_requisitada": st.carga_requisitada,
-        "relogio_ref": if st.vivo.as_ref().map(|v| v.parado).unwrap_or(false) {
-            "parada_manual_captura_encerrada"
-        } else if st.vivo.as_ref().map(|v| v.ciclo == "falha").unwrap_or(false) {
-            "falha_de_leitura_captura_encerrada"
-        } else if st.terminou {
-            "fim_coleta"
-        } else if st.pausado {
-            "pausado_no_ultimo_evento"
-        } else {
-            "recepcao_local_em_andamento"
+        // fila drenada não é fim: no ao vivo o ref vem do ciclo da captura
+        // (persistente), não do esvaziamento da fila.
+        "fila_drenada": st
+            .sessao
+            .as_ref()
+            .map(|s| st.pos >= s.fita.len())
+            .unwrap_or(false),
+        "relogio_ref": match st.vivo.as_ref().map(|v| v.ciclo.as_str()) {
+            Some("falha") => "falha_de_leitura_captura_encerrada",
+            Some("encerrado") => "encerrado_normal_fim_confirmado",
+            Some("interrompido") => "parada_manual_captura_encerrada",
+            Some("aguardando") => "aguardando_primeira_leitura",
+            Some(_) if st.pausado => "pausado_no_ultimo_evento",
+            Some(_) => "recepcao_local_em_andamento",
+            None if st.terminou => "fim_coleta",
+            None => "recepcao_local_em_andamento",
         },
         "quadro": quadro,
         "negocios": negocio_rows,
@@ -890,22 +908,25 @@ fn thread_feed(estado: Arc<Mutex<EstadoFeed>>) {
 /// contagens, saldo, VWAP e estado — gravado ANTES do fim, na pasta da
 /// coleta, para comparação posterior com o replay nas mesmas linhas.
 fn vivo_observar(st: &mut EstadoFeed) {
-    let (dir, ciclo_ok) = match st.vivo.as_ref() {
-        Some(v) if matches!(v.ciclo.as_str(), "aguardando" | "ativo" | "pausado") =>
-            (v.dir.clone(), true),
-        _ => (String::new(), false),
-    };
-    if !ciclo_ok {
+    // transições de ciclo também se gravam mesmo sem linha nova (inclusive
+    // a final). Ciclo terminal (encerrado/falha/interrompido): só o registro
+    // de transição, uma vez — sem série periódica após o fim.
+    let Some(v0) = st.vivo.as_ref() else { return };
+    let ativo = matches!(v0.ciclo.as_str(), "aguardando" | "ativo" | "pausado");
+    let transicao = v0.ciclo != v0.obs_ciclo;
+    if !ativo && !transicao {
         return;
     }
+    let dir = v0.dir.clone();
     let agora = wall_ms();
     { 
         let v = st.vivo.as_mut().unwrap();
-        if st.pos == v.obs_pos && agora - v.obs_ms < 5_000 {
+        if !transicao && st.pos == v.obs_pos && agora - v.obs_ms < 5_000 {
             return;
         }
         v.obs_pos = st.pos;
         v.obs_ms = agora;
+        v.obs_ciclo = v.ciclo.clone();
     }
     let ciclo = st.vivo.as_ref().map(|v| v.ciclo.clone()).unwrap_or_default();
     let Some(sessao) = &st.sessao else { return };
@@ -986,18 +1007,27 @@ fn vivo_tail(st: &mut EstadoFeed) {
     if st.vivo.is_none() {
         return;
     }
-    // 1) ciclo do processo filho: encerrado só com saída bem-sucedida e
-    // fim_coleta confirmado; falha sinaliza e bloqueia.
-    let mut ciclo = "ativo".to_string();
+    // 1) ciclo do processo filho. Terminal (encerrado/falha/interrompido)
+    // PERSISTE até ação nova (iniciar/limpar/carregar): leituras seguintes
+    // sem linha nova não sobrescrevem o estado final.
+    let terminal = st
+        .vivo
+        .as_ref()
+        .map(|v| matches!(v.ciclo.as_str(), "encerrado" | "falha" | "interrompido"))
+        .unwrap_or(false);
+    if terminal {
+        return;
+    }
     let mut falha_motivo: Option<String> = None;
-    let mut encerrado_ok = false;
+    let mut novo_ciclo: Option<String> = None;
     {
         let vivo = st.vivo.as_mut().unwrap();
         if let Some(child) = vivo.child.as_mut() {
             if let Ok(Some(status)) = child.try_wait() {
                 vivo.child = None;
-                let mut completo = status.success() && captura_completa(&vivo.dir);
-                if !completo && status.success() {
+                let mut completo =
+                    status.success() && !vivo.parado && captura_completa(&vivo.dir);
+                if !completo && status.success() && !vivo.parado {
                     // o script de captura grava fim_coleta/captura.json logo
                     // após fechar o socket: espera um pouco e reconfirma
                     // antes de declarar falha.
@@ -1009,8 +1039,12 @@ fn vivo_tail(st: &mut EstadoFeed) {
                         }
                     }
                 }
-                if completo {
-                    encerrado_ok = true;
+                if vivo.parado {
+                    // parada manual: fim normal nunca vira interrupção nem falha
+                    novo_ciclo = Some("interrompido".to_string());
+                    vivo.incompleto = Some(true);
+                } else if completo {
+                    novo_ciclo = Some("encerrado".to_string());
                     vivo.incompleto = Some(false);
                 } else {
                     vivo.incompleto = Some(true);
@@ -1028,23 +1062,25 @@ fn vivo_tail(st: &mut EstadoFeed) {
         }
     }
     if let Some(m) = falha_motivo {
-        ciclo = "falha".to_string();
         st.bloqueios.push(m);
-    } else {
-        let vivo = st.vivo.as_mut().unwrap();
-        vivo.ciclo = if encerrado_ok {
-            "encerrado".to_string()
-        } else if vivo.parado {
-            "interrompido".to_string()
-        } else if st.pausado {
-            "pausado".to_string()
-        } else if st.pos == 0 && vivo.linha == 0 {
-            "aguardando".to_string()
-        } else {
-            "ativo".to_string()
-        };
+        st.vivo.as_mut().unwrap().ciclo = "falha".to_string();
+        return;
     }
-    if st.vivo.as_ref().map(|v| v.parado).unwrap_or(false) {
+    if let Some(c) = novo_ciclo {
+        st.vivo.as_mut().unwrap().ciclo = c;
+        return;
+    }
+    let vivo = st.vivo.as_mut().unwrap();
+    vivo.ciclo = if vivo.parado {
+        "interrompido".to_string()
+    } else if st.pausado {
+        "pausado".to_string()
+    } else if st.pos == 0 && vivo.linha == 0 {
+        "aguardando".to_string()
+    } else {
+        "ativo".to_string()
+    };
+    if vivo.parado {
         return;
     }
     // 2) bytes novos: cursor = EOF da leitura anterior; truncamento relê
@@ -1165,11 +1201,33 @@ fn vivo_consome(byte0: u64, remn: &str, texto: &str, tam: u64, linha0: usize)
 /// A captura terminou com fim_coleta? Sem ele, a fita é INCOMPLETA
 /// (parada manual ou falha): sinalizado, nunca parecido com coleta completa.
 fn captura_completa(dir: &str) -> bool {
-    let arq = std::path::Path::new(dir).join("captura.json");
-    std::fs::read_to_string(&arq).ok()
+    // fim efetivo: metadados (captura.json) E a última linha da fita
+    // (fim_coleta) — um sem o outro não é fim confirmado.
+    let raiz = std::path::Path::new(dir);
+    let meta = std::fs::read_to_string(raiz.join("captura.json"))
+        .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .map(|m| m.get("fim_coleta").is_some() || m.get("fim_coleta_ms").is_some())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    let fita = std::fs::read_to_string(raiz.join("fita-raw.jsonl"))
+        .ok()
+        .map(|t| {
+            t.lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map(|l| {
+                    serde_json::from_str::<Value>(l)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("tipo").and_then(|t| t.as_str()).map(String::from)
+                        })
+                        .map(|s| s == "fim_coleta")
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    meta && fita
 }
 
 /// Inicia a captura pública (processo filho, sem credencial) e passa a
@@ -1205,13 +1263,19 @@ fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64) -> Res
         }
     };
     st.velocidade_pct = 100; // ao vivo: tempo real (1×)
-    st.vivo = Some(VivoEstado {
-        dir: pasta.clone(),
+    st.vivo = Some(vivo_novo(pasta.clone(), Some(child)));
+    Ok(())
+}
+
+/// Sessão viva zero: bloqueios, acúmulo e ciclo não atravessam a troca.
+fn vivo_novo(dir: String, child: Option<std::process::Child>) -> VivoEstado {
+    VivoEstado {
+        dir,
         remn: String::new(),
         byte: 0,
         acc: AcumuladorNegocios::novo(),
         linha: 0,
-        child: Some(child),
+        child,
         inicio_ms: wall_ms(),
         ciclo: "aguardando".to_string(),
         parado: false,
@@ -1224,8 +1288,8 @@ fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64) -> Res
         incompleto: None,
         obs_pos: 0,
         obs_ms: 0,
-    });
-    Ok(())
+        obs_ciclo: String::new(),
+    }
 }
 
 // ---- comandos Tauri ---------------------------------------------------------
@@ -1601,6 +1665,11 @@ fn estado_exibido_vivo(st: &EstadoFeed)
             "falha_de_leitura (captura encerrou fora do normal; nada exibido como atual)"
                 .to_string()
         }
+        Some(v) if v.ciclo == "aguardando" => {
+            "aguardando_leitura (captura iniciando; nenhum dado da captura ainda; \
+             estado da sessão passada não é exibido)"
+                .to_string()
+        }
         Some(v) if v.ciclo == "interrompido" => format!(
             "parada_manual ({})",
             if v.incompleto.unwrap_or(true) {
@@ -1612,9 +1681,10 @@ fn estado_exibido_vivo(st: &EstadoFeed)
             "erro_integridade (erro de integridade; ver motivos)".to_string()
         }
         _ if st.pausado => format!("pausado — {base}"),
-        Some(v) if v.ciclo == "encerrado" => {
-            format!("{base} (captura encerrada normalmente; fita completa)")
-        }
+        Some(v) if v.ciclo == "encerrado" => format!(
+            "{base} (captura encerrada normalmente; fim confirmado na fita e \
+             nos metadados; estado final da captura — fila drenada não é fim)"
+        ),
         _ => base,
     };
     (estado, idade_prof, idade_neg, idade_bolsa)
@@ -1710,15 +1780,7 @@ fn modo_vivo(args: &[String]) -> ! {
     }
     let pasta = pasta.unwrap_or_else(|| { eprintln!("vivo: --pasta obrigatório"); std::process::exit(2); });
     let mut st = EstadoFeed::novo();
-    st.vivo = Some(VivoEstado {
-        dir: pasta.clone(), remn: String::new(), byte: 0,
-        acc: AcumuladorNegocios::novo(), linha: 0,
-        child: None, inicio_ms: wall_ms(), ciclo: "aguardando".into(),
-        parado: false, suspeito: false,
-        invalidas: 0, invalidas_exemplo: Vec::new(), truncamentos: 0,
-        truncos_exemplo: Vec::new(), falta: false, incompleto: None,
-        obs_pos: 0, obs_ms: 0,
-    });
+    st.vivo = Some(vivo_novo(pasta.clone(), None));
     let mut restantes: Vec<u64> = pontos.clone();
     let mut saida = Vec::new();
     let mut quiet: u32 = 0;
@@ -2014,7 +2076,9 @@ mod testes {
     /// Sessão sintética VÁLIDA (portão limpo) em pasta nova: fita + meta
     /// coerentes com as contagens da própria fita.
     fn sessao_sintetica(nome: &str, linhas: &[Value]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir()
+        // tudo em D: (target/test-tmp), nunca no C:
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
             .join(format!("wt-mesa-test-{nome}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let texto: String = linhas.iter().map(|v| format!("{v}\n")).collect();
@@ -2338,16 +2402,11 @@ mod testes {
         while processar_proxima(&mut st_r) {}
 
         let mut st_v = EstadoFeed::novo();
-        st_v.vivo = Some(VivoEstado {
-            dir: dir.to_str().unwrap().to_string(),
-            remn: String::new(),
-            byte: 0,
-            acc: AcumuladorNegocios::novo(),
-            linha: 0, child: None, inicio_ms: 0, ciclo: "encerrado".into(),
-            parado: true, suspeito: false,
-            invalidas: 0, invalidas_exemplo: Vec::new(), truncamentos: 0,
-            truncos_exemplo: Vec::new(), falta: false, incompleto: None,
-            obs_pos: 0, obs_ms: 0,
+        st_v.vivo = Some({
+            let mut v = vivo_novo(dir.to_str().unwrap().to_string(), None);
+            v.ciclo = "encerrado".into();
+            v.parado = true;
+            v
         });
         let texto = std::fs::read_to_string(dir.join("fita-raw.jsonl")).unwrap();
         for lin in texto.lines() {
@@ -2425,6 +2484,48 @@ mod testes {
     }
 
     #[test]
+    fn encerrado_e_falha_persistem_sem_linha_nova() {
+        // fila drenada não é fim: capturas encerrada/falha não podem ser
+        // sobrescritas por leituras seguintes sem linha nova.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("wt-mesa-persist-{}", wall_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fita-raw.jsonl"), "{\"tipo\":\"fim_coleta\"}\n")
+            .unwrap();
+        std::fs::write(dir.join("captura.json"), "{\"fim_coleta_ms\":1}").unwrap();
+        assert!(captura_completa(dir.to_str().unwrap()));
+
+        let mut st = EstadoFeed::novo();
+        let mut v = vivo_novo(dir.to_str().unwrap().to_string(), None);
+        v.ciclo = "encerrado".to_string();
+        st.vivo = Some(v);
+        st.terminou = true; // fila drenada
+        for _ in 0..5 {
+            vivo_tail(&mut st);
+        }
+        assert_eq!(st.vivo.as_ref().unwrap().ciclo, "encerrado");
+        assert_eq!(
+            estado_json(&st)["relogio_ref"],
+            Value::from("encerrado_normal_fim_confirmado")
+        );
+        // falha também persiste até ação nova
+        st.vivo.as_mut().unwrap().ciclo = "falha".to_string();
+        for _ in 0..5 {
+            vivo_tail(&mut st);
+        }
+        assert_eq!(st.vivo.as_ref().unwrap().ciclo, "falha");
+        // no replay, fila drenada continua sendo o fim da gravação
+        let mut st_r = EstadoFeed::novo();
+        st_r.terminou = true;
+        assert_eq!(
+            estado_json(&st_r)["relogio_ref"],
+            Value::from("fim_coleta")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn estado_ao_vivo_bloqueio_idades_e_parada() {
         let dir = sessao_sintetica("vivo-estado", &[
             snapshot(1000),
@@ -2432,14 +2533,10 @@ mod testes {
         ]);
         let texto = std::fs::read_to_string(dir.join("fita-raw.jsonl")).unwrap();
         let mut st = EstadoFeed::novo();
-        st.vivo = Some(VivoEstado {
-            dir: dir.to_str().unwrap().to_string(),
-            remn: String::new(), byte: 0,
-            acc: AcumuladorNegocios::novo(), linha: 0, child: None,
-            inicio_ms: 0, ciclo: "ativo".into(), parado: false, suspeito: false,
-            invalidas: 0, invalidas_exemplo: Vec::new(), truncamentos: 0,
-            truncos_exemplo: Vec::new(), falta: false, incompleto: None,
-            obs_pos: 0, obs_ms: 0,
+        st.vivo = Some({
+            let mut v = vivo_novo(dir.to_str().unwrap().to_string(), None);
+            v.ciclo = "ativo".into();
+            v
         });
         for (n, lin) in texto.lines().enumerate() {
             if let Ok(v) = serde_json::from_str::<Value>(lin) {
