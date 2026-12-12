@@ -100,11 +100,33 @@ def caso_silencio_sinalizado():
     return True, f"silêncio final {sil} ms sinalizado em captura.json"
 
 
-def reconciliar(outdir: Path):
+def reconciliar(outdir: Path, pontos: str = "1"):
     """vivo (caminho ao vivo) × verificar (caminho replay) nos mesmos eventos."""
-    vivo = rodar_mesa("vivo", "--pasta", str(outdir))
-    ver = rodar_mesa("verificar", "--pasta", str(outdir), "--pontos", "1")
+    vivo = rodar_mesa("vivo", "--pasta", str(outdir), "--pontos", pontos)
+    ver = rodar_mesa("verificar", "--pasta", str(outdir), "--pontos", pontos)
     return vivo, ver
+
+
+def comparar_pontos(vivo: dict, ver: dict) -> str | None:
+    """Igualdade campo a campo entre os dois caminhos nos mesmos pontos:
+    linha, uid, melhores ofertas, negócio, contagens, saldo, VWAP,
+    motivos. Distingue idade real (vivo) de relógio da gravação (replay)."""
+    a = vivo.get("pontos") or []
+    b = ver.get("pontos") or []
+    if len(a) != len(b):
+        return f"nº de pontos difere: vivo {len(a)} vs replay {len(b)}"
+    campos = ["uid", "melhor_compra", "melhor_venda", "spread_micros",
+              "ultimo_update_id", "saldo_compra_sats", "saldo_venda_sats",
+              "saldo_liquido_sats", "negocios_vistos", "n_contados",
+              "vwap_micros", "ultimo_negocio"]
+    for pa, pb in zip(a, b):
+        for c in campos:
+            if pa.get(c) != pb.get(c):
+                return (f"ponto {pa.get('ponto')}: campo {c} difere: "
+                        f"vivo {pa.get(c)!r} vs replay {pb.get(c)!r}")
+        if pa.get("idade_real_ms") is None:
+            return "idade real ausente no caminho vivo"
+    return None
 
 
 def caso_vivo_reconcilia_controlado():
@@ -113,8 +135,9 @@ def caso_vivo_reconcilia_controlado():
                        BLT.msg_trade(1), BLT.msg_trade(2)]}
     BLT.rodar_captura_livro(outdir, [c1], segundos=6.0,
                             fabrica_snapshot=BLT.SNAP_OK)
-    vivo, ver = reconciliar(outdir)
     f = fita(outdir)
+    n_linhas = len(f)
+    vivo, ver = reconciliar(outdir, str(n_linhas))
     trades = [l for l in f if l["tipo"] == "trade"]
     ids = {json.loads(l["raw"])["t"] if isinstance(l["raw"], str) else l["raw"]["t"]
            for l in trades}
@@ -126,9 +149,137 @@ def caso_vivo_reconcilia_controlado():
         return False, f"linhas vivo {vivo['linhas']} != replay {rel.get('linhas')}"
     if vivo.get("vwap_micros") is None:
         return False, "vwap ausente no resumo vivo"
-    return True, (f"vivo e replay concordam: {vivo['negocios_contados']} "
-                  f"negócios, {vivo['linhas']} linhas, vwap "
-                  f"{vivo['vwap_micros']} micros")
+    pv = (vivo.get("pontos") or [{}])[-1]
+    if str(pv.get("vwap_micros")) != str(vivo.get("vwap_micros")):
+        return False, "vwap do ponto final != resumo vivo"
+    dif = comparar_pontos(vivo, ver)
+    if dif:
+        return False, dif
+    return True, (f"vivo e replay concordam campo a campo: "
+                  f"{vivo['negocios_contados']} negócios, {vivo['linhas']} "
+                  f"linhas, vwap {vivo['vwap_micros']} micros")
+
+
+def _linha(tipo: str, **extra) -> str:
+    return json.dumps({"tipo": tipo, **extra})
+
+
+def caso_leitura_incremental_pedacos():
+    """Leitura incremental com linha escrita em pedaços, linha inválida e
+    truncamento: cursor único sem duplicar nem perder linha silenciosa."""
+    outdir = BLT.pasta_exclusiva("ao-vivo-incremental")
+    outdir.mkdir(parents=True, exist_ok=True)
+    fita_arq = outdir / "fita-raw.jsonl"
+    l1 = _linha("snapshot", received_local_ms=1000, last_update_id=10,
+                bids=[["90000.00", "1.0"]], asks=[["90001.00", "1.0"]])
+    l2 = _linha("depth", received_local_ms=1100, last_update_id=11,
+                raw={"U": 11, "u": 11, "E": 1100, "b": [["89999.00", "0.5"]],
+                     "a": []})
+    l3 = _linha("trade", received_local_ms=1200,
+                raw={"t": 1001, "p": "90000.50", "q": "0.10000000",
+                     "m": False})
+    proc = subprocess.Popen(
+        [str(MESA), "vivo", "--pasta", str(outdir), "--pontos", "3",
+         "--silencio-saida", "800"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # linha 1 escrita em dois pedaços (parcial → completa)
+    fita_arq.write_text(l1[: len(l1) // 2], encoding="utf-8")
+    time.sleep(0.3)
+    with open(fita_arq, "a", encoding="utf-8") as fh:
+        fh.write(l1[len(l1) // 2:] + "\n")
+    time.sleep(0.3)
+    with open(fita_arq, "a", encoding="utf-8") as fh:
+        fh.write(l2 + "\n")
+        fh.write("linha-lixao-nao-json\n")  # inválida: contada, não silenciosa
+    time.sleep(0.3)
+    with open(fita_arq, "a", encoding="utf-8") as fh:
+        fh.write(l3 + "\n")
+    time.sleep(0.3)
+    # truncamento sob o cursor: arquivo encolhe (sinalizado)
+    with open(fita_arq, "w", encoding="utf-8") as fh:
+        fh.write(l1[:10])
+    time.sleep(0.6)
+    out, err = proc.communicate(timeout=60)
+    d = json.loads(out.decode("utf-8", "replace").splitlines()[-1])
+    if d.get("invalidas") != 1:
+        return False, f"linha inválida não contada: {d.get('invalidas')}"
+    if d.get("truncamentos", 0) < 1:
+        return False, f"truncamento não sinalizado: {d}"
+    if d["linhas"] < 3:
+        return False, f"linhas processadas insuficientes: {d['linhas']}"
+    return True, (f"pedacos+invalida+truncamento: {d['linhas']} linhas, "
+                  f"{d['invalidas']} inválida, {d['truncamentos']} truncamento, "
+                  f"estado {d['estado_final']}")
+
+
+def caso_trades_sem_profundidade_defasado():
+    """Negócios sem atualização de profundidade: o livro NÃO é renovado;
+    após o limiar, o estado sai defasado com a idade real da profundidade."""
+    outdir = BLT.pasta_exclusiva("ao-vivo-sem-prof")
+    outdir.mkdir(parents=True, exist_ok=True)
+    fita_arq = outdir / "fita-raw.jsonl"
+    l1 = _linha("snapshot", received_local_ms=1000, last_update_id=10,
+                bids=[["90000.00", "1.0"]], asks=[["90001.00", "1.0"]])
+    fita_arq.write_text(l1 + "\n", encoding="utf-8")
+    for n in range(3):
+        with open(fita_arq, "a", encoding="utf-8") as fh:
+            fh.write(_linha("trade", received_local_ms=1100 + n * 10,
+                            raw={"t": 2000 + n, "p": "90000.50",
+                                 "q": "0.10000000", "m": False}) + "\n")
+    # silêncio de 6,5 s: acima do limiar de defasagem (5 s)
+    proc = subprocess.run(
+        [str(MESA), "vivo", "--pasta", str(outdir),
+         "--silencio-saida", "6500"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    d = json.loads(proc.stdout.decode("utf-8", "replace").splitlines()[-1])
+    est = d["ponto_final"]["estado_exibido"] or ""
+    if not est.startswith("defasado"):
+        return False, f"estado esperado defasado: {est}"
+    if "profundidade sem updates" not in est:
+        return False, f"mensagem de defasagem inesperada: {est}"
+    if d["negocios_contados"] != 3:
+        return False, f"negócios não contados: {d['negocios_contados']}"
+    return True, f"sem profundidade: negócio conta, livro não renova; {est[:60]}…"
+
+
+def caso_conflito_recuperacao():
+    """Conflito de integridade após estado válido: sinalizado e nunca
+    mostrado como atual; snapshot novo recupera as cotações, mas o
+    bloqueio de integridade permanece (nada de 'valido' por cima)."""
+    outdir = BLT.pasta_exclusiva("ao-vivo-conflito")
+    outdir.mkdir(parents=True, exist_ok=True)
+    fita_arq = outdir / "fita-raw.jsonl"
+    l1 = _linha("snapshot", received_local_ms=1000, last_update_id=10,
+                bids=[["90000.00", "1.0"]], asks=[["90001.00", "1.0"]])
+    l2 = _linha("depth", received_local_ms=1100, last_update_id=11,
+                raw={"U": 11, "u": 11, "E": 1100, "b": [["90002.00", "0.5"]],
+                     "a": [["90003.00", "0.5"]]})
+    fita_arq.write_text(l1 + "\n" + l2 + "\n", encoding="utf-8")
+    v0 = rodar_mesa("vivo", "--pasta", str(outdir), "--silencio-saida", "300")
+    if not (v0["ponto_final"]["estado_exibido"] or "").startswith(("valido", "defasado")):
+        return False, f"estado inicial inesperado: {v0['ponto_final']['estado_exibido']}"
+    # conflito: negócio com quantidade inválida (erro de integridade)
+    with open(fita_arq, "a", encoding="utf-8") as fh:
+        fh.write(_linha("trade", received_local_ms=1200,
+                        raw={"t": 3001, "p": "90000.50", "q": "abc"})
+                + "\n")
+    time.sleep(0.4)
+    # recuperação: snapshot novo com cotações diferentes
+    l3 = _linha("snapshot", received_local_ms=1300, last_update_id=12,
+                bids=[["91000.00", "1.0"]], asks=[["91001.00", "1.0"]])
+    with open(fita_arq, "a", encoding="utf-8") as fh:
+        fh.write(l3 + "\n")
+    v1 = rodar_mesa("vivo", "--pasta", str(outdir), "--silencio-saida", "300")
+    pf = v1["ponto_final"]
+    if not v1["bloqueios"]:
+        return False, f"conflito não sinalizado: {v1}"
+    if (pf["estado_exibido"] or "").startswith("valido"):
+        return False, "estado válido por cima de conflito de integridade"
+    mc = pf["melhor_compra"]
+    if not (isinstance(mc, list) and mc[0] == 91000000000):
+        return False, f"snapshot novo não recuperou cotações: {pf['melhor_compra']}"
+    return True, ("conflito sinalizado e estado nunca 'valido'; cotações "
+                  "recuperadas pelo snapshot novo")
 
 
 def caso_publico():
@@ -163,7 +314,10 @@ def main() -> int:
         pass
     TESTDIR.mkdir(parents=True, exist_ok=True)
     casos = [caso_queda_lacuna_ressincronizacao, caso_silencio_sinalizado,
-             caso_vivo_reconcilia_controlado]
+             caso_vivo_reconcilia_controlado,
+             caso_leitura_incremental_pedacos,
+             caso_trades_sem_profundidade_defasado,
+             caso_conflito_recuperacao]
     if args.publico:
         casos.append(caso_publico)
     falhas = 0

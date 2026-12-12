@@ -58,13 +58,19 @@ struct LinhaNegocio {
 struct VivoEstado {
     dir: String,
     remn: String, // sobra de linha incompleta do tail
-    byte: u64,    // offset já consumido do fita-raw.jsonl
+    byte: u64,    // offset do PRIMEIRO byte não consumido da fita-raw.jsonl
     acc: AcumuladorNegocios,
     linha: usize,      // última linha alimentada (1-based)
     child: Option<std::process::Child>,
     inicio_ms: i64,
     falho: bool,       // captura terminou com falha (sinalizado, bloqueia)
     parado: bool,      // botão “parar ao vivo”
+    invalidas: usize,  // linhas JSON inválidas descartadas (sinalizadas)
+    invalidas_exemplo: Vec<String>, // amostras das inválidas (evidência)
+    truncamentos: usize, // fita encolheu sob o cursor (sinalizado)
+    truncos_exemplo: Vec<String>, // eventos de truncamento (evidência)
+    falta: bool,       // fita indisponível nesta leitura (sinalizado)
+    incompleto: Option<bool>, // captura sem fim_coleta (parada/falha)
 }
 
 fn wall_ms() -> i64 {
@@ -179,6 +185,13 @@ struct EstadoFeed {
     pausado: bool,
     passo_pendente: bool,
     carga_requisitada: bool, // --carregar explícito: auto-carga da UI não substitui
+    // Idades REAIS (relógio de parede) por fonte, ao vivo: profundidade
+    // só renova com atualização de livro EFETIVAMENTE aplicada; negócios
+    // com o último negócio; bolsa com qualquer evento recebido.
+    last_prof_ms: Option<i64>,
+    last_neg_ms: Option<i64>,
+    last_evt_ms: Option<i64>,
+    ultimo_uid: Option<String>,
     metricas: Metricas,
     velocidade_pct: i64, // 100 = tempo real; 1000 = 10x
     parar_em: Option<usize>, // pausa automática nesta linha (evidência)
@@ -201,6 +214,10 @@ impl EstadoFeed {
             pausado: false,
             passo_pendente: false,
             carga_requisitada: false,
+            last_prof_ms: None,
+            last_neg_ms: None,
+            last_evt_ms: None,
+            ultimo_uid: None,
             metricas: Metricas::novo(1000),
             velocidade_pct: 1000,
             parar_em: None,
@@ -522,18 +539,42 @@ fn estado_json(st: &EstadoFeed) -> Value {
     let ao_vivo = st.vivo.is_some();
     let mut aviso_vivo = String::new();
     if ao_vivo {
-        if let Some(inst) = st.instante_ms {
-            let idade = wall_ms().saturating_sub(inst);
-            quadro["idade_recepcao_ms"] = json!(idade);
-            quadro["idade_bolsa_ms"] = json!(idade);
-            quadro["fase"] = json!("ao_vivo");
-            if idade > 15_000 {
-                aviso_vivo = format!(
-                    "sem eventos há {} s (possível desconexão); \
-                     idade real exibida; nada exibido como atual sem estado",
-                    idade / 1000);
+        let agora = wall_ms();
+        // Idades REAIS por fonte: profundidade = última atualização de
+        // livro efetivamente aplicada; negócios = último negócio; bolsa =
+        // qualquer evento recebido (ou indisponível). Trade/auditoria não
+        // renovam o livro.
+        let (estado, idade_prof, idade_neg, idade_bolsa) = estado_exibido_vivo(st);
+        quadro["idade_recepcao_ms"] = json!(idade_prof);
+        quadro["ultimos_negocios_ms"] = json!(idade_neg);
+        quadro["idade_bolsa_ms"] = json!(idade_bolsa);
+        quadro["fase"] = json!("ao_vivo");
+        quadro["estado_exibido"] = json!(estado);
+        let mut avisos: Vec<String> = Vec::new();
+        if let Some(v) = st.vivo.as_ref() {
+            if v.invalidas > 0 {
+                avisos.push(format!(
+                    "{} linhas JSON inválidas descartadas (fora da contagem)",
+                    v.invalidas));
+            }
+            if v.truncamentos > 0 {
+                avisos.push(format!(
+                    "{} truncamento(s) da fita sob o cursor (cursor reiniciado)",
+                    v.truncamentos));
+            }
+            if v.falta {
+                avisos.push("fita-raw.jsonl indisponível para leitura".into());
             }
         }
+        if let Some(inst) = idade_prof.or(idade_bolsa) {
+            if inst > 15_000 {
+                avisos.push(format!(
+                    "sem updates de profundidade há {} s (possível desconexão); \
+                     idade real exibida; nada exibido como atual sem estado",
+                    inst / 1000));
+            }
+        }
+        aviso_vivo = avisos.join("; ");
     }
     let total = sessao.fita.len();
     // Relógio EXIBIDO = instante do último evento processado (o relógio do
@@ -631,9 +672,14 @@ fn estado_json(st: &EstadoFeed) -> Value {
     let saldo_compra = ultimo_neg.map(|n| n.saldo_compra_sats).unwrap_or(0);
     let saldo_venda = ultimo_neg.map(|n| n.saldo_venda_sats).unwrap_or(0);
     json!({
-        "bloqueado": false,
-        "motivos": [],
+        "bloqueado": !st.bloqueios.is_empty(),
+        "motivos": st.bloqueios,
         "ao_vivo": ao_vivo,
+        "vivo_parado": st.vivo.as_ref().map(|v| v.parado).unwrap_or(false),
+        "captura_incompleta": st.vivo.as_ref().and_then(|v| v.incompleto),
+        "atraso_ms": st.last_evt_ms.map(|e| wall_ms().saturating_sub(e)),
+        "fila": sessao.fita.len().saturating_sub(st.pos),
+        "ultimo_uid": st.ultimo_uid,
         "aviso_ao_vivo": aviso_vivo,
         "sessao": {
             "pasta": sessao.pasta,
@@ -657,7 +703,11 @@ fn estado_json(st: &EstadoFeed) -> Value {
         "pausado": st.pausado,
         "velocidade_pct": st.velocidade_pct,
         "carga_requisitada": st.carga_requisitada,
-        "relogio_ref": if st.terminou {
+        "relogio_ref": if st.vivo.as_ref().map(|v| v.parado).unwrap_or(false) {
+            "parada_manual_captura_encerrada"
+        } else if st.vivo.as_ref().map(|v| v.falho).unwrap_or(false) {
+            "falha_de_leitura_captura_encerrada"
+        } else if st.terminou {
             "fim_coleta"
         } else if st.pausado {
             "pausado_no_ultimo_evento"
@@ -706,13 +756,28 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
     if let Some(h) = hora {
         st.instante_ms = Some(st.instante_ms.map_or(h, |a| a.max(h)));
     }
+    let tipo = v.get("tipo").and_then(|t| t.as_str()).unwrap_or("");
+    let antes_prof = st.replay.livro.ultimo_update_id();
     st.replay.alimentar(v, (st.pos + 1) as u64);
-    if v.get("tipo").and_then(|t| t.as_str()) == Some("trade") {
+    // Idades reais por fonte: profundidade só renova quando update aplicado
+    // muda o livro; negócio renova com negócio; bolsa com qualquer evento.
+    st.last_evt_ms = Some(wall_ms());
+    if matches!(tipo, "snapshot" | "depth")
+        && st.replay.livro.ultimo_update_id() != antes_prof
+    {
+        st.last_prof_ms = st.last_evt_ms;
+    }
+    if tipo == "trade" {
+        st.last_neg_ms = st.last_evt_ms;
         st.negocios_vistos += 1;
         if let Some(nrow) = sessao.negocios.get(st.negocios_vistos - 1) {
             st.metricas.registrar(nrow); // só negócios processados, uma vez
         }
     }
+    st.ultimo_uid = v.get("t")
+        .or_else(|| v.get("raw").and_then(|r| r.get("u")))
+        .or_else(|| v.get("last_update_id"))
+        .map(|x| x.to_string());
     st.pos += 1;
     if st.pos >= sessao.fita.len() {
         st.terminou = true;
@@ -740,6 +805,10 @@ fn pode_processar(st: &EstadoFeed) -> bool {
     }
     if st.passo_pendente {
         return true; // passo: uma linha, sem esperar o relógio
+    }
+    if st.vivo.is_some() {
+        return true; // ao vivo: sem ritmo artificial de replay; atraso e
+        // fila são registrados na execução real, não escondidos por pacing
     }
     let v = &sessao.fita[st.pos];
     match (hora_linha(v), st.base_evento_ms) {
@@ -834,6 +903,7 @@ fn vivo_tail(st: &mut EstadoFeed) {
         if let Some(child) = vivo.child.as_mut() {
             if let Ok(Some(status)) = child.try_wait() {
                 vivo.falho = true;
+                vivo.incompleto = Some(!captura_completa(&vivo.dir));
                 if !status.success() {
                     st.bloqueios.push(format!(
                         "captura ao vivo encerrou com falha (código {}); \
@@ -852,26 +922,82 @@ fn vivo_tail(st: &mut EstadoFeed) {
     };
     use std::io::{Read, Seek, SeekFrom};
     let arq = std::path::Path::new(&dir).join("fita-raw.jsonl");
-    // Lê só o que é NOVO: offset byte a offset byte (reler o arquivo
-    // inteiro duplicaria linhas na fita da sessão).
-    let texto = std::fs::File::open(&arq)
+    // Lê só o que é NOVO: cursor byte a byte (reler o arquivo inteiro
+    // duplicaria linhas na fita da sessão).
+    let lido = std::fs::File::open(&arq)
         .and_then(|mut f| {
             let tam = f.metadata().map(|m| m.len()).unwrap_or(0);
+            // byte0 é o EOF da leitura anterior: só bytes NOVOS entram
             f.seek(SeekFrom::Start(byte0.min(tam)))?;
             let mut t = String::new();
             f.read_to_string(&mut t)?;
-            Ok(t)
-        })
-        .unwrap_or_default();
-    if texto.is_empty() {
-        return;
+            let fim = f.seek(SeekFrom::Current(0))?;
+            Ok((t, tam, fim))
+        });
+    let (texto, tam, fim) = match lido {
+        Ok(x) => x,
+        Err(_) => {
+            // arquivo indisponível nesta leitura: sinalizado, nunca silencioso
+            if let Some(v) = st.vivo.as_mut() {
+                v.falta = true;
+            }
+            return;
+        }
+    };
+    if let Some(v) = st.vivo.as_mut() {
+        v.falta = false;
     }
-    let novo = format!("{remn}{texto}");
-    let mut partes = novo.split('\n');
+    let (pend, resto, invalidas, truncado, exemplos) =
+        vivo_consome(byte0, &remn, &texto, tam, linha0);
+    if std::env::var_os("WT_MESA_TAIL_TRACE").is_some() {
+        eprintln!("[tail] byte0={byte0} tam={tam} fim={fim} texto={} remn={} pend={} inv={} trunc={truncado}",
+                  texto.len(), remn.len(), pend.len(), invalidas);
+    }
+    if let Some(v) = st.vivo.as_mut() {
+        v.remn = resto;
+        v.byte = fim; // cursor = EOF lido: o que já foi lido não se lê de novo
+        v.invalidas += invalidas;
+        for x in exemplos {
+            if v.invalidas_exemplo.len() < 5 {
+                v.invalidas_exemplo.push(x);
+            }
+        }
+        if truncado {
+            v.truncamentos += 1;
+            if v.truncos_exemplo.len() < 5 {
+                v.truncos_exemplo.push(format!("cursor {byte0} > fim {tam}"));
+            }
+        }
+    }
+    let npend = pend.len();
+    for (n, v) in pend {
+        vivo_alimentar(st, v, n);
+    }
+    if let Some(v) = st.vivo.as_mut() {
+        v.linha = linha0 + npend + invalidas;
+    }
+    // Silêncio: informativo via estado_json (aviso_ao_vivo); o estado/idade
+    // do motor já mostra livro inválido ou desatualizado como tal.
+}
+
+/// Consome bytes novos da fita com cursor ÚNICO (offset do primeiro byte
+/// não consumido). Devolve linhas válidas numeradas, a sobra incompleta,
+/// o novo offset (byte0 + remn + texto − sobra, para nunca repetir
+/// fragmento nem perder linha), as linhas JSON inválidas e se o arquivo
+/// truncou sob o cursor (truncamento reinicia o cursor e é contado).
+fn vivo_consome(byte0: u64, remn: &str, texto: &str, tam: u64, linha0: usize)
+    -> (Vec<(usize, Value)>, String, usize, bool, Vec<String>)
+{
+    let truncado = tam < byte0;
+    let mut combined = if truncado { String::new() } else { remn.to_string() };
+    combined.push_str(texto);
+    let mut partes = combined.split('\n');
     // última parcela sem \n fica para a próxima leitura
     let resto = partes.next_back().unwrap_or("").to_string();
     let mut pend: Vec<(usize, Value)> = Vec::new();
     let mut linha = linha0;
+    let mut invalidas = 0;
+    let mut exemplos: Vec<String> = Vec::new();
     for lin in partes {
         if lin.trim().is_empty() {
             continue;
@@ -879,20 +1005,24 @@ fn vivo_tail(st: &mut EstadoFeed) {
         linha += 1;
         if let Ok(v) = serde_json::from_str::<Value>(lin) {
             pend.push((linha, v));
+        } else {
+            invalidas += 1; // inválida é contada e sinalizada, nunca silenciosa
+            if exemplos.len() < 3 {
+                exemplos.push(lin.chars().take(60).collect());
+            }
         }
     }
-    let resto_len = resto.len() as u64;
-    if let Some(v) = st.vivo.as_mut() {
-        v.remn = resto;
-        v.linha = linha;
-        // offset = o que já era consumido + bytes novos menos a sobra
-        v.byte = byte0 + texto.len() as u64 - resto_len;
-    }
-    for (n, v) in pend {
-        vivo_alimentar(st, v, n);
-    }
-    // Silêncio: informativo via estado_json (aviso_ao_vivo); o estado/idade
-    // do motor já mostra livro inválido ou desatualizado como tal.
+    (pend, resto, invalidas, truncado, exemplos)
+}
+
+/// A captura terminou com fim_coleta? Sem ele, a fita é INCOMPLETA
+/// (parada manual ou falha): sinalizado, nunca parecido com coleta completa.
+fn captura_completa(dir: &str) -> bool {
+    let arq = std::path::Path::new(dir).join("captura.json");
+    std::fs::read_to_string(&arq).ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .map(|m| m.get("fim_coleta").is_some())
+        .unwrap_or(false)
 }
 
 /// Inicia a captura pública (processo filho, sem credencial) e passa a
@@ -929,6 +1059,12 @@ fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64) -> Res
         inicio_ms: wall_ms(),
         falho: false,
         parado: false,
+        invalidas: 0,
+        invalidas_exemplo: Vec::new(),
+        truncamentos: 0,
+        truncos_exemplo: Vec::new(),
+        falta: false,
+        incompleto: None,
     });
     Ok(())
 }
@@ -951,6 +1087,10 @@ fn limpar_estado(st: &mut EstadoFeed) {
     st.passo_pendente = false;
     st.terminou = false;
     st.ultimo_tick = Instant::now();
+    st.last_prof_ms = None;
+    st.last_neg_ms = None;
+    st.last_evt_ms = None;
+    st.ultimo_uid = None;
 }
 
 fn carregar_no_estado(st: &mut EstadoFeed, pasta: &str) -> Result<(), String> {
@@ -975,6 +1115,13 @@ fn carregar_no_estado(st: &mut EstadoFeed, pasta: &str) -> Result<(), String> {
 #[tauri::command]
 fn mesa_carregar(estado: State<'_, Arc<Mutex<EstadoFeed>>>, pasta: String) -> Result<Value, String> {
     let mut st = estado.lock().unwrap();
+    if let Some(v) = st.vivo.as_ref() {
+        if !v.parado {
+            return Err("leitura ao vivo ativa: replay não sobrescreve a \
+                        leitura pública (pare o ao vivo para carregar replay)"
+                .into());
+        }
+    }
     carregar_no_estado(&mut st, &pasta)?;
     Ok(estado_json(&st))
 }
@@ -1048,18 +1195,51 @@ fn mesa_config(auto: tauri::State<'_, Option<(String, String)>>,
             "ao_vivo": *ao_vivo })
 }
 
-#[tauri::command]
-/// Para a leitura ao vivo (mata o processo de captura; a fita gravada é
-/// preservada). O replay nunca é afetado por este comando.
-fn mesa_ao_vivo_parar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
-    let mut st = estado.lock().unwrap();
+/// Para a leitura ao vivo com segurança (caminho do botão e do gancho
+/// CLI de evidência): mata o processo de captura e espera, preserva a
+/// fita e indica se a captura ficou INCOMPLETA (sem fim_coleta).
+fn parar_vivo(st: &mut EstadoFeed) -> Option<bool> {
+    let mut incompleto = None;
     if let Some(v) = st.vivo.as_mut() {
         v.parado = true;
+        incompleto = Some(!captura_completa(&v.dir));
+        v.incompleto = incompleto;
         if let Some(mut c) = v.child.take() {
             let _ = c.kill();
+            let _ = c.wait(); // espera o processo morrer: captura encerrada
         }
     }
-    json!({ "ok": true })
+    incompleto
+}
+
+#[tauri::command]
+/// Para a leitura ao vivo. O replay nunca é afetado por este comando.
+fn mesa_ao_vivo_parar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
+    let mut st = estado.lock().unwrap();
+    let incompleto = parar_vivo(&mut st);
+    json!({ "ok": true, "captura_incompleta": incompleto })
+}
+
+#[tauri::command]
+/// Inicia (ou reinicia, após parada) a leitura pública ao vivo. Com ao
+/// vivo ativo, carregar replay é recusado: nunca se sobrepõe fitas.
+fn mesa_ao_vivo_iniciar(estado: State<'_, Arc<Mutex<EstadoFeed>>>,
+                        pasta: Option<String>,
+                        duracao: Option<f64>) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    if let Some(v) = st.vivo.as_ref() {
+        if !v.parado {
+            return Err("leitura ao vivo já ativa; pare antes de reiniciar".into());
+        }
+        // Reiniciar = captura nova: sessão anterior substituída, sem
+        // sobrepor fitas nem misturar origens.
+        limpar_estado(&mut st);
+        st.vivo = None;
+    }
+    st.carga_requisitada = true;
+    vivo_iniciar(&mut st, pasta.as_deref(), duracao.unwrap_or(90.0))
+        .map_err(|e| e)?;
+    Ok(estado_json(&st))
 }
 
 #[tauri::command]
@@ -1124,7 +1304,25 @@ fn modo_verificar(args: &[String]) -> ! {
             };
             saida.push(json!({
                 "ponto": linha,
+                "modo": "replay",
                 "instante_ms": instante,
+                // no replay o relógio é o da gravação; idade real é do vivo
+                "idade_real_ms": null,
+                "uid": v.get("t")
+                    .or_else(|| v.get("raw").and_then(|r| r.get("u")))
+                    .or_else(|| v.get("last_update_id"))
+                    .map(|x| x.to_string()),
+                "ultimo_negocio": ult.map(|n| json!({
+                    "linha": n.linha, "preco_micros": n.preco_micros,
+                    "qtd_sats": n.qtd_sats, "agressor": n.agressor,
+                })),
+                "fila": 0,
+                "n_contados": metricas.n_contados,
+                "vwap_micros": if metricas.vwap_den > 0 {
+                    Some((metricas.vwap_num / metricas.vwap_den).to_string())
+                } else {
+                    None
+                },
                 "melhor_compra": quadro.get("melhor_compra"),
                 "melhor_venda": quadro.get("melhor_venda"),
                 "spread_micros": quadro.get("spread_micros"),
@@ -1184,12 +1382,124 @@ fn modo_verificar(args: &[String]) -> ! {
 /// Modo headless de reconciliação: processa TODA a fita pelo caminho
 /// ao vivo (mesmo acumulador + mesmo replay) e imprime o resumo final.
 /// Comparar com `verificar` (caminho replay) nos mesmos eventos.
+/// Estado exibido do caminho ao vivo, reavaliado em tempo real: idades
+/// reais por fonte (profundidade/negócio/bolsa) + prefixos inequívocos
+/// (parada manual, falha de leitura, erro de integridade, pausado).
+/// Compartilhado entre a janela (estado_json) e o headless (registro_ponto).
+fn estado_exibido_vivo(st: &EstadoFeed)
+    -> (String, Option<i64>, Option<i64>, Option<i64>)
+{
+    let agora = wall_ms();
+    let idade_prof = st.last_prof_ms.map(|p| agora.saturating_sub(p));
+    let idade_neg = st.last_neg_ms.map(|p| agora.saturating_sub(p));
+    let idade_bolsa = st.last_evt_ms.map(|p| agora.saturating_sub(p));
+    let base = wt_core::replay_livro::estado_exibido(
+        &st.replay.livro, idade_prof, idade_neg);
+    let estado = match st.vivo.as_ref() {
+        Some(v) if v.parado => format!(
+            "parada_manual ({})",
+            if v.incompleto.unwrap_or(true) {
+                "captura encerrada; fita preservada; captura INCOMPLETA (sem fim_coleta)"
+            } else {
+                "captura encerrada; fita preservada"
+            }),
+        Some(v) if v.falho => {
+            "falha_de_leitura (captura encerrou fora do normal; nada exibido como atual)"
+                .to_string()
+        }
+        _ if !st.bloqueios.is_empty() => {
+            "erro_integridade (erro de integridade; ver motivos)".to_string()
+        }
+        _ if st.pausado => format!("pausado — {base}"),
+        _ => base,
+    };
+    (estado, idade_prof, idade_neg, idade_bolsa)
+}
+
+/// Registro do estado da mesa no ponto P (mesmo formato dos dois lados
+/// para o relatório comparável vivo × replay): linha, uid, melhores
+/// ofertas, negócio, contagens, saldo, VWAP, motivos, idade (real vs
+/// relógio) e fila.
+fn registro_ponto(st: &EstadoFeed, p: u64, modo: &str) -> Value {
+    let quadro = st.replay.quadro(0, p);
+    let ult = if st.negocios_vistos == 0 {
+        None
+    } else {
+        st.sessao.as_ref().and_then(|s| s.negocios.get(st.negocios_vistos - 1))
+    };
+    let ultimo_neg = ult.map(|n| json!({
+        "linha": n.linha, "preco_micros": n.preco_micros,
+        "qtd_sats": n.qtd_sats, "agressor": n.agressor,
+    }));
+    let vwap = if st.metricas.vwap_den > 0 {
+        Value::String((st.metricas.vwap_num / st.metricas.vwap_den).to_string())
+    } else {
+        Value::Null
+    };
+    let fila = st.sessao.as_ref()
+        .map(|s| s.fita.len().saturating_sub(st.pos)).unwrap_or(0);
+    json!({
+        "ponto": p,
+        "modo": modo,
+        "uid": st.ultimo_uid,
+        "instante_ms": st.instante_ms,
+        // idade REAL (relógio de parede) no caminho vivo; no replay o
+        // relógio é o da gravação — o relatório distingue os dois
+        "idade_real_ms": if modo == "vivo" {
+            st.instante_ms
+                .map(|i| Value::from(wall_ms().saturating_sub(i)))
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        },
+        "melhor_compra": quadro.get("melhor_compra"),
+        "melhor_venda": quadro.get("melhor_venda"),
+        "spread_micros": quadro.get("spread_micros"),
+        "ultimo_update_id": quadro.get("ultimo_update_id"),
+        "estado_exibido": if modo == "vivo" {
+            Value::String(estado_exibido_vivo(st).0)
+        } else {
+            quadro.get("estado_exibido").cloned().unwrap_or(Value::Null)
+        },
+        "saldo_compra_sats": ult.map(|x| x.saldo_compra_sats).unwrap_or(0),
+        "saldo_venda_sats": ult.map(|x| x.saldo_venda_sats).unwrap_or(0),
+        "saldo_liquido_sats": ult
+            .map(|x| x.saldo_compra_sats as i128 - x.saldo_venda_sats as i128)
+            .unwrap_or(0),
+        "negocios_vistos": st.negocios_vistos,
+        "n_contados": st.metricas.n_contados,
+        "vwap_micros": vwap,
+        "fila": fila,
+        "bloqueios": st.bloqueios,
+        "ultimo_negocio": ultimo_neg,
+    })
+}
+
+/// Modo headless do caminho AO VIVO: lê a fita INCREMENTALMENTE (mesmo
+/// cursor do tail da janela) e processa sem ritmo artificial, tirando o
+/// registro em cada ponto pedido. Comparar com `verificar --pontos`.
 fn modo_vivo(args: &[String]) -> ! {
     let mut pasta = None;
+    let mut pontos = Vec::new();
+    let mut silencio_saida_ms: i64 = 1_000;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--pasta" => { i += 1; pasta = args.get(i).cloned(); }
+            "--pontos" => {
+                i += 1;
+                if let Some(s) = args.get(i) {
+                    pontos = s.split(',').filter_map(|x| x.trim().parse::<u64>().ok()).collect();
+                }
+            }
+            // tempo sem linhas novas que encerra a leitura (testes de
+            // silêncio/defasagem; padrão 1 s)
+            "--silencio-saida" => {
+                i += 1;
+                if let Some(s) = args.get(i) {
+                    silencio_saida_ms = s.parse().unwrap_or(1_000);
+                }
+            }
             other => { eprintln!("vivo: argumento desconhecido: {other}"); std::process::exit(2); }
         }
         i += 1;
@@ -1199,34 +1509,64 @@ fn modo_vivo(args: &[String]) -> ! {
     st.vivo = Some(VivoEstado {
         dir: pasta.clone(), remn: String::new(), byte: 0,
         acc: AcumuladorNegocios::novo(), linha: 0,
-        child: None, inicio_ms: wall_ms(), falho: true, parado: true,
+        child: None, inicio_ms: wall_ms(), falho: false, parado: false,
+        invalidas: 0, invalidas_exemplo: Vec::new(), truncamentos: 0,
+        truncos_exemplo: Vec::new(), falta: false, incompleto: None,
     });
-    let texto = std::fs::read_to_string(std::path::Path::new(&pasta).join("fita-raw.jsonl"))
-        .unwrap_or_else(|e| { eprintln!("vivo: {e}"); std::process::exit(1); });
-    for lin in texto.lines() {
-        if lin.trim().is_empty() { continue; }
-        st.vivo.as_mut().unwrap().linha += 1;
-        let n = st.vivo.as_ref().unwrap().linha;
-        if let Ok(v) = serde_json::from_str::<Value>(lin) {
-            vivo_alimentar(&mut st, v, n);
+    let mut restantes: Vec<u64> = pontos.clone();
+    let mut saida = Vec::new();
+    let mut quiet: u32 = 0;
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(60) {
+        let antes = st.vivo.as_ref().map(|v| v.linha).unwrap_or(0);
+        vivo_tail(&mut st); // leitura incremental com cursor único
+        // processa UMA linha por vez para o registro cair exatamente no ponto
+        loop {
+            if !processar_proxima(&mut st) {
+                break;
+            }
+            while let Some(&p) = restantes.first() {
+                if (st.pos as u64) >= p {
+                    saida.push(registro_ponto(&st, p, "vivo"));
+                    restantes.remove(0);
+                } else {
+                    break;
+                }
+            }
+        }
+        let depois = st.vivo.as_ref().map(|v| v.linha).unwrap_or(0);
+        if depois == antes { quiet += 1; } else { quiet = 0; }
+        std::thread::sleep(Duration::from_millis(20));
+        if restantes.is_empty()
+            && (quiet as i64) * 20 >= silencio_saida_ms.max(1_000)
+        {
+            break; // fita estável (arquivo já completo ou pausa de escrita)
         }
     }
-    while processar_proxima(&mut st) {}
-    let vwap = if st.metricas.vwap_den > 0 {
-        Value::String((st.metricas.vwap_num / st.metricas.vwap_den).to_string())
-    } else {
-        Value::Null
-    };
+    let final_reg = registro_ponto(&st, st.pos as u64, "vivo");
     let (sc, ss) = st.vivo.as_ref()
         .map(|v| (v.acc.sc, v.acc.ss)).unwrap_or((0, 0));
+    let vivo = st.vivo.as_ref();
     println!("{}", json!({
         "pasta": pasta,
+        "pontos": saida,
         "linhas": st.pos,
         "negocios_contados": st.metricas.n_contados,
         "saldo_compra_sats": sc,
         "saldo_venda_sats": ss,
-        "vwap_micros": vwap,
+        "vwap_micros": if st.metricas.vwap_den > 0 {
+            Value::String((st.metricas.vwap_num / st.metricas.vwap_den).to_string())
+        } else { Value::Null },
         "bloqueios": st.bloqueios,
+        "invalidas": vivo.map(|v| v.invalidas).unwrap_or(0),
+        "invalidas_exemplo": vivo.map(|v| v.invalidas_exemplo.clone()).unwrap_or_default(),
+        "truncamentos": vivo.map(|v| v.truncamentos).unwrap_or(0),
+        "truncos_exemplo": vivo.map(|v| v.truncos_exemplo.clone()).unwrap_or_default(),
+        "falta_arquivo": vivo.map(|v| v.falta).unwrap_or(false),
+        "fila_final": st.sessao.as_ref()
+            .map(|s| s.fita.len().saturating_sub(st.pos)).unwrap_or(0),
+        "estado_final": st.replay.estado_exibido(),
+        "ponto_final": final_reg,
     }));
     std::process::exit(0);
 }
@@ -1265,6 +1605,11 @@ fn main() {
         .unwrap_or(90.0);
     let pasta_vivo: Option<String> = args.iter().position(|a| a == "--pasta-ao-vivo")
         .and_then(|i| args.get(i + 1).cloned());
+    // Gancho de evidência: para o ao vivo (mesma lógica do botão) após
+    // S segundos, para capturar o estado “parada manual” na janela.
+    let parar_vivo_apos: Option<f64> = args.iter().position(|a| a == "--parar-ao-vivo-apos")
+        .and_then(|i| args.get(i + 1).cloned())
+        .and_then(|s| s.parse().ok());
     let auto_troca: Option<(String, String)> = args
         .iter().position(|a| a == "--auto-troca")
         .and_then(|i| args.get(i + 1).cloned())
@@ -1275,6 +1620,11 @@ fn main() {
         })
         .filter(|(a, b)| !a.is_empty() && !b.is_empty());
 
+    if auto.is_some() && ao_vivo {
+        eprintln!("wt-mesa: --carregar e --ao-vivo não podem juntos: a \n\
+                   leitura pública ao vivo é explícita e não se sobrepõe replay");
+        std::process::exit(1);
+    }
     let estado = Arc::new(Mutex::new(EstadoFeed::novo()));
     if auto.is_some() || ao_vivo {
         // ao vivo: a auto-carga da UI (pasta padrão) não pode sobrescrever
@@ -1294,6 +1644,14 @@ fn main() {
             eprintln!("wt-mesa: {e}");
         }
     }
+    if let Some(s) = parar_vivo_apos {
+        let estado2 = estado.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs_f64(s));
+            let mut st = estado2.lock().unwrap();
+            parar_vivo(&mut st);
+        });
+    }
 
     let auto_load = auto.clone();
     let estado_setup = estado.clone();
@@ -1309,6 +1667,29 @@ fn main() {
         .manage(auto_troca)
         .manage(visao)
         .manage(ao_vivo)
+        .on_window_event(|win, ev| {
+            // fechar a janela encerra a captura com segurança: fita
+            // preservada, processo morto e esperado
+            if matches!(ev,
+                tauri::WindowEvent::CloseRequested { .. }
+                | tauri::WindowEvent::Destroyed)
+            {
+                if let Some(st) = win.app_handle().try_state::<Arc<Mutex<EstadoFeed>>>() {
+                    if let Ok(mut s) = st.lock() {
+                        if let Some(v) = s.vivo.as_mut() {
+                            v.parado = true;
+                            if v.incompleto.is_none() {
+                                v.incompleto = Some(!captura_completa(&v.dir));
+                            }
+                            if let Some(mut c) = v.child.take() {
+                                let _ = c.kill();
+                                let _ = c.wait();
+                            }
+                        }
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             mesa_carregar,
             mesa_estado,
@@ -1318,6 +1699,7 @@ fn main() {
             mesa_velocidade,
             mesa_config,
             mesa_ao_vivo_parar,
+            mesa_ao_vivo_iniciar,
         ])
         .run(tauri::generate_context!())
         .expect("wt-mesa: executar");
@@ -1697,6 +2079,8 @@ mod testes {
             byte: 0,
             acc: AcumuladorNegocios::novo(),
             linha: 0, child: None, inicio_ms: 0, falho: true, parado: true,
+            invalidas: 0, invalidas_exemplo: Vec::new(), truncamentos: 0,
+            truncos_exemplo: Vec::new(), falta: false, incompleto: None,
         });
         let texto = std::fs::read_to_string(dir.join("fita-raw.jsonl")).unwrap();
         for lin in texto.lines() {
@@ -1718,6 +2102,77 @@ mod testes {
         assert_eq!(ur.saldo_venda_sats, uv.saldo_venda_sats);
         assert_eq!(st_r.bloqueios, st_v.bloqueios);
         assert_eq!(ur.conta, uv.conta);
+    }
+
+    #[test]
+    fn cursor_vivo_consome_parcial_invalida_truncamento() {
+        // linha parcial entra em duas leituras sem duplicar nem perder
+        let (p1, r1, i1, t1, _) = vivo_consome(0, "", "{\"a\":1}\n{\"b\":", 8, 0);
+        assert_eq!(p1.len(), 1);
+        assert_eq!(r1, "{\"b\":");
+        assert_eq!((i1, t1), (0, false));
+        // segunda leitura só dos bytes novos (cursor = EOF anterior = 8)
+        let (p2, r2, i2, _, _) = vivo_consome(8, &r1, "2}\n", 11, 1);
+        assert_eq!(p2.len(), 1);
+        assert_eq!(p2[0].1, json!({"b": 2}));
+        assert_eq!(r2, "");
+        assert_eq!(i2, 0);
+        // linha inválida é contada (nunca silenciosa)
+        let (_, _, i3, _, e3) = vivo_consome(11, "", "lixo\n", 16, 2);
+        assert_eq!(i3, 1);
+        assert_eq!(e3.len(), 1);
+        // truncamento sob o cursor reinicia e é contado
+        let (p4, _, _, t4, _) =
+            vivo_consome(11, "resto_guardado", "{\"x\":1}\n", 9, 9);
+        assert!(t4);
+        assert_eq!(p4.len(), 1); // relê do zero sem o lixo da sobra antiga
+    }
+
+    #[test]
+    fn estado_ao_vivo_bloqueio_idades_e_parada() {
+        let dir = sessao_sintetica("vivo-estado", &[
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.10000000", Some(false)),
+        ]);
+        let texto = std::fs::read_to_string(dir.join("fita-raw.jsonl")).unwrap();
+        let mut st = EstadoFeed::novo();
+        st.vivo = Some(VivoEstado {
+            dir: dir.to_str().unwrap().to_string(),
+            remn: String::new(), byte: 0,
+            acc: AcumuladorNegocios::novo(), linha: 0, child: None,
+            inicio_ms: 0, falho: false, parado: false,
+            invalidas: 0, invalidas_exemplo: Vec::new(), truncamentos: 0,
+            truncos_exemplo: Vec::new(), falta: false, incompleto: None,
+        });
+        for (n, lin) in texto.lines().enumerate() {
+            if let Ok(v) = serde_json::from_str::<Value>(lin) {
+                vivo_alimentar(&mut st, v, n + 1);
+            }
+        }
+        while processar_proxima(&mut st) {}
+        // trade não renova o livro: profundidade fica atrás do negócio
+        assert!(st.last_prof_ms.unwrap() <= st.last_neg_ms.unwrap());
+        let e = estado_json(&st);
+        assert_eq!(e["bloqueado"], json!(false));
+        // profundidade parada há mais de 5 s → defasado, mesmo com negócio
+        st.last_prof_ms = Some(wall_ms() - 6_000);
+        let e2 = estado_json(&st);
+        let est = e2["quadro"]["estado_exibido"].as_str().unwrap().to_string();
+        assert!(est.starts_with("defasado"), "estado inesperado: {est}");
+        assert!(e2["quadro"]["idade_recepcao_ms"].as_i64().unwrap() >= 6_000);
+        // bloqueio com sessão existente não some do estado
+        st.bloqueios.push("conflito de integridade após estado válido".into());
+        let e3 = estado_json(&st);
+        assert_eq!(e3["bloqueado"], json!(true));
+        assert_eq!(e3["motivos"].as_array().unwrap().len(), 1);
+        // parada manual indica captura incompleta
+        st.vivo.as_mut().unwrap().parado = true;
+        st.vivo.as_mut().unwrap().incompleto = Some(true);
+        let e4 = estado_json(&st);
+        let est4 = e4["quadro"]["estado_exibido"].as_str().unwrap().to_string();
+        assert!(est4.starts_with("parada_manual"), "estado inesperado: {est4}");
+        assert!(est4.contains("INCOMPLETA"));
+        assert_eq!(e4["captura_incompleta"], json!(true));
     }
 
     #[test]

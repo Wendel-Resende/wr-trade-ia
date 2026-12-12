@@ -286,24 +286,63 @@ agressor, horários e ids vêm da fita.
   dois caminhos; VWAP final 47908752158 micros (47.908,75 USDT) idêntico;
   estado válido. Captura anterior de ~75 s idêntica (1507/789, 47876134084).
 - **Testes controlados** (`scripts/binance_ao_vivo_testes.py`, conexões
-  falsas, sem rede): queda + lacuna de U + ressinc com snapshot novo
-  (período inválido gravado; replay com ressinc e estado final válido);
+  falsas, sem rede): queda + lacuna de U + ressinc com snapshot novo;
   silêncio final sinalizado em `captura.json`; reconciliação controlada
-  vivo × replay. **3/3**. Unit **20/20** (inclui caminho vivo = replay);
-  regressões wt-core 11 blocos, livro 31/31, negócios 16/16, mesa 11/11.
+  vivo × replay campo a campo (uid, ofertas, negócio, contagens, saldo,
+  VWAP, motivos); leitura incremental com linha escrita em pedaços,
+  linha inválida e truncamento; trades sem atualização de profundidade
+  (livro não renova; defasado por idade real); conflito após estado válido
+  e recuperação (estado nunca “valido” por cima do conflito). **6/6**.
+  Unit **22/22**; regressões wt-core 11 blocos, livro 31/31,
+  negócios 16/16, mesa 11/11.
 - **Evidência** (área cliente): `mesa-evidencia/ao-vivo-janela-r6.png`
-  (abertura, estado claro “ressincronizando (sem snapshot)” + aviso de
-  silêncio) e `ao-vivo-janela2-r6.png` (livro válido ao vivo, idade real
-  1,3 s, saldo −1,34827 BTC/2419 negócios, candles+VWAP, volume/saldo e
-  perfil com dados públicos reais).
-- **O que foi real, o que foi simulado**: real = as duas capturas públicas
-  acima (Binance, dados públicos) e os números reconciliados; simulado =
-  queda/lacuna/silêncio dos testes controlados (conexões falsas), nunca
-  contra a Binance.
+  (abertura, estado claro) e `ao-vivo-janela2-r6.png` (livro válido ao
+  vivo, idade real 1,3 s). **Retificação**: a leitura anterior “−1,34827
+  BTC/2419 negócios” estava incorreta; conferido contra a linha, a
+  captura mostra **−1,36027 BTC em 2419 negócios** na linha 3015 de
+  3098 processadas (idêntico nos dois caminhos; `vivo` e `verificar` no
+  ponto 3015).
+- **O que foi real, o que foi simulado**: real = as capturas públicas
+  (Binance, dados públicos) e os números reconciliados; simulado =
+  queda/lacuna/silêncio/pedaços/truncamento/conflito dos testes
+  controlados (conexões falsas), nunca contra a Binance.
+
+## Rodada corretiva de integridade ao vivo (r7)
+
+- **Idades separadas por fonte**: `idade_recepcao_ms` (profundidade =
+  última atualização de livro EFETIVAMENTE aplicada),
+  `ultimos_negocios_ms` (último negócio) e `idade_bolsa_ms` (qualquer
+  evento recebido, ou indisponível). Trade/auditoria não renovam o
+  livro. Estado reavaliado em tempo real mesmo sem próxima linha.
+- **Estados inequívocos**: `valido`, `defasado (…)`, `ressincronizando
+  (…)` do motor + prefixos da mesa `parada_manual (…INCOMPLETA…)`,
+  `falha_de_leitura`, `erro_integridade`, `pausado — …`, fim normal;
+  nada parecer atual em nenhum deles. `bloqueado`/`motivos` reais mesmo
+  com sessão existente.
+- **Parar/fechar seguros**: botão e gancho CLI `--parar-ao-vivo-apos`
+  matam o capturador e ESPERAM, preservam a fita e indicam INCOMPLETA
+  sem `fim_coleta`; fechar a janela faz o mesmo (evento de close).
+  Iniciar/parar/reiniciar pela UI; carregar replay recusado com ao vivo
+  ativo (comando e janela).
+- **Cursor único do tail**: offset = EOF da leitura anterior; linha
+  parcial em pedaços, linha inválida contada e amostrada, truncamento
+  reinicia e é contado, arquivo indisponível sinalizado — sem duplicar
+  nem descartar linha silenciosamente. Sem ritmo artificial de replay no
+  ao vivo; atraso e fila registrados na execução real.
+- **Relatório comparável**: `scripts/binance_ao_vivo_relatorio.py` grava
+  JSON+MD em `data/binance/mesa-evidencia/relatorio-ao-vivo-replay-…`
+  com linha, uid, melhores ofertas, negócio, contagens, saldo, VWAP,
+  motivos, idade real vs relógio e fila nos mesmos pontos; igualdade
+  campo a campo entre os caminhos (pasta pública 3680 linhas).
+- **Evidência r7**: `vivo-valido-r7.png`, `vivo-estreito-r7.png`
+  (rótulos legíveis, títulos sem corte), `vivo-parada-manual-r7.png`
+  (parada manual INCOMPLETA + “reiniciar ao vivo”).
+- Testes: unit 22/22; ao vivo 6/6; regressões completas.
 
 ## Limitações desta fatia
 
-- Somente replay gravado; leitura ao vivo e histórico não estão aqui.
+- Leitura ao vivo é EXPLÍCITA (--ao-vivo) e limitada à fita gravada pelo
+  procedimento oficial de captura; não há histórico nem outras origens.
 - Gráficos são SVG inline (sem biblioteca): sem zoom/pan; perfil usa
   bandas quando há muitos ticks de 0,01; período fixo 1 s; não é
   footprint. A prévia `Mesa-WR.html` segue como referência visual com
@@ -316,5 +355,5 @@ agressor, horários e ids vêm da fita.
 
 ## Próximo passo
 
-Revisão do PIT desta rodada; depois, se aprovado, a leitura ao vivo com o
-mesmo motor e as próximas fatias de produto (fora deste marco).
+Revisão do PIT da rodada r7; depois, se aprovado, as próximas fatias de
+produto (zoom/pan nos gráficos, footprint, outros períodos, dashboard).
