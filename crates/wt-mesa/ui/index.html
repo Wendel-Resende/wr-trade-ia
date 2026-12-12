@@ -113,6 +113,7 @@
   <span class="chip">símbolo <b id="simbolo">—</b></span>
   <span class="chip">relógio <b id="relogio">—</b></span>
   <span class="chip">ref <b id="ref-rel">—</b></span>
+  <span class="chip">ciclo <b id="ciclo">—</b></span>
   <span class="chip">progresso <b id="progresso">—</b></span>
   <span id="estado" class="badge ressinc">sem sessão</span>
   <span class="chip">idade prof. <b id="idade">—</b></span>
@@ -309,8 +310,13 @@ async function atualizar() {
     $("simbolo").textContent = e.sessao.simbolo;
     $("relogio").textContent = e.relogio_utc || "—";
     $("ref-rel").textContent = e.relogio_ref || "—";
+    // ao vivo: fila vazia NÃO é fim; o fim é o fim da gravação (replay)
     $("progresso").textContent = `${e.progresso.processado}/${e.progresso.total} (${e.progresso.pct}%)`
-      + (e.progresso.terminou ? " · fim" : e.pausado ? " · PAUSADO" : "");
+      + (e.progresso.terminou && !e.ao_vivo ? " · fim"
+         : e.pausado ? " · PAUSADO"
+         : e.ao_vivo ? ` · fila ${e.fila} · ciclo ${e.ciclo_vivo || "—"}` : "");
+    const cico = $("ciclo");
+    if (cico) cico.textContent = e.ciclo_vivo || "—";
     const q = e.quadro || {};
     badgeEstado(q.estado_exibido);
     $("idade").textContent = q.idade_recepcao_ms === null || q.idade_recepcao_ms === undefined

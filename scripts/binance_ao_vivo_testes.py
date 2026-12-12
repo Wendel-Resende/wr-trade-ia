@@ -113,13 +113,23 @@ def comparar_pontos(vivo: dict, ver: dict) -> str | None:
     motivos. Distingue idade real (vivo) de relógio da gravação (replay)."""
     a = vivo.get("pontos") or []
     b = ver.get("pontos") or []
+    if not a or not b:
+        return ("listas de pontos vazias: nada observado/reconciliado "
+                f"(vivo {len(a)} vs replay {len(b)})")
     if len(a) != len(b):
         return f"nº de pontos difere: vivo {len(a)} vs replay {len(b)}"
     campos = ["uid", "melhor_compra", "melhor_venda", "spread_micros",
               "ultimo_update_id", "saldo_compra_sats", "saldo_venda_sats",
               "saldo_liquido_sats", "negocios_vistos", "n_contados",
-              "vwap_micros", "ultimo_negocio"]
+              "vwap_micros", "ultimo_negocio", "instante_ms", "bloqueios"]
+    anterior = -1
     for pa, pb in zip(a, b):
+        if pa.get("ponto") != pb.get("ponto"):
+            return (f"pontos não correspondentes: vivo {pa.get('ponto')} vs "
+                    f"replay {pb.get('ponto')}")
+        if pa["ponto"] <= anterior:
+            return f"pontos fora de ordem: {pa['ponto']}"
+        anterior = pa["ponto"]
         for c in campos:
             if pa.get(c) != pb.get(c):
                 return (f"ponto {pa.get('ponto')}: campo {c} difere: "
@@ -127,6 +137,19 @@ def comparar_pontos(vivo: dict, ver: dict) -> str | None:
         if pa.get("idade_real_ms") is None:
             return "idade real ausente no caminho vivo"
     return None
+
+
+def caso_comparar_negativos():
+    """Negativos da comparação: listas vazias e desalinhadas não passam."""
+    if comparar_pontos({"pontos": []}, {"pontos": []}) is None:
+        return False, "duas listas vazias passaram na comparação"
+    um = {"pontos": [{"ponto": 1, "idade_real_ms": 0}]}
+    if comparar_pontos(um, {"pontos": []}) is None:
+        return False, "lista vazia do replay passou"
+    desalinhado = {"pontos": [{"ponto": 2, "idade_real_ms": 0}]}
+    if comparar_pontos(um, desalinhado) is None:
+        return False, "pontos desalinhados passaram"
+    return True, "negativos: vazio, ausente e desalinhado todos rejeitados"
 
 
 def caso_vivo_reconcilia_controlado():
@@ -180,7 +203,7 @@ def caso_leitura_incremental_pedacos():
                      "m": False})
     proc = subprocess.Popen(
         [str(MESA), "vivo", "--pasta", str(outdir), "--pontos", "3",
-         "--silencio-saida", "800"],
+         "--silencio-saida", "4000"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     # linha 1 escrita em dois pedaços (parcial → completa)
     fita_arq.write_text(l1[: len(l1) // 2], encoding="utf-8")
@@ -195,9 +218,16 @@ def caso_leitura_incremental_pedacos():
     with open(fita_arq, "a", encoding="utf-8") as fh:
         fh.write(l3 + "\n")
     time.sleep(0.3)
-    # truncamento sob o cursor: arquivo encolhe (sinalizado)
+    # truncamento sob o cursor: arquivo encolhe (sinalizado, sessão recomeça)
     with open(fita_arq, "w", encoding="utf-8") as fh:
         fh.write(l1[:10])
+    time.sleep(0.6)
+    # segmento NOVO após o truncamento: não se mistura com o antigo
+    with open(fita_arq, "w", encoding="utf-8") as fh:
+        pass
+    time.sleep(0.4)
+    with open(fita_arq, "a", encoding="utf-8") as fh:
+        fh.write(l1 + "\n")
     time.sleep(0.6)
     out, err = proc.communicate(timeout=60)
     d = json.loads(out.decode("utf-8", "replace").splitlines()[-1])
@@ -205,11 +235,14 @@ def caso_leitura_incremental_pedacos():
         return False, f"linha inválida não contada: {d.get('invalidas')}"
     if d.get("truncamentos", 0) < 1:
         return False, f"truncamento não sinalizado: {d}"
-    if d["linhas"] < 3:
-        return False, f"linhas processadas insuficientes: {d['linhas']}"
-    return True, (f"pedacos+invalida+truncamento: {d['linhas']} linhas, "
+    if not d.get("bloqueios"):
+        return False, f"truncamento/corrompimento sem sinalização: {d}"
+    if d["linhas"] != 1:
+        return False, (f"segmentos misturados após truncamento: "
+                       f"{d['linhas']} linhas (esperado 1 do segmento novo)")
+    return True, (f"pedacos+invalida+truncamento: 1 linha do segmento novo, "
                   f"{d['invalidas']} inválida, {d['truncamentos']} truncamento, "
-                  f"estado {d['estado_final']}")
+                  f"sinalizado em bloqueios")
 
 
 def caso_trades_sem_profundidade_defasado():
@@ -317,7 +350,7 @@ def main() -> int:
              caso_vivo_reconcilia_controlado,
              caso_leitura_incremental_pedacos,
              caso_trades_sem_profundidade_defasado,
-             caso_conflito_recuperacao]
+             caso_conflito_recuperacao, caso_comparar_negativos]
     if args.publico:
         casos.append(caso_publico)
     falhas = 0

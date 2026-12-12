@@ -49,12 +49,97 @@ def btc(sats) -> str:
     return f"{sats / 1e8:+.5f}"
 
 
+def modo_durante(pasta: str) -> int:
+    """Compara os registros de observação DURANTE a coleta (gravados na
+    instância que alimenta a janela, antes do fim) com o replay nas MESMAS
+    linhas registradas: pontos presentes, ordenados e correspondentes."""
+    obs_arq = Path(pasta) / "observacoes.jsonl"
+    if not obs_arq.exists():
+        print(f"sem observacoes.jsonl em {pasta} (coleta sem janela?)")
+        return 1
+    obs = [json.loads(l) for l in
+           obs_arq.read_text(encoding="utf-8").splitlines() if l.strip()]
+    linhas = sorted({o["linha"] for o in obs if o["linha"] > 0})
+    if not obs or not linhas:
+        print("observações vazias: nada observado durante a coleta")
+        return 1
+    ver = rodar("verificar", "--pasta", pasta, "--pontos",
+                ",".join(map(str, linhas)))
+    pontos_ver = {p["ponto"]: p for p in ver.get("pontos") or []}
+    faltam = [l for l in linhas if l not in pontos_ver]
+    if faltam:
+        print(f"pontos presentes: faltam no replay: {faltam[:10]}")
+        return 1
+    campos = ["uid", "ultimo_update_id", "melhor_compra", "melhor_venda",
+              "ultimo_negocio", "saldo_compra_sats", "saldo_venda_sats",
+              "vwap_micros", "n_contados", "negocios_vistos", "instante_ms"]
+    diffs = []
+    for o in obs:
+        if o["linha"] <= 0:
+            continue
+        pv = pontos_ver[o["linha"]]
+        for c in campos:
+            if o.get(c) != pv.get(c):
+                diffs.append(f"linha {o['linha']}: {c} difere: "
+                             f"observado {o.get(c)!r} vs replay {pv.get(c)!r}")
+        if o.get("bloqueios"):
+            diffs.append(f"linha {o['linha']}: observação com bloqueios "
+                         f"{o['bloqueios']}")
+        if pv.get("bloqueios"):
+            diffs.append(f"linha {o['linha']}: replay com bloqueios "
+                         f"{pv['bloqueios']}")
+    EVID.mkdir(parents=True, exist_ok=True)
+    base = f"relatorio-durante-{Path(pasta).name}"
+    registro = {
+        "tipo": "durante (observado na instância da janela, antes do fim)",
+        "gerado_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "pasta": pasta,
+        "origem": "Binance Spot BTCUSDT ao vivo (dados públicos; sem conta, "
+                  "sem sinal, sem credencial)",
+        "linhas_observadas": linhas,
+        "observacoes": obs,
+        "replay_pontos": ver.get("pontos"),
+        "igualdade": not diffs,
+        "divergencias": diffs,
+        "notas": [
+            "relógio de observação = parede da instância da janela; no "
+            "replay o relógio é o da gravação (instante_ms)",
+            "captura pública REAL; quedas/lacunas etc. são simulados fora "
+            "deste relatório",
+        ],
+    }
+    (EVID / f"{base}.json").write_text(
+        json.dumps(registro, indent=1, ensure_ascii=False), encoding="utf-8")
+    md = [f"# Relatório DURANTE × replay — {Path(pasta).name}", "",
+          f"- Tipo: {registro['tipo']}",
+          f"- Gerado: {registro['gerado_utc']}",
+          f"- Linhas observadas na janela: {linhas}",
+          f"- Igualdade observação × replay: {'SIM' if not diffs else 'NÃO'}",
+          ""]
+    if diffs:
+        md += [f"- divergência: {d}" for d in diffs]
+    (EVID / f"{base}.md").write_text("\n".join(md) + "\n",
+                                     encoding="utf-8")
+    print(f"relatório durante: {EVID / (base + '.md')}")
+    if diffs:
+        for d in diffs[:10]:
+            print("DIVERGÊNCIA:", d)
+        return 1
+    print(f"observação durante × replay idênticos nas {len(linhas)} "
+          "linhas registradas")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pasta", default=None)
     ap.add_argument("--pontos",
                     default="1,250,500,1000,1500,2000,2500,3015,3680")
+    ap.add_argument("--durante", default=None,
+                    help="compara observações DURANTE a coleta com replay")
     args = ap.parse_args()
+    if args.durante:
+        return modo_durante(args.durante)
     pasta = args.pasta
     if not pasta:
         dirs = sorted((BASE / "data" / "binance").glob("ao-vivo-*"))
@@ -71,6 +156,8 @@ def main() -> int:
     EVID.mkdir(parents=True, exist_ok=True)
     base = f"relatorio-ao-vivo-replay-{pasta_p.name}"
     registro = {
+        "tipo": "retrospectivo (pós-coleta; o relatório durante usa "
+                "--durante)",
         "gerado_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "pasta": pasta,
         "origem": "Binance Spot BTCUSDT ao vivo (dados públicos; sem conta, "

@@ -339,6 +339,51 @@ agressor, horários e ids vêm da fita.
   (parada manual INCOMPLETA + “reiniciar ao vivo”).
 - Testes: unit 22/22; ao vivo 6/6; regressões completas.
 
+## Rodada corretiva (r8): isolamento de modos, idades reais e
+## observação durante a coleta — sobre 49ffdc9
+
+- **Modos isolados nos dois sentidos**: `limpar_estado` (zera acúmulo,
+  replay, métricas e bloqueios) só roda ao CRIAR uma sessão nova; carregar
+  replay (`mesa_carregar` / `cmd_carregar`) passa a limpar `st.vivo`, então
+  replay→vivo→parar→replay→vivo não reaproveita estado anterior. A fita
+  gravada nunca é apagada.
+- **Ciclo da captura explícito** (`aguardando`, `ativo`, `pausado`,
+  `encerrado`, `interrompido`, `falha`), distinto do badge de estado:
+  - `encerrado` só com saída de sucesso E `fim_coleta` confirmado (o script
+    grava `captura.json` logo após fechar o socket: espera-se ~2 s com
+    reconfirmação antes de declarar falha);
+  - fila vazia NÃO é fim (o rodapé vivo mostra `· fila N · ciclo X`);
+  - falha de início visível mesmo sem sessão (spawn falho empurra bloqueio);
+  - truncamento ou linha corrompida: empurra bloqueio com amostra e REINICIA
+    a sessão viva (nada de "estado íntegro" sem prova; segmentos não se
+    misturam).
+- **Idades pela recepção real**: a idade de profundidade/negócio/bolsa sai do
+  instante de recepção da linha (campo `hora`), não do relógio de
+  processamento; lote atrasado entregue agora NÃO rejuvenesce o livro;
+  eventos de auditoria não renovam cotações. Teste unit
+  `idades_pela_recepcao_lote_atrasado`.
+- **Observação DURANTE a coleta**: a instância que alimenta a janela grava
+  `<pasta>/observacoes.jsonl` (relógio de parede, linha, uid, fila, ciclo,
+  origem, instantes, ofertas, negócio, contagens, saldo, VWAP, estado,
+  bloqueios) enquanto o ciclo é aguardando/ativo/pausado. `--durante` do
+  relatório compara essas observações com o replay nas MESMAS linhas
+  registradas (presentes, ordenadas, correspondentes): pasta
+  `ao-vivo-1797116367056`, 744 linhas idênticas.
+- **Comparações endurecidas**: `comparar_pontos` exige pontos presentes,
+  ordenados e correspondentes e compara também `instante_ms` e `bloqueios`;
+  negatives (listas vazias, ausentes, desalinhadas) rejeitados.
+- **Transições da janela (ganchos de CLI, NÃO cliques)**: o mesmo código dos
+  botões roda via `--gancho-iniciar-vivo/--gancho-parar-vivo/--gancho-carregar`
+  (ocorrências repetidas em ordem de tempo). Evidências: `r8-replay.png`,
+  `r8-ativo.png`, `r8-interrompido.png`, `r8-replay-pos-vivo.png`,
+  `r8-reiniciado.png`.
+- **Relatório de 22:14:15 é RETROSPECTIVO** (9 pontos, pós-coleta; a fita
+  havia terminado 40 min antes): preservado como está e rotulado como tal no
+  script (`tipo: retrospectivo`); o relatório novo usa `--durante`.
+- Testes: unit 23/23; ao vivo 7/7 (inclui negativos da comparação e não
+  mistura de segmentos); regressões completas (wt-core 59, livro 31/31,
+  negócios 16/16, mesa 11/11).
+
 ## Limitações desta fatia
 
 - Leitura ao vivo é EXPLÍCITA (--ao-vivo) e limitada à fita gravada pelo
@@ -355,5 +400,5 @@ agressor, horários e ids vêm da fita.
 
 ## Próximo passo
 
-Revisão do PIT da rodada r7; depois, se aprovado, as próximas fatias de
+Revisão do PIT da rodada r8; depois, se aprovado, as próximas fatias de
 produto (zoom/pan nos gráficos, footprint, outros períodos, dashboard).
