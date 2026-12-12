@@ -58,6 +58,21 @@
     /* trilha auto de main colapsa a 0 quando as outras trilhas já
        consomem a altura; o mínimo força a linha a existir e rolar */
     #linha2-graficos { min-height: 902px; }
+  #sec-foot { padding: 8px 12px; }
+  #sec-foot h2 { font-size: 13px; color: var(--dim); margin: 4px 0 8px; }
+  .foot-grid { overflow: auto; max-height: 70vh; }
+  table.foot { border-collapse: collapse; font-size: 12px; }
+  table.foot th, table.foot td { border: 1px solid var(--line); padding: 3px 8px;
+    text-align: right; white-space: nowrap; }
+  table.foot th.txt, table.foot td.txt { text-align: left; }
+  table.foot td.cell { cursor: pointer; }
+  table.foot td.cell:hover { background: var(--panel2); }
+  .fb { color: var(--green); display: block; }
+  .fs { color: var(--red); display: block; }
+  .fu { color: var(--dim); display: block; font-size: 10px; }
+  .foot-det { margin-top: 8px; padding: 8px 10px; background: var(--panel);
+    border: 1px solid var(--line); font-size: 12px; color: var(--txt);
+    white-space: pre-wrap; }
     /* visão estreita: rótulos legíveis e títulos sem corte — o título
        da fita flui (não fica preso em 24 px de altura) e o cabeçalho
        da tabela gruda no topo da seção ao rolar */
@@ -140,6 +155,7 @@
           title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
   <button id="btn-tab" class="primary">tabelas</button>
   <button id="btn-graf">gráficos</button>
+  <button id="btn-foot" title="volume executado por preço dentro da vela (1 s); lado desconhecido separado; sem ordens em repouso">footprint</button>
 </div>
 <div id="bloqueio">
   <h1>SESSÃO BLOQUEADA — cotações não exibidas</h1>
@@ -198,6 +214,11 @@
       <div class="chart" id="ch-perfil"></div>
     </section>
   </div>
+  <section id="sec-foot" style="display:none">
+    <h2 id="foot-titulo">footprint — volume executado por preço dentro da vela</h2>
+    <div id="foot-grid" class="foot-grid"></div>
+    <div id="foot-det" class="foot-det">clique numa célula para ver o detalhe exato (sats) da vela × preço</div>
+  </section>
 </main>
 <div class="aviso" id="aviso">
   Dados gravados (replay): processamento sequencial pela gravação, sem evento
@@ -400,6 +421,7 @@ async function atualizar() {
       .map(p => `<tr><td>${p.preco}</td><td>${p.vol_btc}</td><td>${p.compra_btc}</td><td>${p.venda_btc}</td></tr>`).join("");
     e_ultimo = e;
     if (visao === "graficos") renderGraficos(e);
+    if (visao === "footprint") renderFoot(e);
   } catch (err) { /* janela fechando */ }
 }
 
@@ -565,12 +587,73 @@ function setVisao(v) {
   visao = v;
   $("linha2-tabelas").style.display = v === "tabelas" ? "grid" : "none";
   $("linha2-graficos").style.display = v === "graficos" ? "grid" : "none";
+  $("sec-foot").style.display = v === "footprint" ? "block" : "none";
   $("btn-tab").className = v === "tabelas" ? "primary" : "";
   $("btn-graf").className = v === "graficos" ? "primary" : "";
-  if (e_ultimo) renderGraficos(e_ultimo);
+  $("btn-foot").className = v === "footprint" ? "primary" : "";
+  if (e_ultimo) {
+    if (visao === "graficos") renderGraficos(e_ultimo);
+    if (visao === "footprint") renderFoot(e_ultimo);
+  }
 }
 $("btn-tab").onclick = () => setVisao("tabelas");
 $("btn-graf").onclick = () => setVisao("graficos");
+$("btn-foot").onclick = () => setVisao("footprint");
+
+// ---- footprint (executado por preço × vela; sem ordens em repouso) ----
+const btcSats = (s) => (Number(s) / 1e8).toFixed(6);
+function renderFoot(e) {
+  const fp = e.footprint || {};
+  const velas = fp.velas || [];
+  const precos = [];
+  const vistos = new Set();
+  for (const v of velas)
+    for (const r of (v.rows || []))
+      if (!vistos.has(r.preco_micros)) { vistos.add(r.preco_micros); precos.push(r.preco_micros); }
+  precos.sort((a, b) => b - a);
+  const sel = precos.slice(0, 60);
+  $("foot-titulo").textContent =
+    `footprint — executado por preço dentro da vela (${(fp.periodo_ms || 1000) / 1000} s, recepção local) · ` +
+    `total compra ${btcSats(fp.total_compra_sats)} · venda ${btcSats(fp.total_venda_sats)} · ` +
+    `desconhecido ${btcSats(fp.total_desconhecido_sats)} BTC · ${fp.negocios} negócios · sem ordens em repouso`;
+  let s = `<table class="foot"><thead><tr><th class="txt">preço</th>` +
+    velas.map(v => `<th>${fmtH(v.ini_ms)}</th>`).join("") +
+    `</tr></thead><tbody>`;
+  for (const p of sel) {
+    s += `<tr><td class="txt">${(p / 1e6).toFixed(2)}</td>`;
+    for (const v of velas) {
+      const r = (v.rows || []).find(x => x.preco_micros === p);
+      if (r) {
+        s += `<td class="cell" data-p="${p}" data-i="${v.ini_ms}" ` +
+          `title="preço ${ (p / 1e6).toFixed(2) } · vela ${fmtH(v.ini_ms)} · ` +
+          `compra ${btcSats(r.buy)} · venda ${btcSats(r.sell)} · desconhecido ${btcSats(r.unk)} BTC">` +
+          `<span class="fb">${btcSats(r.buy)}</span>` +
+          `<span class="fs">${btcSats(r.sell)}</span>` +
+          (Number(r.unk) > 0 ? `<span class="fu">?${btcSats(r.unk)}</span>` : "") +
+          `</td>`;
+      } else {
+        s += `<td></td>`;
+      }
+    }
+    s += `</tr>`;
+  }
+  s += `</tbody></table>`;
+  $("foot-grid").innerHTML = s;
+}
+$("foot-grid").addEventListener("click", (ev) => {
+  const td = ev.target.closest("td.cell");
+  if (!td) return;
+  const fp = (e_ultimo || {}).footprint || {};
+  const v = (fp.velas || []).find(x => String(x.ini_ms) === td.dataset.i);
+  const r = v && (v.rows || []).find(x => String(x.preco_micros) === td.dataset.p);
+  if (!r) return;
+  $("foot-det").textContent =
+    `vela ${fmtH(v.ini_ms)} ms (período ${(fp.periodo_ms || 1000) / 1000} s) × preço ${ (td.dataset.p / 1e6).toFixed(2) } USDT\n` +
+    `compra ${btcSats(r.buy)} BTC (${r.buy} sats)\n` +
+    `venda ${btcSats(r.sell)} BTC (${r.sell} sats)\n` +
+    `desconhecido ${btcSats(r.unk)} BTC (${r.unk} sats)\n` +
+    `saldo da célula ${btcSats(r.liq_sats)} BTC (${r.liq_sats} sats)`;
+});
 
 // Caminho real do botão “carregar sessão” (a troca automática da janela
 // usa o MESMO handler, com texto literal nos motivos).
@@ -616,8 +699,8 @@ setInterval(atualizar, 150);
         catch (err) { /* já ativa: nada a fazer */ }
       }
     };
-    if (cfg && cfg.visao === "graficos") {
-      setVisao("graficos");
+    if (cfg && (cfg.visao === "graficos" || cfg.visao === "footprint")) {
+      setVisao(cfg.visao === "footprint" ? "footprint" : "graficos");
       // janela estreita: leva os gráficos para a visão ao abrir
       // (main é o container rolável; nada fica cortado fora da tela)
       // main nasce escondido até a sessão carregar, e a janela pode ser

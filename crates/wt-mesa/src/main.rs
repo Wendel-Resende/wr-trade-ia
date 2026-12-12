@@ -113,9 +113,31 @@ struct CandleAgg {
 
 /// Métricas dos negócios JÁ PROCESSADOS: cada negócio conta UMA vez
 /// (reenvio exato fora); ordens do livro não entram (só negócios).
+/// Footprint descritivo: volume EXECUTADO por preço dentro de cada vela.
+/// Sem ordens em repouso, sem duplicidade (só negócios contados uma vez),
+/// sem futuro (bucket pela recepção local do negócio). Lado desconhecido
+/// fica separado (entra no volume, fora do saldo, igual ao resto).
+#[derive(Default)]
+struct FootprintVela {
+    por_preco: std::collections::BTreeMap<i64, (i128, i128, i128)>, // preco -> (buy, sell, unk) sats
+    buy: i128,
+    sell: i128,
+    unk: i128,
+    n: usize,
+}
+
+#[derive(Default)]
+struct Footprint {
+    velas: std::collections::BTreeMap<i64, FootprintVela>,
+    total_buy: i128,
+    total_sell: i128,
+    total_unk: i128,
+}
+
 struct Metricas {
     periodo_ms: i64,
     candles: std::collections::BTreeMap<i64, CandleAgg>,
+    foot: Footprint,
     vwap_num: i128, // Σ preço_micros * qtd_sats
     vwap_den: i128, // Σ qtd_sats
     vol_preco: std::collections::BTreeMap<i64, (u64, u64, u64)>, // tick -> (tot, buy, sell) sats
@@ -127,7 +149,8 @@ struct Metricas {
 
 impl Metricas {
     fn novo(periodo_ms: i64) -> Self {
-        Metricas { periodo_ms, candles: Default::default(), vwap_num: 0, vwap_den: 0,
+        Metricas { periodo_ms, candles: Default::default(), foot: Default::default(),
+                   vwap_num: 0, vwap_den: 0,
                    vol_preco: Default::default(), n_contados: 0, vwap_serie: Vec::new() }
     }
 
@@ -168,6 +191,28 @@ impl Metricas {
                 self.vwap_serie = out;
             }
         }
+        // Footprint: executado por preço dentro da vela (mesmo bucket do
+        // candle); desconhecido separado.
+        let fv = self.foot.velas.entry(b).or_default();
+        let cell = fv.por_preco.entry(n.preco_micros).or_insert((0, 0, 0));
+        match n.agressor {
+            "buy" => {
+                cell.0 += n.qtd_sats as i128;
+                fv.buy += n.qtd_sats as i128;
+                self.foot.total_buy += n.qtd_sats as i128;
+            }
+            "sell" => {
+                cell.1 += n.qtd_sats as i128;
+                fv.sell += n.qtd_sats as i128;
+                self.foot.total_sell += n.qtd_sats as i128;
+            }
+            _ => {
+                cell.2 += n.qtd_sats as i128;
+                fv.unk += n.qtd_sats as i128;
+                self.foot.total_unk += n.qtd_sats as i128;
+            }
+        }
+        fv.n += 1;
         let tick = n.preco_micros.div_euclid(10_000); // 0,01 USDT
         let v = self.vol_preco.entry(tick).or_insert((0, 0, 0));
         v.0 += n.qtd_sats;
@@ -528,6 +573,53 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
 
 /// Estado atual da mesa para a interface: sempre o ponto JÁ PROCESSADO
 /// (nunca evento futuro), com relógio comum, origem, idade e estado.
+/// Footprint para a tela/relatório: `velas_lim` últimas velas (0 = todas),
+/// `rows_lim` linhas de preço por vela (0 = todas). Totais da sessão sempre
+/// explícitos; período (vela) explícito.
+fn footprint_json(metricas: &Metricas, velas_lim: usize, rows_lim: usize) -> Value {
+    let all: Vec<(i64, &FootprintVela)> = metricas.foot.velas
+        .iter()
+        .map(|(b, f)| (*b, f))
+        .collect();
+    let sel: &[(i64, &FootprintVela)] = if velas_lim > 0 && all.len() > velas_lim {
+        &all[all.len() - velas_lim..]
+    } else {
+        &all[..]
+    };
+    let velas: Vec<Value> = sel.iter().map(|(b, f)| {
+        let mut rows: Vec<(i64, &(i128, i128, i128))> =
+            f.por_preco.iter().map(|(p, c)| (*p, c)).collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.0.cmp(&a.1.0)));
+        if rows_lim > 0 && rows.len() > rows_lim {
+            rows.truncate(rows_lim);
+        }
+        json!({
+            "ini_ms": b * metricas.periodo_ms,
+            "buy": f.buy.to_string(),
+            "sell": f.sell.to_string(),
+            "unk": f.unk.to_string(),
+            "n": f.n,
+            "rows": rows.iter().map(|(p, c)| json!({
+                "preco_micros": p,
+                "buy": c.0.to_string(), "sell": c.1.to_string(),
+                "unk": c.2.to_string(),
+                "liq_sats": (c.0 - c.1).to_string(),
+            })).collect::<Vec<_>>(),
+        })
+    }).collect();
+    json!({
+        "periodo_ms": metricas.periodo_ms,
+        "nota": "negócios executados por preço dentro da vela (recepção \
+                 local); lado desconhecido separado; sem ordens em repouso; \
+                 sem duplicidade; sem futuro",
+        "total_compra_sats": metricas.foot.total_buy.to_string(),
+        "total_venda_sats": metricas.foot.total_sell.to_string(),
+        "total_desconhecido_sats": metricas.foot.total_unk.to_string(),
+        "negocios": metricas.n_contados,
+        "velas": velas,
+    })
+}
+
 fn estado_json(st: &EstadoFeed) -> Value {
     let Some(sessao) = &st.sessao else {
         return json!({
@@ -750,6 +842,7 @@ fn estado_json(st: &EstadoFeed) -> Value {
             "negocios_vistos": st.negocios_vistos,
         },
         "ini_observado_ms": ini,
+        "footprint": footprint_json(&st.metricas, 12, 50),
         "metricas": {
             "periodo_ms": st.metricas.periodo_ms,
             "fonte_horario": "recepcao_local",
@@ -1631,6 +1724,7 @@ fn modo_verificar(args: &[String]) -> ! {
         "pasta": pasta,
         "pontos": saida,
         "quadro_final": quadro_final,
+        "footprint": footprint_json(&metricas, 0, 0),
         "relatorio": {
             "linhas": relatorio.get("linhas"),
             "snapshots": relatorio.get("snapshots"),
@@ -1860,7 +1954,7 @@ fn main() {
     // Visão inicial da UI (tabelas|gráficos) para evidência dos gráficos.
     let visao = args.iter().position(|a| a == "--visao")
         .and_then(|i| args.get(i + 1).cloned())
-        .filter(|v| v == "tabelas" || v == "graficos")
+        .filter(|v| v == "tabelas" || v == "graficos" || v == "footprint")
         .unwrap_or_else(|| "tabelas".to_string());
     // Troca automática na janela (verificação válida→inválida→válida):
     // a UI dispara o handler real do botão nos dois passos.
@@ -2523,6 +2617,42 @@ mod testes {
             Value::from("fim_coleta")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn footprint_executado_pausa_retomada_troca_sessao() {
+        let dir = sessao_sintetica("foot", &[
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.10000000", Some(false)),
+            trade(2, 1550, "90000.50", "0.05000000", Some(true)),
+            trade(3, 1600, "90001.00", "0.02000000", None),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let dir2 = sessao_sintetica("foot-troca", &[
+            snapshot(1000),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        // pausa/retomada: processa em dois blocos, pausa no meio — o total
+        // não duplica e não perde evento
+        assert!(processar_proxima(&mut st)); // snapshot
+        assert!(processar_proxima(&mut st)); // compra
+        st.pausado = true;
+        st.pausado = false;
+        while processar_proxima(&mut st) {}
+        let fp = footprint_json(&st.metricas, 0, 0);
+        assert_eq!(fp["total_compra_sats"], Value::from("10000000"));
+        assert_eq!(fp["total_venda_sats"], Value::from("5000000"));
+        assert_eq!(fp["total_desconhecido_sats"], Value::from("2000000"));
+        let vela = &fp["velas"][0];
+        assert_eq!(vela["n"], Value::from(3));
+        assert_eq!(vela["rows"].as_array().unwrap().len(), 3);
+        // troca de sessão: footprint zera, nada da sessão passada persiste
+        carregar_no_estado(&mut st, dir2.to_str().unwrap()).unwrap();
+        let fp2 = footprint_json(&st.metricas, 0, 0);
+        assert_eq!(fp2["total_compra_sats"], Value::from("0"));
+        assert!(fp2["velas"].as_array().unwrap().is_empty());
     }
 
     #[test]

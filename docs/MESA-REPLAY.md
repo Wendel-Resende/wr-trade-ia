@@ -412,14 +412,44 @@ agressor, horários e ids vêm da fita.
   6229930, 6367056 e as pastas ao-vivo originais).
 - Testes: unit 24/24; ao vivo 7/7; regressões completas.
 
+## Primeiro Footprint descritivo no replay — sobre 9a28bb2
+
+- **Motor**: `Footprint` acumulado no `Metricas.registrar` (mesmo bucket de
+  1 s do candle, pela recepção local do negócio): volume **executado** por
+  preço em sats, lado compra/venda pela marca `m` oficial, **desconhecido
+  separado** (entra no volume e no VWAP, fora do saldo), saldo com sinal por
+  célula. Sem ordens em repouso (só negócios), sem duplicidade (reenvio
+  equivalente conta uma vez) e sem futuro (sequencial).
+- **Tela**: terceira visão “footprint” (botão e `--visao footprint`):
+  grade preço × velas (compra verde / venda vermelha / `?` cinza para o
+  desconhecido), rolagem horizontal, totais da sessão e período explícitos
+  no título, e **detalhe por célula** (clique mostra sats exatos de compra,
+  venda, desconhecido e saldo da célula, vela e preço).
+- **Reconciliação independente**: `scripts/binance_footprint_check.py`
+  recompute o footprint em Python puro a partir da fita (agressor pela
+  marca, tick 0,01, satoshi exatos, bucket pela recepção, dedupe por `t`)
+  e compara com o motor por **preço, vela e sessão**: sessões gravada
+  `livro-20261212T151902Z` (2027 negócios; compra 217,555 − venda 767,787
+  = −5,50232 BTC, fecha com o saldo conhecido) e pública
+  `ao-vivo-1797117761538` (2464 negócios): idênticos.
+- **Pausa/retomada e troca de sessão**: teste unit
+  `footprint_executado_pausa_retomada_troca_sessao` (pausa no meio não
+  duplica nem perde; carregar outra pasta zera o footprint, nada da sessão
+  passada persiste).
+- Evidência: `r9-footprint.png` (área cliente da janela). Testes: unit 25/25;
+  regressões wt-core 59, livro 31/31, negócios 16/16, mesa 11/11, ao vivo
+  7/7.
+
 ## Limitações desta fatia
 
 - Leitura ao vivo é EXPLÍCITA (--ao-vivo) e limitada à fita gravada pelo
   procedimento oficial de captura; não há histórico nem outras origens.
 - Gráficos são SVG inline (sem biblioteca): sem zoom/pan; perfil usa
-  bandas quando há muitos ticks de 0,01; período fixo 1 s; não é
-  footprint. A prévia `Mesa-WR.html` segue como referência visual com
-  dados fictícios (nada de dados dela nesta fatia).
+  bandas quando há muitos ticks de 0,01. O footprint existente é
+  DESCRITIVO (executado por preço × vela de 1 s): ainda não é footprint
+  de ordens em repouso nem tem drill-down por nível. A prévia
+  `Mesa-WR.html` segue como referência visual com dados fictícios
+  (nada de dados dela nesta fatia).
 - Sem sinal de compra/venda nesta fatia (fora de escopo, por decisão).
 - A janela usa o WebView2 do sistema; o build não altera a instalação
   existente (app NSIS preservado).
