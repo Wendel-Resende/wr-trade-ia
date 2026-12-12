@@ -1,0 +1,27 @@
+{
+  "productName": "WR Trade IA — Mesa de Replay",
+  "version": "0.1.0",
+  "identifier": "com.wr.tradeia.mesa",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "WR Trade IA — Mesa de Replay (somente replay, offline)",
+        "width": 1520,
+        "height": 940,
+        "minWidth": 1100,
+        "minHeight": 700,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

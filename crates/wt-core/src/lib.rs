@@ -12,6 +12,7 @@ pub mod governance;
 pub mod instruments;
 pub mod model;
 pub mod datasource;
+pub mod replay_livro;
 
 #[path = "connectors/mod.rs"]
 pub mod connectors;

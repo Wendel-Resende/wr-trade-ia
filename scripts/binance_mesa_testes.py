@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Testes offline da mesa de replay (wt-mesa), primeira fatia desktop.
+
+Sem internet e sem GUI: o binário roda em modo headless (`verificar`) e a
+grade é conferida contra cálculo independente em Python (inteiros exatos:
+preço em milionésimos, quantidade em satoshi), seguindo as regras oficiais
+do procedimento. Sessões incompletas são BLOQUEADAS antes de exibir
+cotações. Gravações originais preservadas: as sessões de teste são cópias
+em pastas novas (data/binance/mesa-testes/<caso>-<timestamp>).
+
+Cobre:
+
+1. Portão: fita sem fim_coleta, metadados ausentes/vazios, captura com
+   falha declarada e pasta inexistente bloqueiam a sessão (sem cotação);
+2. Pontos da gravação: melhores ofertas, spread, uid e saldo da mesa x
+   cálculo independente (snapshot + diffs contínuos + negócios com
+   agressor pela marca `m`; lado desconhecido fora do saldo);
+3. Determinismo: mesma gravação, duas execuções headless, saída idêntica;
+4. Lado desconhecido (sem marca `m`): entra no volume, fora do saldo.
+
+Uso: python scripts/binance_mesa_testes.py
+Código de saída 0 se todos os casos passarem.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import time
+from decimal import Decimal
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parents[1]
+APP_MESA = BASE / "target" / "debug" / ("wt-mesa.exe" if sys.platform == "win32" else "wt-mesa")
+SESSAO_REF = BASE / "data" / "binance" / "livro-20261212T151902Z"
+TESTDIR = BASE / "data" / "binance" / "mesa-testes"
+
+
+def pasta_exclusiva(nome: str) -> Path:
+    p = TESTDIR / f"{nome}-{time.time_ns()}"
+    p.mkdir(parents=True, exist_ok=False)
+    return p
+
+
+def copiar_sessao(destino: Path) -> Path:
+    """Cópia da sessão de referência em pasta nova (original preservada)."""
+    destino.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(SESSAO_REF / "fita-raw.jsonl", destino / "fita-raw.jsonl")
+    shutil.copy2(SESSAO_REF / "captura.json", destino / "captura.json")
+    return destino
+
+
+def ler_fita(pasta: Path) -> list[dict]:
+    return [json.loads(l) for l in
+            (pasta / "fita-raw.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def rodar_verificar(pasta: Path, pontos: str | None = None) -> dict:
+    cmd = [str(APP_MESA), "verificar", "--pasta", str(pasta)]
+    if pontos:
+        cmd += ["--pontos", pontos]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+    if proc.returncode != 0:
+        raise RuntimeError(f"wt-mesa verificar falhou ({proc.returncode}): "
+                           f"{proc.stderr.decode('utf-8', 'replace')[:300]}")
+    return json.loads(proc.stdout.decode("utf-8", "replace"))
+
+
+# ---- cálculo independente (não usa o motor Rust) ----------------------------
+
+def micros(preco: str) -> int:
+    d = Decimal(preco) * 1_000_000
+    assert d == d.to_integral_value(), f"preço fora da grade: {preco}"
+    return int(d)
+
+
+def sats(qtd: str) -> int:
+    d = Decimal(qtd) * 100_000_000
+    assert d == d.to_integral_value(), f"quantidade fora da grade: {qtd}"
+    return int(d)
+
+
+def payload(v: dict) -> dict:
+    raw = v.get("raw")
+    if isinstance(raw, str):
+        return json.loads(raw)
+    return raw or {}
+
+
+def estado_independente(fita_ate: list[dict]) -> dict:
+    """Estado do livro e saldo pela ordem oficial, em inteiros exatos,
+    INCLUSIVE a ponte do primeiro snapshot (tudo ou nada). Regras completas
+    de ciclo/reconexão já são cobertas pela suíte do livro; aqui a sessão
+    usada (151902Z) tem um ciclo só."""
+    uid = None
+    bids: dict[int, int] = {}
+    asks: dict[int, int] = {}
+    sc = ss = 0
+    hold: list[tuple] = []   # (U, u, raw) retidos antes do snapshot
+    snapshots = 0
+
+    def aplicar_niveis(raw: dict) -> None:
+        for p, q in raw.get("b", []):
+            m = micros(p)
+            if sats(q) == 0:
+                bids.pop(m, None)
+            else:
+                bids[m] = sats(q)
+        for p, q in raw.get("a", []):
+            m = micros(p)
+            if sats(q) == 0:
+                asks.pop(m, None)
+            else:
+                asks[m] = sats(q)
+
+    for v in fita_ate:
+        t = v.get("tipo")
+        if t == "snapshot":
+            luid = v["last_update_id"]
+            snapshots += 1
+            falha_ponte = False
+            if hold and luid < hold[0][0]:
+                falha_ponte = True  # passo 3: snapshot mais antigo que o ciclo
+            else:
+                rem = [(U, u, raw) for (U, u, raw) in hold if u > luid]
+                for i, (U, u, _) in enumerate(rem):
+                    limite = luid + 1 if i == 0 else rem[i - 1][1] + 1
+                    if U > limite:
+                        falha_ponte = True
+                        break
+            bids = {}
+            asks = {}
+            if falha_ponte:
+                uid = None  # ponte falhou: livro invalidado (snapshot não basta)
+            else:
+                uid = luid
+                aplicar_niveis(v)
+                for (U, u, raw) in rem:
+                    aplicar_niveis(raw)
+                    uid = u
+            hold.clear()
+        elif t == "depth":
+            raw = payload(v)
+            U, u = raw["U"], raw["u"]
+            if snapshots == 0:
+                hold.append((U, u, raw))  # retido: a ponte valida depois
+                continue
+            if uid is None:
+                continue
+            if u < uid:
+                continue  # antigo descartado
+            if U > uid + 1:
+                uid = None
+                bids.clear()
+                asks.clear()
+                continue
+            aplicar_niveis(raw)
+            uid = u
+        elif t == "trade":
+            raw = payload(v)
+            q = sats(raw["q"])
+            m = raw.get("m")
+            if m is True:
+                ss += q
+            elif m is False:
+                sc += q
+            # lado desconhecido: entra no volume (contado), fora do saldo
+    return {
+        "melhor_compra": max(bids) if bids else None,
+        "melhor_venda": min(asks) if asks else None,
+        "spread": (min(asks) - max(bids)) if bids and asks else None,
+        "uid": uid,
+        "saldo_compra_sats": sc,
+        "saldo_venda_sats": ss,
+    }
+
+
+# ---- casos -------------------------------------------------------------------
+
+def caso_portao_sessoes_incompletas():
+    """Fita sem fim_coleta, metadados vazios e captura com falha bloqueiam
+    a sessão ANTES de exibir cotações."""
+    outdir = pasta_exclusiva("portao")
+    # (a) fita truncada: sem a linha fim_coleta
+    a = outdir / "truncada"
+    copiar_sessao(a)
+    linhas = [json.loads(l) for l in
+              (a / "fita-raw.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    linhas = [l for l in linhas if l.get("tipo") != "fim_coleta"]
+    (a / "fita-raw.jsonl").write_text(
+        "\n".join(json.dumps(l) for l in linhas) + "\n", encoding="utf-8")
+    r = rodar_verificar(a)
+    if not r.get("bloqueado") or not any("fim_coleta" in m for m in r.get("motivos", [])):
+        return False, f"fita truncada não bloqueada: {r}"
+    # (b) metadados vazios {}
+    b = outdir / "meta-vazia"
+    copiar_sessao(b)
+    (b / "captura.json").write_text("{}", encoding="utf-8")
+    r = rodar_verificar(b)
+    if not r.get("bloqueado") or not any("metadados incompletos" in m for m in r.get("motivos", [])):
+        return False, f"metadados vazios não bloqueados: {r}"
+    # (c) captura com falha declarada
+    c = outdir / "com-falha"
+    copiar_sessao(c)
+    meta = json.loads((c / "captura.json").read_text(encoding="utf-8"))
+    meta["falha"] = "teste: falha declarada"
+    (c / "captura.json").write_text(json.dumps(meta), encoding="utf-8")
+    r = rodar_verificar(c)
+    if not r.get("bloqueado") or not any("falha" in m for m in r.get("motivos", [])):
+        return False, f"captura com falha não bloqueada: {r}"
+    # (d) pasta inexistente -> erro explícito (código 1)
+    d = outdir / "nao-existe"
+    proc = subprocess.run([str(APP_MESA), "verificar", "--pasta", str(d)],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    if proc.returncode == 0:
+        return False, "pasta inexistente deveria falhar com código 1"
+    return True, "portão ok: truncada, metadados vazios, falha declarada e pasta inexistente bloqueados"
+
+
+def caso_pontos_vs_calculo_independente():
+    """Estados da mesa em pontos da gravação x cálculo independente."""
+    outdir = pasta_exclusiva("pontos")
+    pasta = copiar_sessao(outdir / "sessao")
+    pontos = "177,500,1500,3006"
+    r = rodar_verificar(pasta, pontos)
+    if r.get("bloqueado"):
+        return False, f"sessão de referência bloqueada: {r.get('motivos')}"
+    fita = ler_fita(pasta)
+    for p in r.get("pontos", []):
+        esperado = estado_independente(fita[: int(p["ponto"])])
+        mc = p.get("melhor_compra")
+        mv = p.get("melhor_venda")
+        mc_v = mc[0] if mc else None
+        mv_v = mv[0] if mv else None
+        if mc_v != esperado["melhor_compra"]:
+            return False, (f"ponto {p['ponto']}: melhor compra {mc_v} "
+                           f"!= {esperado['melhor_compra']}")
+        if mv_v != esperado["melhor_venda"]:
+            return False, (f"ponto {p['ponto']}: melhor venda {mv_v} "
+                           f"!= {esperado['melhor_venda']}")
+        if p.get("spread_micros") != esperado["spread"]:
+            return False, (f"ponto {p['ponto']}: spread {p.get('spread_micros')} "
+                           f"!= {esperado['spread']}")
+        if p.get("ultimo_update_id") != esperado["uid"]:
+            return False, (f"ponto {p['ponto']}: uid {p.get('ultimo_update_id')} "
+                           f"!= {esperado['uid']}")
+        if p.get("saldo_compra_sats") != esperado["saldo_compra_sats"]:
+            return False, (f"ponto {p['ponto']}: saldo compra "
+                           f"{p.get('saldo_compra_sats')} != {esperado['saldo_compra_sats']}")
+        if p.get("saldo_venda_sats") != esperado["saldo_venda_sats"]:
+            return False, (f"ponto {p['ponto']}: saldo venda "
+                           f"{p.get('saldo_venda_sats')} != {esperado['saldo_venda_sats']}")
+    # ponto 177 é a linha do snapshot: logo depois, ponte aplicada -> válido
+    p177 = next(p for p in r["pontos"] if p["ponto"] == 177)
+    if p177.get("estado_exibido") != "valido":
+        return False, f"estado após ponte: {p177.get('estado_exibido')}"
+    return True, (f"{len(r['pontos'])} pontos conferidos contra cálculo "
+                  f"independente (ofertas, spread, uid e saldo)")
+
+
+def caso_determinismo():
+    """Mesma gravação, duas execuções headless: saída idêntica."""
+    outdir = pasta_exclusiva("determinismo")
+    pasta = copiar_sessao(outdir / "sessao")
+    r1 = rodar_verificar(pasta, "500,1500")
+    r2 = rodar_verificar(pasta, "500,1500")
+    if json.dumps(r1, sort_keys=True) != json.dumps(r2, sort_keys=True):
+        return False, "saída divergente entre execuções"
+    return True, "determinismo ok: duas execuções headless idênticas"
+
+
+def caso_lado_desconhecido_fora_do_saldo():
+    """Negócio sem marca `m`: entra no volume (contado) e fica fora do
+    saldo (compra/venda)."""
+    outdir = pasta_exclusiva("lado-desconhecido")
+    pasta = outdir / "sessao"
+    pasta.mkdir(parents=True, exist_ok=True)
+    linhas = [
+        {"tipo": "snapshot", "received_local_ms": 1000, "last_update_id": 1,
+         "bids": [["90000.00", "1.0"]], "asks": [["90001.00", "1.0"]]},
+        {"tipo": "trade", "received_local_ms": 1010,
+         "raw": {"e": "trade", "t": 1, "p": "90000.50", "q": "0.50000000", "m": False}},
+        {"tipo": "trade", "received_local_ms": 1020,
+         "raw": {"e": "trade", "t": 2, "p": "90000.50", "q": "0.25000000"}},  # sem m
+        {"tipo": "trade", "received_local_ms": 1030,
+         "raw": {"e": "trade", "t": 3, "p": "90000.50", "q": "0.10000000", "m": True}},
+        {"tipo": "fim_coleta", "received_local_ms": 2000,
+         "em_utc": "2026-12-12T00:00:02Z"},
+    ]
+    (pasta / "fita-raw.jsonl").write_text(
+        "\n".join(json.dumps(l) for l in linhas) + "\n", encoding="utf-8")
+    (pasta / "captura.json").write_text(json.dumps({
+        "inicio_ms": 1000, "fim_coleta_ms": 2000, "duracao_ms": 1000,
+        "mensagens": 4, "depths": 0, "trades": 3, "snapshots": 1}),
+        encoding="utf-8")
+    r = rodar_verificar(pasta, "5")
+    if r.get("bloqueado"):
+        return False, f"sessão sintética bloqueada: {r.get('motivos')}"
+    p = r["pontos"][0]
+    # compra 0.5 BTC (50_000_000 sats), venda 0.1 (10_000_000); o de lado
+    # desconhecido (0.25) NÃO entra no saldo.
+    if p["saldo_compra_sats"] != 50_000_000:
+        return False, f"saldo compra {p['saldo_compra_sats']} != 50000000"
+    if p["saldo_venda_sats"] != 10_000_000:
+        return False, f"saldo venda {p['saldo_venda_sats']} != 10000000"
+    if p["negocios_vistos"] != 3:
+        return False, f"negócios vistos {p['negocios_vistos']} != 3"
+    return True, ("lado desconhecido fora do saldo (compra 0.5 / venda 0.1 BTC) "
+                  "e contado no volume (3 negócios)")
+
+
+CASOS = [
+    ("portão: sessões incompletas", caso_portao_sessoes_incompletas),
+    ("pontos vs cálculo independente", caso_pontos_vs_calculo_independente),
+    ("determinismo headless", caso_determinismo),
+    ("lado desconhecido fora do saldo", caso_lado_desconhecido_fora_do_saldo),
+]
+
+
+def main() -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    TESTDIR.mkdir(parents=True, exist_ok=True)
+    if not APP_MESA.exists():
+        print(f"binário ausente: {APP_MESA} (cargo build -p wt-mesa)")
+        return 1
+    falhas = 0
+    for nome, fn in CASOS:
+        inicio = time.time()
+        try:
+            ok, detalhe = fn()
+        except Exception as exc:
+            ok, detalhe = False, f"exceção: {exc}"
+        marca = "PASSOU" if ok else "FALHOU"
+        print(f"[{marca}] {nome} ({time.time() - inicio:.1f}s): {detalhe}")
+        if not ok:
+            falhas += 1
+    total = len(CASOS)
+    print(f"\n{total - falhas}/{total} casos ok")
+    return 1 if falhas else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
