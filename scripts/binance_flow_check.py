@@ -170,14 +170,17 @@ def continuity(negocios):
     return lacunas, identicas, conflitantes, ids
 
 
-def ultimo_negocio_preservado(ultimo_raw, fita_ids, quarentenados):
+def ultimo_negocio_preservado(ultimo_raw, fita_ids, detalhe_quarentena):
     """O último negócio válido da gravação não pode ser descartado em
-    silêncio: precisa estar na fita ou justificar quarentena."""
+    silêncio: precisa estar na fita. A única justificativa aceita é uma
+    quarentena ESPECÍFICA da própria linha dele; qualquer outra quarentena
+    não justifica a ausência."""
     if not fita_ids:
         return False
     if ultimo_raw["t"] in fita_ids:
         return True
-    return quarentenados > 0
+    return any(q.get("line") == ultimo_raw["linha"]
+               for q in (detalhe_quarentena or []))
 
 
 def colocar_quadros(fita, alvos_ms):
@@ -296,6 +299,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--raw", required=True, help="fita-raw.jsonl da captura")
     parser.add_argument("--sessao", default=None, help="session da fita (padrão: nome da pasta)")
+    parser.add_argument("--frames", default=None,
+                        help="arquivo com quadros de motor já gravados (teste "
+                             "dirigido com saída possivelmente adulterada); "
+                             "não executa o replay")
     args = parser.parse_args()
 
     raw_path = Path(args.raw)
@@ -339,6 +346,7 @@ def main() -> int:
     divergencias = []
     pontos = []
     pulados = []
+    frames = []
     replay_travado = None
     if not fita:
         divergencias.append({"item": "fita", "obtido": "vazia",
@@ -347,13 +355,29 @@ def main() -> int:
         alvos = [fita[0]["time_ms"] + j * 15_000 for j in (1, 2, 3, 4)]
         quadros, pulados = colocar_quadros(fita, alvos)
         entrada = "\n".join(montar_entrada(fita, quadros, header)) + "\n"
-        rc, out, err = rodar([str(APP_FLOW)], entrada)
-        frames = [json.loads(l) for l in out.splitlines() if l.strip()]
-        if rc != 0:
-            replay_travado = err.strip()
-            print(f"wt_flow travou ({rc}): {replay_travado}", file=sys.stderr)
-            print("nota: lacuna de IDs trava o replay no ponto exato; nada é renumerado.",
-                  file=sys.stderr)
+        if args.frames:
+            # teste dirigido: usa quadros já gravados (saída possivelmente
+            # adulterada) em vez de executar o replay
+            quadros_path = Path(args.frames)
+            if not quadros_path.exists():
+                print(f"arquivo de quadros não encontrado: {quadros_path}",
+                      file=sys.stderr)
+                return 2
+            frames = [json.loads(l) for l in
+                      quadros_path.read_text(encoding="utf-8").splitlines()
+                      if l.strip()]
+        else:
+            rc, out, err = rodar([str(APP_FLOW)], entrada)
+            frames = [json.loads(l) for l in out.splitlines() if l.strip()]
+            if rc != 0:
+                replay_travado = err.strip()
+                print(f"wt_flow travou ({rc}): {replay_travado}", file=sys.stderr)
+                print("nota: lacuna de IDs trava o replay no ponto exato; nada é renumerado.",
+                      file=sys.stderr)
+            # evidência: quadros exatamente como o motor devolveu
+            if out.strip():
+                (pasta / "quadros-motor.jsonl").write_text(
+                    "\n".join(out.splitlines()) + "\n", encoding="utf-8")
         if len(frames) != len(quadros):
             divergencias.append({
                 "item": "quadros.saida_incompleta",
@@ -361,6 +385,14 @@ def main() -> int:
         for q, frame in zip(quadros, frames):
             esperado = esperado_para(fita, q["pos"], negocios)
             div = conferir_quadro(frame, esperado, negocios, q["as_of_ms"])
+            # Três valores de horário são distintos e gravados separados:
+            # alvo do ponto, as_of ENVIADO ao motor e as_of RETORNADO. Se o
+            # retornado divergir do enviado, é falha — inclusive no quadro
+            # final (alvo None).
+            if frame.get("as_of_ms") != q["as_of_ms"]:
+                div.append({"item": "as_of.retornado_diverge_do_enviado",
+                            "obtido": frame.get("as_of_ms"),
+                            "esperado": q["as_of_ms"]})
             if div:
                 divergencias.extend({**d, "quadro_as_of_ms": q["as_of_ms"]} for d in div)
             esperado_janelas = {}
@@ -372,11 +404,11 @@ def main() -> int:
             for w in frame.get("windows", []):
                 obtido_janelas[str(w.get("duration_ms"))] = w.get("volume")
             pontos.append({
-                "alvo_ms_solicitado": q["alvo_ms"],
-                "as_of_ms_solicitado": q["alvo_ms"],
-                "as_of_ms_real_do_motor": frame.get("as_of_ms"),
-                "desvio_ms": (frame.get("as_of_ms", q["as_of_ms"]) - q["alvo_ms"])
-                             if q["alvo_ms"] is not None else None,
+                "alvo_ms": q["alvo_ms"],
+                "as_of_ms_enviado": q["as_of_ms"],
+                "as_of_ms_retornado": frame.get("as_of_ms"),
+                "desvio_vs_alvo_ms": (frame.get("as_of_ms") - q["alvo_ms"])
+                                     if q["alvo_ms"] is not None else None,
                 "esperado": {k: v for k, v in esperado.items() if k != "id_set"},
                 "esperado_por_janela": esperado_janelas,
                 "obtido": {
@@ -399,20 +431,50 @@ def main() -> int:
         if obtido != esper:
             divergencias.append({"item": nome, "obtido": obtido, "esperado": esper})
 
+    dups_motor = frames[-1].get("duplicates") if frames else None
     conferir("contagem.brutas_validas", len(negocios_raw), len(ids) + identicas)
     conferir("normalizacao.linhas", report["linhas_raw"],
              len(negocios_raw) + len(problemas))
     if fita:
         conferir("fita.linhas", len(fita), report["emitidos"] + report["duplicatas"])
-        # Duplicatas do motor = repetições idênticas que passaram à fita.
-        conferir("duplicatas_motor_vs_brutas", report["duplicatas"], identicas)
+        # Fontes de duplicatas nunca se misturam: repetições idênticas da
+        # gravação bruta, contagem do NORMALIZADOR e contagem do MOTOR
+        # (quadro final, cumulativo) são comparadas separadamente.
+        conferir("normalizador.duplicatas_vs_repeticoes_identicas_brutas",
+                 report["duplicatas"], identicas)
+        if frames:
+            conferir("motor.duplicatas_vs_repeticoes_identicas_brutas",
+                     dups_motor, identicas)
+            conferir("motor.duplicatas_vs_normalizador",
+                     dups_motor, report["duplicatas"])
         fita_ids = {x["seq"] for x in fita}
         if not ultimo_negocio_preservado(negocios_raw[-1], fita_ids,
-                                         report["quarentenados"]):
+                                         report.get("detalhe_quarentena")):
             divergencias.append({
                 "item": "ultimo_negocio_descartado",
                 "obtido": negocios_raw[-1]["t"],
-                "esperado": "presente na fita ou justificado em quarentena"})
+                "esperado": "presente na fita ou quarentena específica da "
+                            "própria linha (não qualquer quarentena)"})
+        # IDs e totais da fita contra os brutos, com rejeições específicas
+        # por linha: nenhum ID que não veio dos brutos na fita; todo ID
+        # bruto válido está na fita ou tem quarentena da própria linha.
+        quarentena_linhas = {q.get("line")
+                             for q in report.get("detalhe_quarentena", [])}
+        conferir("fita.ids_fora_dos_brutos",
+                 sorted(fita_ids - {x["t"] for x in negocios_raw}), [])
+        sem_fita_sem_quarentena = [
+            {"id": x["t"], "linha": x["linha"]} for x in negocios_raw
+            if x["t"] not in fita_ids and x["linha"] not in quarentena_linhas]
+        conferir("brutos_fora_da_fita_sem_quarentena_especifica",
+                 sem_fita_sem_quarentena[:10], [])
+        vol_fita = 0
+        vistos = set()
+        for x in fita:
+            if x["seq"] not in vistos:
+                vistos.add(x["seq"])
+                vol_fita += x["quantity"]
+        conferir("fita.volume_unico_vs_brutos_dedup", vol_fita,
+                 sum(x["qty"] for x in negocios))
 
     # ---- atrasos e recepção (sem atribuir causa comprovada)
     latencias = [x["E"] - x["T"] for x in negocios]
@@ -480,7 +542,8 @@ def main() -> int:
             "repeticoes_identicas": identicas,
             "repeticoes_conflitantes": conflitantes,
             "emitidos": report["emitidos"],
-            "duplicatas_motor": report["duplicatas"],
+            "duplicatas_normalizador": report["duplicatas"],
+            "duplicatas_motor": dups_motor,
             "quarentenados": report["quarentenados"],
             "problemas_esquema_python": problemas,
         },

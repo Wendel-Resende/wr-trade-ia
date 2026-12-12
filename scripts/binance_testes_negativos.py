@@ -30,6 +30,17 @@ apagado. Cobre:
 11. Silêncio real (servidor localhost que envia negócios e depois silencia
     mantendo a conexão): sem queda falsa, silêncio grande registrado e aviso
     de silêncio final.
+12. Saída adulterada no HORÁRIO: quadros do motor gravados, as_of retornado
+    adulterado no quadro do meio E no quadro final -> FAIL com divergência
+    explícita (o retornado precisa ser igual ao enviado).
+13. Saída adulterada nas DUPLICATAS: contagem do motor no quadro final
+    adulterada -> FAIL comparando motor, normalizador e brutos separadamente.
+14. Saída adulterada na OMISSÃO de ID: contagem de aceitos do quadro final
+    rebaixada -> FAIL na conferência de contagem.
+15. Regressão na captura antiga (capture-20261212T122358Z): mesma pasta
+    copiada para teste, veredito idêntico ao original e arquivos originais
+    intactos (hash antes/depois).
+16. Regressão na captura nova (capture-20261212T131058Z): idem, PASS limpo.
 
 Uso: python scripts/binance_testes_negativos.py
 Código de saída 0 se todos os casos passarem.
@@ -111,11 +122,13 @@ def rodar_captura(url: str, outdir: Path, segundos: float = 5.0,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
 
 
-def rodar_check(raw: Path):
+def rodar_check(raw: Path, frames: Path = None):
     import subprocess
+    cmd = [sys.executable, str(CHECK), "--raw", str(raw)]
+    if frames is not None:
+        cmd += ["--frames", str(frames)]
     return subprocess.run(
-        [sys.executable, str(CHECK), "--raw", str(raw)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
 
 
 def carregar_captura():
@@ -430,6 +443,148 @@ def caso_silencio_real():
         parar()
 
 
+def carregar_quadros_motor(outdir: Path):
+    """Lê os quadros exatamente como o motor devolveu (gravados pelo checker)."""
+    path = outdir / "quadros-motor.jsonl"
+    return [json.loads(l) for l in
+            path.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def gravar_quadros_adulterados(outdir: Path, nome: str, quadros) -> Path:
+    path = outdir / nome
+    path.write_text("\n".join(json.dumps(q) for q in quadros) + "\n",
+                    encoding="utf-8")
+    return path
+
+
+def caso_adulteracao_horario():
+    """Retornado != enviado no horário tem de falhar, inclusive no quadro
+    final (alvo None)."""
+    outdir = pasta_exclusiva("adulteracao-horario")
+    raw = fita_completa(outdir)
+    rodar_check(raw)
+    base = json.loads((outdir / "verificacao.json").read_text(encoding="utf-8"))
+    if base["veredito"] != "PASS":
+        return False, (f"base deveria ser PASS: {base['veredito']} "
+                       f"{base['divergencias'][:2]}")
+    quadros = carregar_quadros_motor(outdir)
+    if len(quadros) != 5:
+        return False, f"esperava 5 quadros de base, veio {len(quadros)}"
+    quadros[2]["as_of_ms"] += 5000     # quadro do meio
+    quadros[-1]["as_of_ms"] -= 7000    # quadro final (alvo None)
+    tampered = gravar_quadros_adulterados(outdir, "quadros-adulterados-horario.jsonl", quadros)
+    rodar_check(raw, frames=tampered)
+    verif = json.loads((outdir / "verificacao.json").read_text(encoding="utf-8"))
+    if verif["veredito"] != "FAIL":
+        return False, f"saída adulterada no horário não falhou: {verif['veredito']}"
+    items = [d["item"] for d in verif["divergencias"]]
+    if items.count("as_of.retornado_diverge_do_enviado") != 2:
+        return False, f"esperava 2 divergências de as_of: {items}"
+    final = [p for p in verif["pontos_verificados"] if p["alvo_ms"] is None]
+    if not final or final[0]["as_of_ms_retornado"] == final[0]["as_of_ms_enviado"]:
+        return False, "quadro final não registrou retornado != enviado"
+    return True, ("FAIL com divergência explícita no meio e no quadro final; "
+                  "alvo/enviado/retornado gravados separadamente")
+
+
+def caso_adulteracao_duplicatas():
+    """Contagem de duplicatas do motor adulterada no quadro final tem de
+    falhar contra brutos E contra o normalizador, separadamente."""
+    outdir = pasta_exclusiva("adulteracao-duplicatas")
+    raw = fita_completa(outdir, repetir=10)
+    rodar_check(raw)
+    base = json.loads((outdir / "verificacao.json").read_text(encoding="utf-8"))
+    if base["veredito"] != "PASS":
+        return False, f"base deveria ser PASS: {base['veredito']}"
+    quadros = carregar_quadros_motor(outdir)
+    if quadros[-1].get("duplicates") != 1:
+        return False, f"base esperava 1 duplicata do motor: {quadros[-1].get('duplicates')}"
+    quadros[-1]["duplicates"] = 2
+    tampered = gravar_quadros_adulterados(outdir, "quadros-adulterados-duplicatas.jsonl", quadros)
+    rodar_check(raw, frames=tampered)
+    verif = json.loads((outdir / "verificacao.json").read_text(encoding="utf-8"))
+    if verif["veredito"] != "FAIL":
+        return False, f"duplicatas adulteradas não falharam: {verif['veredito']}"
+    items = [d["item"] for d in verif["divergencias"]]
+    for item in ("motor.duplicatas_vs_repeticoes_identicas_brutas",
+                 "motor.duplicatas_vs_normalizador"):
+        if item not in items:
+            return False, f"divergência esperada ausente: {item} em {items}"
+    return True, "FAIL com motor x brutos e motor x normalizador reportados separadamente"
+
+
+def caso_adulteracao_omissao_id():
+    """Negócio omitido na saída do motor (aceitos rebaixados no quadro
+    final) tem de falhar na conferência de contagem."""
+    outdir = pasta_exclusiva("adulteracao-omissao-id")
+    raw = fita_completa(outdir)
+    rodar_check(raw)
+    base = json.loads((outdir / "verificacao.json").read_text(encoding="utf-8"))
+    if base["veredito"] != "PASS":
+        return False, f"base deveria ser PASS: {base['veredito']}"
+    quadros = carregar_quadros_motor(outdir)
+    quadros[-1]["accepted"] -= 1
+    tampered = gravar_quadros_adulterados(outdir, "quadros-adulterados-omissao.jsonl", quadros)
+    rodar_check(raw, frames=tampered)
+    verif = json.loads((outdir / "verificacao.json").read_text(encoding="utf-8"))
+    if verif["veredito"] != "FAIL":
+        return False, f"omissão de ID não falhou: {verif['veredito']}"
+    items = [d["item"] for d in verif["divergencias"]]
+    if "contagem.aceitos" not in items:
+        return False, f"divergência contagem.aceitos ausente: {items}"
+    return True, "FAIL na contagem de aceitos com ID omitido no quadro final"
+
+
+def _hash_pasta(pasta: Path):
+    import hashlib
+    h = {}
+    for f in sorted(pasta.iterdir()):
+        if f.is_file():
+            h[f.name] = hashlib.sha256(f.read_bytes()).hexdigest()
+    return h
+
+
+def _regressao_captura(pasta_nome: str, veredito_esperado: str):
+    src = BASE / "data" / "binance" / pasta_nome
+    raw_src = src / "fita-raw.jsonl"
+    if not raw_src.exists():
+        return False, f"captura de regressão ausente: {raw_src}"
+    antes = _hash_pasta(src)
+    outdir = pasta_exclusiva(f"regressao-{pasta_nome.lower()}")
+    import shutil
+    shutil.copy2(raw_src, outdir / "fita-raw.jsonl")
+    if (src / "captura.json").exists():
+        shutil.copy2(src / "captura.json", outdir / "captura.json")
+    rodar_check(outdir / "fita-raw.jsonl")
+    verif = json.loads((outdir / "verificacao.json").read_text(encoding="utf-8"))
+    verif_original = src / "verificacao.json"
+    if verif_original.exists():
+        esperado_guardado = json.loads(
+            verif_original.read_text(encoding="utf-8"))["veredito"]
+        if verif["veredito"] != esperado_guardado:
+            return False, (f"veredito mudou na regressão: {verif['veredito']} "
+                           f"!= {esperado_guardado}")
+    if verif["veredito"] != veredito_esperado:
+        return False, (f"esperava {veredito_esperado}, veio {verif['veredito']}: "
+                       f"{verif['divergencias'][:2]}")
+    depois = _hash_pasta(src)
+    if antes != depois:
+        return False, "originais da captura foram alterados pela regressão"
+    return True, (f"veredito {verif['veredito']} igual ao original; "
+                  f"{len(antes)} arquivos originais intactos (hash)")
+
+
+def caso_regressao_captura_antiga():
+    ok, detalhe = _regressao_captura("capture-20261212T122358Z", "PASS_COM_NOTAS")
+    if ok:
+        detalhe += "; nota de silêncio antigo mantida"
+    return ok, detalhe
+
+
+def caso_regressao_captura_nova():
+    return _regressao_captura("capture-20261212T131058Z", "PASS")
+
+
 CASOS = [
     ("falha ao reconectar", caso_falha_reconectar),
     ("queda com retomada e IDs descontínuos", caso_queda_com_retomada),
@@ -442,6 +597,11 @@ CASOS = [
     ("fechamento lento medido à parte", caso_fechamento_lento),
     ("falha ao reconectar após mensagens", caso_falha_reconexao_apos_mensagens),
     ("silêncio real sem queda falsa", caso_silencio_real),
+    ("saída adulterada no horário", caso_adulteracao_horario),
+    ("saída adulterada nas duplicatas", caso_adulteracao_duplicatas),
+    ("saída adulterada na omissão de ID", caso_adulteracao_omissao_id),
+    ("regressão captura antiga", caso_regressao_captura_antiga),
+    ("regressão captura nova", caso_regressao_captura_nova),
 ]
 
 

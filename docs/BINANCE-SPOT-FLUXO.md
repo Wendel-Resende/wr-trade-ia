@@ -172,6 +172,34 @@ WIN/WDO anterior revalidado (2 163 negócios e 146 quadros por ativo);
 - Testes: `cargo test --locked --offline -p wt-core` 47 lib + 9 integração
   verdes; `flow_demo.py` WIN/WDO ok; `binance_testes_negativos.py` 11/11.
 
+## Terceira rodada (achados do PIT sobre 4213ca4, antes do livro)
+
+1. **Três valores de horário gravados separadamente**: alvo do ponto,
+   `as_of_ms` ENVIADO ao motor e `as_of_ms` RETORNADO. Se o retornado
+   divergir do enviado, é FAIL — inclusive no quadro final (alvo `None`). O
+   desvio frente ao alvo continua registrado. Antes, o campo
+   "solicitado" gravava o alvo embora o envio usasse o relógio ajustado.
+2. **Fontes de duplicatas nunca se misturam**: repetições idênticas da
+   gravação bruta, contagem do normalizador e contagem do motor (quadro
+   final) são comparadas em três verificações separadas. O campo
+   `duplicatas_motor` do relatório passou a ser a contagem do MOTOR
+   (antes trazia a do normalizador).
+3. **Rejeições específicas por linha**: o último negócio da gravação só
+   pode faltar à fita se a própria linha dele estiver em quarentena (não
+   qualquer quarentena). IDs da fita contra os brutos: nenhum ID fora dos
+   brutos; todo ID bruto válido na fita ou com quarentena da linha exata;
+   volume único da fita contra o total deduplicado dos brutos.
+4. **Seam `--frames`**: o verificador aceita quadros de motor já gravados
+   (saída possivelmente adulterada) sem executar o replay; toda execução
+   normal grava `quadros-motor.jsonl` como evidência.
+5. **Testes dirigidos com saída adulterada** (novos casos 12–14): horário
+   adulterado no meio E no quadro final (FAIL explícito), duplicatas do
+   motor adulteradas (FAIL motor x brutos e motor x normalizador), ID
+   omitido via aceitos rebaixados (FAIL na contagem).
+6. **Regressão nas duas capturas** (casos 15–16): pastas copiadas para
+   teste, veredito idêntico ao original e hash dos arquivos originais
+   conferido antes/depois (nada é alterado). Suíte agora com 16/16 casos.
+
 ## Limitações (ditas antes de qualquer uso)
 
 1. O canal ao vivo não tem histórico: queda de conexão deixa lacuna real na
