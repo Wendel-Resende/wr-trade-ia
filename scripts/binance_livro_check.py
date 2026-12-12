@@ -1,23 +1,31 @@
 #!/usr/bin/env python3
 """Verificação independente do livro de ofertas BTCUSDT Spot.
 
-Reconstrói o livro DO ZERO, em `decimal.Decimal`, a partir da gravação crua
-(`fita-raw.jsonl` da captura do livro), seguindo exatamente o procedimento
-oficial do provedor (snapshot + diffs com `u < id` ignorado, `U > id + 1`
-ressincroniza, quantidade zero remove o nível). Depois roda o replay Rust
-(`wt_livro replay`) sobre a MESMA gravação e compara os quadros em vários
-pontos: melhores ofertas, spread, níveis exatos (preço em milionésimos e
-quantidade em satoshi), totais por lado, estado e id de update.
+NÃO confia na saída do Rust: gera a grade de quadros ESPERADA por conta
+própria (simulação independente do procedimento oficial sobre a fita crua,
+em `decimal.Decimal`) e EXIGE do replay (`wt_livro replay`) exatamente
+aquela grade: mesma quantidade de quadros, mesma ordem, mesma linha,
+mesmo `as_of`, mesmo estado, mesmos níveis exatos, totais e contadores.
+Omissão, duplicação ou adulteração de qualquer quadro é FAIL.
 
-Sem lógica Rust nas contas esperadas: a verificação é independente por
-construção. PASS só sai limpo sem resincronização, sem descarte de eventos
-antigos, sem linha inválida e sem silêncio de stream acima do limite;
-qualquer um desses casos vira nota (PASS_COM_NOTAS) ou divergência (FAIL).
+Sessão sem evidência válida (captura.json ausente ou corrompido) também é
+FAIL, com o motivo marcado. O relatório final do replay é conferido campo
+a campo contra a simulação.
+
+Mede e registra (sem frase automática de interpretação):
+- inicialização: instante da SOLICITAÇÃO e do RECEBIMENTO efetivo do
+  snapshot, latência e primeiro evento aplicado na ponte (por IDs e
+  horários);
+- silêncios durante a sessão e no fim, POR CANAL (negócios e
+  profundidade separados);
+- reconciliação: ressincronismos da captura vs replay vs simulação e
+  snapshots gravados na fita.
 
 Uso (PowerShell, na raiz do projeto):
     python scripts/binance_livro_check.py --raw data\\binance\\livro-<sessao>\\fita-raw.jsonl
+    [--quadros ARQUIVO]   # teste dirigido: quadros já gravados (adulterados?)
 
-Gera `verificacao-livro.json` na mesma pasta da gravação.
+Gera `verificacao-livro.json` e `quadros-livro.jsonl` na pasta da gravação.
 """
 from __future__ import annotations
 
@@ -25,17 +33,16 @@ import argparse
 import json
 import subprocess
 import sys
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
 APP_LIVRO = BASE / "target" / "debug" / ("wt_livro.exe" if sys.platform == "win32" else "wt_livro")
 TICK_MICROS = 10_000
-SILENCIO_STREAM_MS = 5_000  # acima disso, sem queda, vale nota
 
 
 def dec_int(texto: str, escala: int):
-    """Decimal fixo exato como int em 10^escala; recusa imprecisão extra."""
     try:
         d = Decimal(texto)
     except Exception:
@@ -64,8 +71,6 @@ def parse_qtd(texto: str):
 
 
 def ler_niveis(pares):
-    """[['preço','qtd'],...] -> (níveis, recusados). Preços fora da grade ou
-    quantidades imprecisas são recusados, não arredondados."""
     out, recusados = [], 0
     for par in pares or []:
         if not isinstance(par, (list, tuple)) or len(par) != 2:
@@ -80,19 +85,19 @@ def ler_niveis(pares):
 
 
 class LivroPy:
-    """Reconstrução independente do livro, com as regras oficiais."""
+    """Reconstrução independente com as regras oficiais."""
 
     def __init__(self):
         self.bids: dict[int, int] = {}
         self.asks: dict[int, int] = {}
         self.id_livro = None
         self.estado = "ressincronizando"
+        self.ultimo_evento = None  # as_of: E do último aplicado ou recebido do snapshot
         self.aplicados = 0
         self.descartados = 0
         self.resincronizacoes = 0
-        self.niveis_recusados = 0
 
-    def snapshot(self, last_update_id, bids, asks):
+    def snapshot(self, agora_ms, last_update_id, bids, asks):
         self.bids, self.asks = {}, {}
         for d, mapa in ((bids, self.bids), (asks, self.asks)):
             for p, q in d:
@@ -101,9 +106,16 @@ class LivroPy:
                 else:
                     mapa[p] = q
         self.id_livro = last_update_id
+        self.ultimo_evento = agora_ms
         self.estado = "valido"
 
-    def diff(self, U, u, bids, asks):
+    def invalidar(self):
+        self.bids, self.asks = {}, {}
+        self.id_livro = None
+        self.resincronizacoes += 1
+        self.estado = "ressincronizando"
+
+    def diff(self, U, u, E, bids, asks):
         if self.id_livro is None:
             return "ressincronizar"
         if u < self.id_livro:
@@ -111,10 +123,7 @@ class LivroPy:
             self.estado = "defasado"
             return "ignorado"
         if U > self.id_livro + 1:
-            self.bids, self.asks = {}, {}
-            self.id_livro = None
-            self.resincronizacoes += 1
-            self.estado = "ressincronizando"
+            self.invalidar()
             return "ressincronizar"
         for d, mapa in ((bids, self.bids), (asks, self.asks)):
             for p, q in d:
@@ -123,6 +132,7 @@ class LivroPy:
                 else:
                     mapa[p] = q
         self.id_livro = u
+        self.ultimo_evento = E
         self.estado = "valido"
         self.aplicados += 1
         return "aplicado"
@@ -131,7 +141,7 @@ class LivroPy:
         if not mapa:
             return None
         k = max(mapa) if compra else min(mapa)
-        return (k, mapa[k])
+        return [k, mapa[k]]
 
     def spread(self):
         c, v = self.melhor(self.bids, True), self.melhor(self.asks, False)
@@ -143,7 +153,184 @@ class LivroPy:
         return bids, asks
 
 
-def rodar_replay(raw: Path, profundidade: int = 5, quadros_every: int = 50):
+class Simulacao:
+    """Grade de quadros esperada, gerada sem tocar no Rust."""
+
+    def __init__(self, quadros_every: int, profundidade: int):
+        self.livro = LivroPy()
+        self.hold: list[tuple[int, int, dict, int]] = []  # (U, u, payload, recepção)
+        self.quadros_every = quadros_every
+        self.profundidade = profundidade
+        self.esperados: list[dict] = []
+        self.desde_ultimo = 0
+        self.snapshots = 0
+        self.depths = 0
+        self.trades = 0
+        self.aplicados = 0
+        self.descartados = 0
+        self.resinc = 0
+        self.eventos_invalidos = 0
+        self.eventos_ignorados = 0
+        self.linhas_invalidas = 0
+        self.periodos_invalidos = 0
+        self.decisoes: Counter = Counter()
+        self.fim_coleta = None
+        self.ultima_depth_recep = None
+        self.ultima_trade_recep = None
+        self.ponte: dict | None = None
+        self.primeiro_aplicado: dict | None = None
+
+    def _quadro(self, linha: int) -> dict:
+        l = self.livro
+        bids, asks = l.top(self.profundidade)
+        nb, tb = len(l.bids), sum(l.bids.values())
+        na, ta = len(l.asks), sum(l.asks.values())
+        return {
+            "linha": linha,
+            "as_of_ms": l.ultimo_evento,
+            "estado": l.estado,
+            "ultimo_update_id": l.id_livro,
+            "melhor_compra": l.melhor(l.bids, True),
+            "melhor_venda": l.melhor(l.asks, False),
+            "spread_micros": l.spread(),
+            "bids": [list(x) for x in bids],
+            "asks": [list(x) for x in asks],
+            "profundidade": {"compra_niveis": nb, "compra_sats": tb,
+                             "venda_niveis": na, "venda_sats": ta},
+        }
+
+    def _validar_diff(self, payload: dict):
+        if payload.get("e") != "depthUpdate" or payload.get("s") != "BTCUSDT":
+            return None
+        U, u = payload.get("U"), payload.get("u")
+        if not isinstance(U, int) or not isinstance(u, int) or U > u:
+            return None
+        bids, rb = ler_niveis(payload.get("b"))
+        asks, ra = ler_niveis(payload.get("a"))
+        if rb or ra:
+            return None  # atômico: nível inválido quarentena o evento inteiro
+        E = payload.get("E")
+        if not isinstance(E, int):
+            return None
+        return U, u, E, bids, asks
+
+    def alimentar(self, n: int, v: dict):
+        tipo = v.get("tipo")
+        if tipo == "snapshot":
+            luid = v.get("last_update_id")
+            bids, rb = ler_niveis(v.get("bids"))
+            asks, ra = ler_niveis(v.get("asks"))
+            if not isinstance(luid, int) or rb or ra:
+                self.linhas_invalidas += 1
+                return
+            agora = v.get("recebido_ms") or v.get("received_local_ms") or 0
+            self.snapshots += 1
+            self.livro.snapshot(agora, luid, bids, asks)
+            if self.snapshots == 1:
+                self._ponte(n, luid)
+        elif tipo == "depth":
+            self.depths += 1
+            payload = v.get("raw")
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except Exception:
+                    payload = None
+            if not isinstance(payload, dict):
+                self.eventos_invalidos += 1
+                return
+            recep = v.get("received_local_ms") or 0
+            self.ultima_depth_recep = recep
+            if self.snapshots == 0:
+                # Espelha o replay: retidos vão para a ponte; U/u ausentes
+                # ficam com valor 0 (serão superados pelo snapshot).
+                U = payload.get("U")
+                u = payload.get("u")
+                self.hold.append((U if isinstance(U, int) else 0,
+                                  u if isinstance(u, int) else 0, payload, recep))
+                return
+            val = self._validar_diff(payload)
+            if val is None:
+                self.eventos_invalidos += 1
+                return
+            U, u, E, bids, asks = val
+            acao = self.livro.diff(U, u, E, bids, asks)
+            if acao == "aplicado":
+                self.aplicados += 1
+                self.desde_ultimo += 1
+                if self.primeiro_aplicado is None:
+                    self.primeiro_aplicado = {"U": U, "u": u, "E": E, "linha": n}
+            elif acao == "ignorado":
+                pass
+            else:
+                self.resinc += 1
+        elif tipo == "trade":
+            self.trades += 1
+            self.ultima_trade_recep = v.get("received_local_ms") or 0
+        elif tipo == "decisao":
+            self.decisoes[v.get("decisao", "?")] += 1
+        elif tipo == "periodo_invalido":
+            self.periodos_invalidos += 1
+        elif tipo == "ignorado":
+            self.eventos_ignorados += 1
+        elif tipo == "fim_coleta":
+            self.fim_coleta = v.get("received_local_ms")
+        else:
+            self.linhas_invalidas += 1
+        if self.desde_ultimo >= self.quadros_every:
+            self.esperados.append(self._quadro(n))
+            self.desde_ultimo = 0
+
+    def _ponte(self, n: int, luid: int):
+        """Ponte da captura inicial, tudo ou nada (regras oficiais)."""
+        total_retidos = len(self.hold)
+        # Passo 3 oficial: snapshot mais antigo que o primeiro evento retido
+        # -> falha (a captura repetiria com snapshot novo).
+        if self.hold and luid < self.hold[0][0]:
+            self.hold.clear()
+            self.livro.invalidar()
+            self.ponte = {"status": "falha", "motivo": "snapshot_antigo_vs_buffer",
+                          "retidos": total_retidos, "superados": 0, "aplicados": 0,
+                          "primeiro": None, "last_update_id": luid}
+            return
+        superados = sum(1 for (U, u, _, _) in self.hold if u <= luid)
+        remanescentes = [(U, u, p, r) for (U, u, p, r) in self.hold if u > luid]
+        status = "sem_eventos" if not remanescentes else "ok"
+        motivo = None
+        aplicados = 0
+        primeiro = None
+        if remanescentes:
+            U0 = remanescentes[0][0]
+            if U0 <= luid + 1:
+                for (U, u, p, r) in remanescentes:
+                    val = self._validar_diff(p)
+                    if val is None:
+                        self.eventos_invalidos += 1
+                        continue
+                    _, _, E, bids, asks = val
+                    acao = self.livro.diff(U, u, E, bids, asks)
+                    if acao == "aplicado":
+                        aplicados += 1
+                        self.aplicados += 1
+                        if primeiro is None:
+                            primeiro = {"U": U, "u": u, "E": E, "linha": n}
+                    else:
+                        status = "falha"
+                        self.livro.invalidar()
+                        break
+            else:
+                status = "falha"
+                motivo = "lacuna_entre_snapshot_e_stream"
+                self.livro.invalidar()
+        self.hold.clear()
+        self.ponte = {"status": status, "motivo": motivo, "retidos": total_retidos,
+                      "superados": superados, "aplicados": aplicados,
+                      "primeiro": primeiro, "last_update_id": luid}
+        if self.primeiro_aplicado is None and primeiro is not None:
+            self.primeiro_aplicado = primeiro
+
+
+def rodar_replay(raw: Path, profundidade: int, quadros_every: int):
     proc = subprocess.run(
         [str(APP_LIVRO), "replay", "--raw", str(raw),
          "--profundidade", str(profundidade), "--quadros-every", str(quadros_every)],
@@ -151,63 +338,56 @@ def rodar_replay(raw: Path, profundidade: int = 5, quadros_every: int = 50):
     if proc.returncode != 0:
         raise RuntimeError(f"wt_livro replay falhou ({proc.returncode}): "
                            f"{proc.stderr.decode('utf-8', 'replace')[:400]}")
-    linhas = [json.loads(l) for l in
-              proc.stdout.decode("utf-8", "replace").splitlines() if l.strip()]
+    texto = proc.stdout.decode("utf-8", "replace")
+    linhas = [json.loads(l) for l in texto.splitlines() if l.strip()]
     quadros = [x for x in linhas if x.get("tipo") == "quadro"]
     relatorio = next((x for x in linhas if x.get("tipo") == "relatorio"), None)
-    return quadros, relatorio
+    return quadros, relatorio, texto.strip()
 
 
-def reconstruir_ate(raw_path: Path, livro: LivroPy, ate_linha: int,
-                    profundidade: int = 5):
-    """Aplica as linhas 1..ate_linha e devolve o estado comparável."""
-    with open(raw_path, encoding="utf-8") as f:
-        for n, line in enumerate(f, 1):
-            if n > ate_linha:
-                break
-            line = line.strip()
-            if not line:
-                continue
-            v = json.loads(line)
-            tipo = v.get("tipo")
-            if tipo == "snapshot":
-                bids, rb = ler_niveis(v.get("bids"))
-                asks, ra = ler_niveis(v.get("asks"))
-                livro.niveis_recusados += rb + ra
-                livro.snapshot(int(v["last_update_id"]), bids, asks)
-            elif tipo == "depth":
-                payload = v.get("raw")
-                if isinstance(payload, str):
-                    payload = json.loads(payload)
-                bids, rb = ler_niveis(payload.get("b"))
-                asks, ra = ler_niveis(payload.get("a"))
-                livro.niveis_recusados += rb + ra
-                livro.diff(int(payload["U"]), int(payload["u"]), bids, asks)
-            elif tipo == "trade":
-                pass  # negócio nunca toca o livro
-    bids, asks = livro.top(profundidade)
-    return {
-        "melhor_compra": livro.melhor(livro.bids, True),
-        "melhor_venda": livro.melhor(livro.asks, False),
-        "spread_micros": livro.spread(),
-        "bids": bids,
-        "asks": asks,
-        "profundidade": {"compra_niveis": len(livro.bids),
-                         "compra_sats": sum(livro.bids.values()),
-                         "venda_niveis": len(livro.asks),
-                         "venda_sats": sum(livro.asks.values())},
-        "estado": livro.estado,
-        "ultimo_update_id": livro.id_livro,
-    }
+def normalizar_estado(v):
+    if isinstance(v, dict):
+        return v.get("estado")
+    return v
+
+
+def silencias_por_canal(fita):
+    """Maior silêncio DURANTE a sessão e no FIM, por canal (recepção local).
+    Medição neutra: sem interpretação automática."""
+    fim_coleta = None
+    por_canal = {"trade": [], "depth": []}
+    ultimo = {"trade": None, "depth": None}
+    for v in fita:
+        if v.get("tipo") == "fim_coleta":
+            fim_coleta = v.get("received_local_ms")
+            continue
+        canal = v.get("tipo")
+        if canal not in por_canal:
+            continue
+        recep = v.get("received_local_ms")
+        if not isinstance(recep, int):
+            continue
+        if ultimo[canal] is not None:
+            por_canal[canal].append(recep - ultimo[canal])
+        ultimo[canal] = recep
+    saida = {}
+    for canal, gaps in por_canal.items():
+        saida[canal] = {
+            "maior_durante_ms": max(gaps) if gaps else None,
+            "silencio_final_ms": (fim_coleta - ultimo[canal])
+                                 if fim_coleta is not None and ultimo[canal] is not None else None,
+        }
+    return saida, fim_coleta
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--raw", required=True, help="fita-raw.jsonl da captura do livro")
-    parser.add_argument("--profundidade", type=int, default=5,
-                        help="níveis por lado comparados em cada quadro")
-    parser.add_argument("--quadros-every", type=int, default=50,
-                        help="quadros a cada N diffs aplicados (deve casar com o replay)")
+    parser.add_argument("--profundidade", type=int, default=5)
+    parser.add_argument("--quadros-every", type=int, default=50)
+    parser.add_argument("--quadros", default=None,
+                        help="arquivo com quadros do replay já gravados (teste "
+                             "dirigido com saída possivelmente adulterada)")
     args = parser.parse_args()
 
     raw_path = Path(args.raw)
@@ -216,92 +396,154 @@ def main() -> int:
         return 2
     pasta = raw_path.parent
 
-    quadros, relatorio = rodar_replay(raw_path, args.profundidade, args.quadros_every)
-    if relatorio is None:
-        print("replay sem relatório final", file=sys.stderr)
-        return 1
-
-    # Reconstrução independente, quadro a quadro: cada quadro recomeça do
-    # zero e aplica até a linha indicada (mesma fita, mesmo procedimento).
-    divergencias = []
-    pontos = []
-    for q in quadros:
-        livro = LivroPy()
-        esperado = reconstruir_ate(raw_path, livro, q["linha"], args.profundidade)
-        obtido = {
-            "melhor_compra": tuple(q["melhor_compra"]) if q.get("melhor_compra") else None,
-            "melhor_venda": tuple(q["melhor_venda"]) if q.get("melhor_venda") else None,
-            "spread_micros": q.get("spread_micros"),
-            "bids": [tuple(x) for x in q.get("bids", [])],
-            "asks": [tuple(x) for x in q.get("asks", [])],
-            "profundidade": q.get("profundidade"),
-            "estado": (q.get("estado") or {}).get("estado"),
-            "ultimo_update_id": q.get("ultimo_update_id"),
-        }
-        for chave in esperado:
-            if esperado[chave] != obtido.get(chave):
-                divergencias.append({
-                    "quadro": q.get("quadro"), "linha": q.get("linha"),
-                    "item": chave, "esperado": esperado[chave],
-                    "obtido": obtido.get(chave)})
-        pontos.append({"quadro": q.get("quadro"), "linha": q.get("linha"),
-                       "as_of_ms": q.get("as_of_ms"),
-                       "esperado": {k: v for k, v in esperado.items()},
-                       "divergencias": [d for d in divergencias
-                                        if d.get("quadro") == q.get("quadro")]})
-
-    # Totais do relatório Rust contra a reconstrução final independente.
-    def conferir(nome, obtido, esper):
-        if obtido != esper:
-            divergencias.append({"item": nome, "obtido": obtido, "esperado": esper})
-
-    # Reconstrução final independente (até a última linha) para os totais.
-    with open(raw_path, encoding="utf-8") as f:
-        total_linhas = sum(1 for _ in f)
-    livro = LivroPy()
-    reconstruir_ate(raw_path, livro, total_linhas, args.profundidade)
-    conferir("relatorio.diffs_aplicados", relatorio["diffs_aplicados"], livro.aplicados)
-    conferir("relatorio.descartados_antigos", relatorio["descartados_antigos"], livro.descartados)
-    conferir("relatorio.resincronizacoes", relatorio["resincronizacoes"], livro.resincronizacoes)
-    n_snapshots = 0
-    with open(raw_path, encoding="utf-8") as f:
-        for line in f:
-            if line.strip() and json.loads(line).get("tipo") == "snapshot":
-                n_snapshots += 1
-    conferir("relatorio.snapshots", relatorio["snapshots"], n_snapshots)
-    conferir("relatorio.linhas_invalidas", relatorio["linhas_invalidas"], 0)
-    conferir("relatorio.niveis_recusados", relatorio["niveis_recusados"],
-             livro.niveis_recusados)
-
-    # Metadados da captura -> notas (sem PASS silencioso).
-    notas = []
+    # ---- metadados da captura: evidência obrigatória
+    notas: list[str] = []
+    divergencias: list[dict] = []
     meta_path = pasta / "captura.json"
     captura_meta = {}
-    if meta_path.exists():
+    if not meta_path.exists():
+        divergencias.append({"item": "metadados.ausentes",
+                             "detalhe": "captura.json ausente: sessão sem evidência válida"})
+    else:
         try:
             captura_meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except Exception:
-            captura_meta = {"erro_leitura": "captura.json"}
-    if relatorio["resincronizacoes"]:
-        notas.append(f"{relatorio['resincronizacoes']} ressincronização(ões): "
-                     f"eventos perdidos ou intervalo snapshot->conexão")
-    if relatorio["descartados_antigos"]:
-        notas.append(f"{relatorio['descartados_antigos']} evento(s) antigo(s) descartado(s)")
-    if relatorio["snapshots"] > 1:
-        notas.append(f"captura gravou {relatorio['snapshots']} snapshots "
-                     f"(ressincronismo/reconexão ao vivo registrados na fita)")
-    if captura_meta.get("maior_silencio_ms", 0) > SILENCIO_STREAM_MS:
-        notas.append(f"stream parou por {captura_meta['maior_silencio_ms']} ms "
-                     f"em sessão (sem queda registrada); retomou sem perda de "
-                     f"continuidade de update IDs")
+        except Exception as exc:
+            divergencias.append({"item": "metadados.corrompidos",
+                                 "detalhe": f"captura.json ilegível: {exc}"})
+
+    # ---- leitura da fita + simulação independente
+    fita = []
+    with open(raw_path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            try:
+                fita.append((n, json.loads(line)))
+            except Exception as exc:
+                fita.append((n, {"tipo": "?invalida", "erro": str(exc)}))
+    sim = Simulacao(args.quadros_every, args.profundidade)
+    for n, v in fita:
+        sim.alimentar(n, v)
+    esperado_final = sim._quadro(len(fita))
+    sim.esperados.append(esperado_final)
+
+    # ---- quadros do Rust: executa o replay ou usa arquivo dirigido
+    if args.quadros:
+        qpath = Path(args.quadros)
+        if not qpath.exists():
+            print(f"arquivo de quadros não encontrado: {qpath}", file=sys.stderr)
+            return 2
+        quadros = [json.loads(l) for l in
+                   qpath.read_text(encoding="utf-8").splitlines() if l.strip()]
+        relatorio = quadros[-1] if quadros and quadros[-1].get("tipo") == "relatorio" else None
+        quadros = [q for q in quadros if q.get("tipo") == "quadro"]
+    else:
+        try:
+            quadros, relatorio, texto = rodar_replay(
+                raw_path, args.profundidade, args.quadros_every)
+        except RuntimeError as exc:
+            divergencias.append({"item": "replay.falhou", "detalhe": str(exc)})
+            quadros, relatorio, texto = [], None, ""
+        if texto:
+            (pasta / "quadros-livro.jsonl").write_text(texto + "\n", encoding="utf-8")
+
+    # ---- grade exigida: quantidade, ordem, linha, as_of, estado, níveis, totais
+    if len(quadros) != len(sim.esperados):
+        divergencias.append({
+            "item": "grade.quantidade",
+            "esperado": len(sim.esperados), "obtido": len(quadros),
+            "detalhe": ("omissão de quadros" if len(quadros) < len(sim.esperados)
+                        else "duplicação de quadros")})
+    campos = ["linha", "as_of_ms", "estado", "ultimo_update_id",
+              "melhor_compra", "melhor_venda", "spread_micros",
+              "bids", "asks", "profundidade"]
+    for i, esp in enumerate(sim.esperados):
+        if i >= len(quadros):
+            break
+        obt = quadros[i]
+        for campo in campos:
+            valor_obt = obt.get(campo)
+            if campo == "estado":
+                valor_obt = normalizar_estado(valor_obt)
+            if esp[campo] != valor_obt:
+                divergencias.append({
+                    "quadro": i, "item": campo,
+                    "esperado": esp[campo], "obtido": valor_obt})
+
+    # ---- relatório do replay contra a simulação
+    if relatorio is not None:
+        pares = [("diffs_aplicados", sim.aplicados),
+                 ("descartados_antigos", sim.livro.descartados),
+                 ("resincronizacoes", sim.livro.resincronizacoes),
+                 ("snapshots", sim.snapshots),
+                 ("depths_vistos", sim.depths),
+                 ("trades_vistos", sim.trades),
+                 ("eventos_invalidos", sim.eventos_invalidos),
+                 ("linhas_invalidas", sim.linhas_invalidas),
+                 ("periodos_invalidos", sim.periodos_invalidos)]
+        for nome, esper in pares:
+            obt = relatorio.get(nome)
+            if obt != esper:
+                divergencias.append({"item": f"relatorio.{nome}",
+                                     "esperado": esper, "obtido": obt})
+        if sim.ponte is not None:
+            pi_obs = relatorio.get("ponte_inicial") or {}
+            for campo in ("status", "superados", "aplicados"):
+                if pi_obs.get(campo) != sim.ponte[campo]:
+                    divergencias.append({"item": f"relatorio.ponte_inicial.{campo}",
+                                         "esperado": sim.ponte[campo],
+                                         "obtido": pi_obs.get(campo)})
+    else:
+        divergencias.append({"item": "relatorio.ausente",
+                             "detalhe": "replay sem relatório final"})
+
+    # ---- evidência da primeira ponte (IDs e horários)
+    snap_linha = next((v for (_, v) in fita if v.get("tipo") == "snapshot"), None)
+    ponte_evidencia = {
+        "snapshot": ({
+            "solicitado_ms": snap_linha.get("solicitado_ms"),
+            "recebido_ms": snap_linha.get("recebido_ms"),
+            "latencia_ms": snap_linha.get("latencia_ms"),
+            "last_update_id": snap_linha.get("last_update_id"),
+        } if snap_linha else None),
+        "ponte_simulacao": sim.ponte,
+        "primeiro_evento_aplicado": sim.primeiro_aplicado,
+    }
+
+    # ---- silêncios por canal e reconciliação (medições, sem interpretação)
+    silencias, fim_coleta = silencias_por_canal([v for (_, v) in fita])
+    reconciliacao = {
+        "captura_ressincronizacoes_ao_vivo": captura_meta.get("ressincronizacoes_ao_vivo"),
+        "replay_resincronizacoes": sim.livro.resincronizacoes,
+        "snapshots_na_fita": sim.snapshots,
+        "captura_snapshots": captura_meta.get("snapshots"),
+        "decisoes_na_fita": dict(sim.decisoes),
+    }
+    if reconciliacao["captura_ressincronizacoes_ao_vivo"] is not None \
+            and reconciliacao["captura_ressincronizacoes_ao_vivo"] != sim.resinc \
+            and sim.ponte and sim.ponte["status"] != "falha":
+        notas.append("ressincronizações da captura divergem do replay; revisar a fita")
+    if reconciliacao["captura_snapshots"] is not None \
+            and reconciliacao["captura_snapshots"] != sim.snapshots:
+        notas.append("contagem de snapshots diverge entre captura e fita")
+
+    # ---- notas (anomalias reais; sem frase automática de stall)
+    if sim.livro.resincronizacoes:
+        notas.append(f"{sim.livro.resincronizacoes} ressincronização(ões) na simulação")
+    if sim.livro.descartados:
+        notas.append(f"{sim.livro.descartados} evento(s) antigo(s) descartado(s)")
+    if sim.eventos_invalidos:
+        notas.append(f"{sim.eventos_invalidos} evento(s) inválido(s) em quarentena")
+    if sim.periodos_invalidos:
+        notas.append(f"{sim.periodos_invalidos} período(s) inválido(s) na fita")
+    if sim.ponte and sim.ponte["status"] == "falha":
+        notas.append("ponte inicial FALHOU (livro ressincronizando)")
     if captura_meta.get("aviso_silencio_final"):
         notas.append(captura_meta["aviso_silencio_final"])
     if captura_meta.get("quedas"):
         notas.append(f"{len(captura_meta['quedas'])} queda(s) de conexão registrada(s)")
     if captura_meta.get("falha"):
         notas.append(f"captura incompleta: {captura_meta['falha']}")
-    if not quadros:
-        notas.append("nenhum quadro verificado")
 
     veredito = "FAIL" if divergencias else ("PASS_COM_NOTAS" if notas else "PASS")
     resultado = {
@@ -314,20 +556,31 @@ def main() -> int:
                  "(data-api.binance.vision + data-stream.binance.vision)",
         "unidades": {"preco": "milionésimos de USDT (tick 0,01 = 10.000 micros)",
                      "quantidade": "satoshi (1e-8 BTC), níveis em u64"},
+        "quadros_esperados": len(sim.esperados),
         "quadros_verificados": len(quadros),
-        "relatorio_replay": relatorio,
-        "pontos_verificados": pontos,
+        "ponte_inicial": ponte_evidencia,
+        "silencios_por_canal": silencias,
+        "reconciliacao": reconciliacao,
+        "contadores_simulacao": {
+            "aplicados": sim.aplicados, "descartados": sim.livro.descartados,
+            "ressincronizacoes": sim.livro.resincronizacoes,
+            "snapshots": sim.snapshots, "depths": sim.depths,
+            "trades": sim.trades, "eventos_invalidos": sim.eventos_invalidos,
+            "linhas_invalidas": sim.linhas_invalidas},
+        "estado_final_esperado": esperado_final,
         "captura": {k: captura_meta.get(k) for k in
                     ("inicio_utc", "fim_utc", "duracao_ms", "mensagens", "trades",
                      "depths", "snapshots", "ressincronizacoes_ao_vivo",
                      "conexoes_tentadas", "conexoes_bem_sucedidas", "quedas",
-                     "maior_silencio_ms", "silencio_final_ms",
-                     "aviso_silencio_final", "falha") if k in captura_meta},
+                     "silencio_final_ms", "silencio_final_profundidade_ms",
+                     "silencio_final_negocios_ms", "aviso_silencio_final",
+                     "falha") if k in captura_meta},
     }
     saida = pasta / "verificacao-livro.json"
     saida.write_text(json.dumps(resultado, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({k: resultado[k] for k in
-                      ("veredito", "notas", "divergencias", "quadros_verificados")},
+                      ("veredito", "notas", "divergencias",
+                       "quadros_esperados", "quadros_verificados")},
                      ensure_ascii=False, indent=2))
     print(f"\nverificacao-livro.json gravado em {saida}")
     return 0 if veredito != "FAIL" else 1

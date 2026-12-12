@@ -18,15 +18,37 @@ chaves, ordens, MT5 ou instalação.
        ressincronização (`ressincronizando`) até novo snapshot;
      - caso contrário: quantidade nova em cada nível; **quantidade zero
        remove o nível**.
-- **Captura** (`scripts/binance_livro_capture.py`): snapshot REST + stream
-  combinado `btcusdt@trade`/`btcusdt@depth@100ms` gravados linha a linha
-  (sem fila além do disco), com guardião de continuidade ao vivo: gap de
-  update IDs ou reconexão disparam novo snapshot gravado na própria fita
-  (o canal ao vivo não tem histórico; a recuperação é o ressincronismo
-  registrado, não renumeração).
+- **Captura** (`scripts/binance_livro_capture.py`): conecta PRIMEIRO e só
+  então solicita o snapshot REST (não bloqueante: negócios e profundidades
+  continuam sendo gravados durante a busca, com instante da SOLICITAÇÃO e do
+  RECEBIMENTO EFETIVO registrados na fita). A **ponte oficial** é feita na
+  captura: eventos retidos com `u` <= `lastUpdateId` são superados pelo
+  snapshot; o primeiro remanescente precisa ter o `lastUpdateId` dentro de
+  `[U;u]` (caso degenerado `u` == `lastUpdateId` deixa o próximo evento com
+  `U` == `lastUpdateId` + 1 e continuidade perfeita — aceito; `U` >
+  `lastUpdateId` + 1 é perda real); passo 3 oficial: snapshot estritamente
+  mais antigo que o primeiro evento retido → repetição com snapshot novo.
+  Sem ponte válida o livro NÃO é habilitado (nunca se avança por cima de
+  perda ou falha do REST). Gap de update IDs, reconexão ou estouro do buffer
+  repetem o procedimento, tudo gravado na fita em ordem (`ponte`,
+  `ponte_falha`, `snapshot_solicitado`, `snapshot_recebido`,
+  `snapshot_falhou`, `buffer_cheio`, `gap_detectado`, `queda_de_conexao`,
+  `periodo_invalido`).
 - **Replay determinístico** (`wt_livro replay`): mesma fita, mesmos quadros,
   sempre. Quadros JSON com melhores ofertas, spread, níveis, totais, estado e
-  id de update; relatório final com contadores e tempo de processamento.
+  id de update; relatório final com contadores, ponte inicial e tempo de
+  processamento. Idade separada: `idade_recepcao_ms` (referência
+  `fim_coleta`), `ultimos_negocios_ms` e `idade_bolsa_ms` (relógio E); acima
+  de 5 s o terminal mostra **defasado com motivo**, mesmo havendo negócios.
+- **Verificador independente** (`scripts/binance_livro_check.py`): gera a
+  grade de quadros ESPERADA por conta própria (simulação em `Decimal` sobre a
+  fita crua, sem tocar no Rust) e exige do replay a mesma quantidade de
+  quadros, ordem, linha, `as_of`, estado, níveis exatos, totais e contadores.
+  Omissão, duplicação ou adulteração é FAIL; sessão sem `captura.json` (ou
+  corrompido) é FAIL com motivo marcado. Mede inicialização (solicitação,
+  recebimento, latência, primeiro evento aplicado por IDs e horários),
+  silêncios durante/fim POR CANAL e reconcilia captura × replay × simulação,
+  sem frase automática de interpretação.
 - **Terminal** (`wt_livro display`): melhores ofertas com barras, spread,
   profundidade por lado, estado (`valido`/`defasado`/`ressincronizando`) e
   idade do último update. Sem sinal de compra/venda.
@@ -57,19 +79,29 @@ mais de 8 casas; nada é arredondado.
 
 ### Capturas públicas (data-stream.binance.vision, sem credencial)
 
-- `data/binance/livro-20261212T135204Z` (sessão de referência): 105 s,
-  3.239 mensagens (2.304 negócios + 933 atualizações de profundidade +
-  2 snapshots), 1 conexão, zero quedas, silêncio final 17 ms. O verificador
-  independente reconstruiu o livro quadro a quadro: **PASS_COM_NOTAS**,
-  19 quadros verificados, **zero divergências** (notas: 11 eventos antigos
-  descartados — reenvios com `u` < id; stream parou 6,5 s em sessão sem
-  queda e retomou sem perda de continuidade de update IDs).
-- `data/binance/livro-20261212T134907Z` (sessão com stall real no fim):
-  105 s, 2.874 mensagens; **PASS_COM_NOTAS**, 15 quadros, zero divergências;
-  nota honesta de 12,8 s sem mensagens antes do fechamento, sem queda falsa.
-- Em ambas, o resincronismo ao vivo (gap entre snapshot e primeira mensagem
-  do stream) foi gravado na própria fita como segundo snapshot — o replay
-  refaz o mesmo procedimento e o verificador independente confirma o estado.
+- `data/binance/livro-20261212T151902Z` (sessão de referência com o
+  protocolo corrigido): 100 s, 3.001 mensagens (2.027 negócios + 973
+  profundidades + 1 snapshot), 1 conexão, zero quedas, zero
+  ressincronismos, silêncio final 54 ms (profundidade) / 1.465 ms (negócios).
+  Verificador independente: **PASS limpo**, 20 quadros esperados = 20
+  verificados, zero divergências. Evidência da primeira ponte: snapshot
+  solicitado às ...744493 e recebido às ...746634 (latência 2.141 ms),
+  `lastUpdateId` 105213422084; 22 eventos retidos, 15 superados, 7 aplicados;
+  primeiro aplicado `U`=105213422085 = `lastUpdateId` + 1 (caso degenerado
+  documentado acima — continuidade perfeita, nenhuma perda).
+- `data/binance/livro-20261212T135204Z` (sessão antiga, revalidada com o
+  verificador novo): 105 s, 3.239 mensagens, 19 quadros, zero divergências,
+  **PASS_COM_NOTAS** (11 eventos antigos descartados; reconciliação mostra a
+  divergência entre a contagem de resincronismo da captura antiga e o
+  replay — a captura antiga não fazia ponte, o replay sim).
+- `data/binance/livro-20261212T134907Z` (sessão com stall real no fim,
+  revalidada): 15 quadros, zero divergências, **PASS_COM_NOTAS** com a nota
+  honesta de 12.785 ms sem mensagens antes do fechamento e sem queda por
+  trás — medição por canal, sem frase automática de "retomou sem perda".
+- Sessão `livro-20261212T145129Z` (intermediária, com o guardião antigo): 53
+  ressincronismos em 1 conexão — loop FALSO do guardião que ignorava os
+  eventos retidos durante a busca REST de ~2 s; corrigido pela ponte oficial
+  na captura. Preservada como evidência do bug e da correção.
 
 ### Testes
 
@@ -77,22 +109,27 @@ mais de 8 casas; nada é arredondado.
   diffs contínuos, remoção por zero, evento antigo, lacuna com reinício,
   sobreposição, trades fora do livro, ordenação de profundidade.
 - Offline (`scripts/binance_livro_testes.py`, fitas sintéticas em D:):
-  **7/7** — snapshot+diffs, remoção por zero, perda com ressincronização,
+  **22/22** — snapshot+diffs, remoção por zero, perda com ressincronização,
   reconexão com snapshot novo, sobreposição e dados antigos, trades
-  separados do livro, determinismo do replay (quadros byte a byte idênticos).
+  separados do livro, determinismo do replay (quadros byte a byte idênticos),
+  ponte inicial por IDs, ponte falha sem avanço, quarentena atômica do
+  evento, snapshot inválido não habilita; capturas com fábricas injetadas
+  (snapshot lento, falha+repetição do REST, REST sempre falho, buffer cheio,
+  queda e reconexão); verificador dirigido (grade completa, omissão,
+  duplicação, níveis adulterados, metadados ausentes, metadados corrompidos).
 - Regressão: `cargo test --locked --offline -p wt-core` 56 lib + 9
   integração verdes; suíte de negócios 16/16; `flow_demo` WIN/WDO ok.
 
 ### Medição (carga descrita em `medicao-livro.json`)
 
-Sessão `livro-20261212T135204Z`: coleta de 105 s com 30,8 msg/s (2.304
-negócios + 933 depths + 2 snapshots). Replay da mesma gravação:
+Sessão `livro-20261212T151902Z`: coleta de 105 s com 28,6 msg/s (2.027
+negócios + 973 depths + 1 snapshot). Replay da mesma gravação:
 
 | Métrica | Valor |
 |---|---|
-| Pico de memória (working set do processo) | 5,0 MB (536 amostras em 30 execuções) |
-| Vazão do replay | ~33.000 linhas/s (~97 ms pela gravação) |
-| Latência de processamento por evento | média 21 µs, máx 3,9 ms (construção do book) |
+| Pico de memória (working set do processo) | 5,4 MB (574 amostras em 30 execuções) |
+| Duração do replay | média 104 ms (mín 96, máx 126) para 3.006 linhas |
+| Vazão do replay | ~29.000 linhas/s |
 
 A latência é de processamento interno (não é latência de rede nem da
 exchange). Filas limitadas: replay processa linha a linha (sem fila além da
@@ -109,7 +146,12 @@ mensagem na hora.
 - Relógio local sem verificação NTP: `received_local_ms` é referência de
   recepção, não atraso comprovado.
 - Stream combinado do mirror público pode parar por segundos sem queda
-  (observado nas duas sessões); o verificador registra como nota.
+  (observado nas duas sessões antigas); o verificador registra como nota
+  com medição por canal, sem interpretação automática.
+- A busca do snapshot REST no mirror público levou ~2,1 s na sessão de
+  referência; durante a busca os eventos continuam sendo gravados e entram
+  na ponte (o buffer da inicialização é limitado e o estouro reinicia o
+  procedimento, nunca avança por cima).
 - Sem validação preditiva; sem sinal de compra/venda (por decisão de marco).
 - Dados de uma corretora/exchange de cripto não validam WIN/WDO.
 - Captura em Python e replay/livro em Rust: a gravação é crua (payload do

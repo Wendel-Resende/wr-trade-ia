@@ -26,6 +26,7 @@ Código de saída 0 se todos os casos passarem.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -51,10 +52,28 @@ def pasta_exclusiva(nome: str) -> Path:
     return p
 
 
+def preco_str(micros: int) -> str:
+    """Decimal exato sem notação científica (90000.00 etc.)."""
+    inteiro, resto = divmod(micros, 1_000_000)
+    if resto == 0:
+        return f"{inteiro}.0"
+    frac = f"{resto:06d}".rstrip("0")
+    return f"{inteiro}.{frac}"
+
+
+def qtd_str(sats: int) -> str:
+    """Decimal exato sem notação científica (0.005 etc.)."""
+    inteiro, resto = divmod(sats, 100_000_000)
+    if resto == 0:
+        return str(inteiro)
+    frac = f"{resto:08d}".rstrip("0")
+    return f"{inteiro}.{frac}"
+
+
 def snap(luid: int, bids, asks, motivo: str | None = None) -> dict:
     d = {"tipo": "snapshot", "received_local_ms": T0, "last_update_id": luid,
-         "bids": [[str(p / 1_000_000), str(q / 100_000_000)] for p, q in bids],
-         "asks": [[str(p / 1_000_000), str(q / 100_000_000)] for p, q in asks]}
+         "bids": [[preco_str(p), qtd_str(q)] for p, q in bids],
+         "asks": [[preco_str(p), qtd_str(q)] for p, q in asks]}
     if motivo:
         d["motivo"] = motivo
     return d
@@ -64,8 +83,8 @@ def depth(U: int, u: int, bids=(), asks=(), E: int = 0) -> dict:
     return {"tipo": "depth", "received_local_ms": T0 + E,
             "raw": {"e": "depthUpdate", "E": T0 + E, "s": "BTCUSDT",
                     "U": U, "u": u,
-                    "b": [[str(p / 1_000_000), str(q / 100_000_000)] for p, q in bids],
-                    "a": [[str(p / 1_000_000), str(q / 100_000_000)] for p, q in asks]}}
+                    "b": [[preco_str(p), qtd_str(q)] for p, q in bids],
+                    "a": [[preco_str(p), qtd_str(q)] for p, q in asks]}}
 
 
 def trade(t: int, E: int = 0) -> dict:
@@ -274,6 +293,484 @@ def caso_determinismo():
     return True, "mesma fita, duas execuções: quadros idênticos e relatório estável"
 
 
+# ---------------------------------------------------------------------------
+# Protocolo de captura (snapshot REST + ponte), com fábricas injetadas
+
+CAPTURE = BASE / "scripts" / "binance_livro_capture.py"
+
+
+def msg_depth(U: int, u: int, E: int = T0, bids=(("90000.00", "1"),), asks=(("90001.00", "1"),)):
+    return json.dumps({"stream": "btcusdt@depth@100ms",
+                       "data": {"e": "depthUpdate", "E": E, "s": "BTCUSDT",
+                                "U": U, "u": u,
+                                "b": [list(b) for b in bids],
+                                "a": [list(a) for a in asks]}})
+
+
+def msg_trade(t: int, E: int = T0):
+    return json.dumps({"stream": "btcusdt@trade",
+                       "data": {"e": "trade", "E": E, "s": "BTCUSDT", "t": t,
+                                "p": "90000.00", "q": "0.00100000", "T": E,
+                                "m": True}})
+
+
+class FakeWS:
+    """Conexão falsa: mensagens com atraso opcional e queda opcional."""
+
+    def __init__(self, messages, delay=0.0, queda_apos=None):
+        self.messages = list(messages)
+        self.delay = delay
+        self.queda_apos = queda_apos
+        self.enviadas = 0
+
+    async def recv(self):
+        if self.enviadas >= len(self.messages) and self.queda_apos is not None:
+            import websockets.exceptions
+            raise websockets.exceptions.ConnectionClosedError(None, None)
+        if self.enviadas < len(self.messages):
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            msg = self.messages[self.enviadas]
+            self.enviadas += 1
+            if self.queda_apos is not None and self.enviadas == self.queda_apos:
+                import websockets.exceptions
+                raise websockets.exceptions.ConnectionClosedError(None, None)
+            return msg
+        await asyncio.sleep(3600)
+
+    async def close(self):
+        pass
+
+
+def rodar_captura_livro(outdir: Path, conexoes: list, segundos: float = 6.0,
+                        fabrica_snapshot=None, buffer_max=None):
+    import subprocess
+    idx = {"n": 0}
+
+    async def fabrica_conexao(url):
+        i = idx["n"]
+        idx["n"] += 1
+        cfg = conexoes[i] if i < len(conexoes) else {"messages": []}
+        return FakeWS(cfg.get("messages", []), cfg.get("delay", 0.0),
+                      cfg.get("queda_apos"))
+
+    kwargs = dict(fabrica_conexao=fabrica_conexao)
+    if fabrica_snapshot is not None:
+        kwargs["fabrica_snapshot"] = fabrica_snapshot
+    if buffer_max is not None:
+        kwargs["buffer_max"] = buffer_max
+    # Executa a captura in-process com as fábricas injetadas.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bcl", CAPTURE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    arq = open(outdir / "fita-raw.jsonl", "w", encoding="utf-8")
+    try:
+        cap = mod.CapturaLivro("ws://fake", segundos, arq, 2, **kwargs)
+        asyncio.run(cap.executar())
+        meta = cap.meta
+    finally:
+        arq.close()
+    (outdir / "captura.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2),
+                                         encoding="utf-8")
+    return meta
+
+
+def ler_fita(outdir: Path):
+    return [json.loads(l) for l in
+            (outdir / "fita-raw.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def decisoes(fita):
+    return [l["decisao"] for l in fita if l.get("tipo") == "decisao"]
+
+
+SNAP_OK = lambda: {"last_update_id": 500,
+                   "bids": [["90000.00", "1.0"]], "asks": [["90001.00", "1.0"]]}
+
+
+def caso_capture_snapshot_lento():
+    """REST demorado: eventos continuam sendo gravados durante a busca;
+    instante da solicitação e recebimento efetivo registrados."""
+    outdir = pasta_exclusiva("capture-snapshot-lento")
+
+    def snapshot_lento():
+        time.sleep(1.5)
+        return SNAP_OK()
+
+    msgs = [msg_trade(1), msg_trade(2)] + [msg_depth(100 + i, 100 + i) for i in range(3)]
+    meta = rodar_captura_livro(outdir, [{"messages": msgs, "delay": 0.15}],
+                               segundos=6.0, fabrica_snapshot=snapshot_lento)
+    fita = ler_fita(outdir)
+    tipos = [l["tipo"] for l in fita]
+    if tipos.index("snapshot") < 5:
+        return False, "eventos deveriam vir antes do snapshot na fita"
+    snap = next(l for l in fita if l["tipo"] == "snapshot")
+    if not (snap["solicitado_ms"] < snap["recebido_ms"] and snap["latencia_ms"] >= 1400):
+        return False, f"solicitação/recebimento mal registrados: {snap.get('latencia_ms')} ms"
+    dec = decisoes(fita)
+    if "snapshot_solicitado" not in dec or "snapshot_recebido" not in dec:
+        return False, f"decisões ausentes: {dec}"
+    eventos_iniciais = [l for l in fita[:6] if l["tipo"] in ("trade", "depth")]
+    fases = [l.get("fase") for l in eventos_iniciais]
+    if not eventos_iniciais or not all(f == "inicializacao" for f in fases):
+        return False, f"eventos durante o REST sem fase inicializacao: {fases}"
+    quadros, rel, _ = rodar_replay(outdir / "fita-raw.jsonl")
+    if quadros[-1]["estado"]["estado"] != "valido":
+        return False, "livro não habilitado após snapshot"
+    return True, (f"eventos gravados durante REST de {snap['latencia_ms']} ms; "
+                  f"solicitação e recebimento distintos na fita; livro habilitado")
+
+
+def caso_capture_snapshot_falha():
+    """REST falha duas vezes e succeeds na terceira: tentativas gravadas,
+    livro só habilita com snapshot."""
+    outdir = pasta_exclusiva("capture-snapshot-falha")
+    tentativas = {"n": 0}
+
+    def snapshot_com_falhas():
+        tentativas["n"] += 1
+        if tentativas["n"] <= 2:
+            raise RuntimeError("REST fora do ar")
+        # Sucesso com luid à frente dos eventos: ponte determinística
+        return {"last_update_id": 600,
+                "bids": [["90000.00", "1.0"]], "asks": [["90001.00", "1.0"]]}
+
+    msgs = [msg_trade(1), msg_depth(501, 501)]
+    meta = rodar_captura_livro(outdir, [{"messages": msgs, "delay": 0.2}],
+                               segundos=8.0, fabrica_snapshot=snapshot_com_falhas)
+    fita = ler_fita(outdir)
+    dec = decisoes(fita)
+    if dec.count("snapshot_falhou") != 2:
+        return False, f"falhas de snapshot não gravadas: {dec}"
+    if not any(l["tipo"] == "snapshot" for l in fita):
+        return False, "snapshot final ausente"
+    if meta.get("falha"):
+        return False, f"captura não deveria falhar: {meta['falha']}"
+    quadros, rel, _ = rodar_replay(outdir / "fita-raw.jsonl")
+    if quadros[-1]["estado"]["estado"] != "valido":
+        return False, "livro não habilitado após snapshot bem-sucedido"
+    return True, "2 falhas + 1 sucesso gravados como tentativas; livro habilitado no fim"
+
+
+def caso_capture_snapshot_falha_total():
+    """REST sempre falha: captura sai com falha explícita, livro NUNCA é
+    habilitado e a fita registra as tentativas."""
+    outdir = pasta_exclusiva("capture-snapshot-falha-total")
+
+    def snapshot_sempre_falha():
+        raise RuntimeError("REST fora do ar")
+
+    msgs = [msg_trade(1)]
+    meta = rodar_captura_livro(outdir, [{"messages": msgs}], segundos=5.0,
+                               fabrica_snapshot=snapshot_sempre_falha)
+    if not meta.get("falha") or "não habilitado" not in meta["falha"]:
+        return False, f"falha esperada na captura: {meta.get('falha')}"
+    fita = ler_fita(outdir)
+    dec = decisoes(fita)
+    if dec.count("snapshot_falhou") != 3:
+        return False, f"3 tentativas esperadas: {dec}"
+    if any(l["tipo"] == "snapshot" for l in fita):
+        return False, "snapshot indevido sem REST sucesso"
+    quadros, rel, _ = rodar_replay(outdir / "fita-raw.jsonl")
+    if quadros[-1]["estado"]["estado"] != "ressincronizando":
+        return False, "livro habilitado sem snapshot!"
+    return True, "captura falhou explicitamente; 3 tentativas gravadas; livro nunca válido"
+
+
+def caso_capture_buffer_cheio():
+    """Estouro do buffer na inicialização reinicia o procedimento com
+    snapshot novo (nunca avança por cima do estouro)."""
+    outdir = pasta_exclusiva("capture-buffer-cheio")
+    chamadas = {"n": 0}
+
+    def snapshot_lento_primeiro():
+        chamadas["n"] += 1
+        if chamadas["n"] == 1:
+            time.sleep(2.0)  # lento: o buffer enche durante a busca
+        return {"last_update_id": 900,
+                "bids": [["90000.00", "1.0"]], "asks": [["90001.00", "1.0"]]}
+
+    msgs = [msg_depth(100 + i, 100 + i) for i in range(6)]  # 6 > buffer_max 5
+    meta = rodar_captura_livro(outdir, [{"messages": msgs, "delay": 0.15}],
+                               segundos=8.0, fabrica_snapshot=snapshot_lento_primeiro,
+                               buffer_max=5)
+    fita = ler_fita(outdir)
+    dec = decisoes(fita)
+    if "buffer_cheio" not in dec:
+        return False, f"estouro não registrado: {dec}"
+    if dec.count("snapshot_solicitado") < 2:
+        return False, f"procedimento não reiniciado: {dec}"
+    quadros, rel, _ = rodar_replay(outdir / "fita-raw.jsonl")
+    pi = rel.get("ponte_inicial") or {}
+    if pi.get("superados", 0) < 6:
+        return False, f"retidos não superados pelo snapshot novo: {pi}"
+    if quadros[-1]["estado"]["estado"] != "valido":
+        return False, f"livro não habilitado após reinício: {quadros[-1]['estado']}"
+    if quadros[-1]["melhor_compra"] is None:
+        return False, "livro sem níveis após reinício"
+    return True, "buffer cheio reiniciou o procedimento; snapshot novo superou os retidos"
+
+
+def caso_capture_reconexao_queda():
+    """Queda com reconexão: período inválido gravado, procedimento repetido
+    com snapshot novo; livro final vem do segundo snapshot."""
+    outdir = pasta_exclusiva("capture-reconexao-queda")
+    snap_ids = {"n": 0}
+
+    def snapshot_seq():
+        snap_ids["n"] += 1
+        return {"last_update_id": 100 * snap_ids["n"],  # 100, 200
+                "bids": [["90000.00", "1.0"]], "asks": [["90001.00", "1.0"]]}
+
+    conn1 = {"messages": [msg_trade(1, T0 + 300), msg_depth(101, 101, T0 + 400)],
+             "delay": 0.2, "queda_apos": 2}
+    conn2 = {"messages": [msg_trade(2, T0 + 2500), msg_depth(201, 201, T0 + 2600)],
+             "delay": 0.2}
+    meta = rodar_captura_livro(outdir, [conn1, conn2], segundos=8.0,
+                               fabrica_snapshot=snapshot_seq)
+    fita = ler_fita(outdir)
+    dec = decisoes(fita)
+    if "queda_de_conexao" not in dec or "reconectado" not in dec:
+        return False, f"decisões de queda/reconexão ausentes: {dec}"
+    if not any(l["tipo"] == "periodo_invalido" and l["motivo"] == "queda_de_conexao"
+               for l in fita):
+        return False, "período inválido da queda não gravado"
+    snaps = [l for l in fita if l["tipo"] == "snapshot"]
+    if len(snaps) < 2:
+        return False, f"snapshots inicial + reconexão ausentes: {len(snaps)}"
+    quadros, rel, _ = rodar_replay(outdir / "fita-raw.jsonl")
+    final = quadros[-1]
+    if final["estado"]["estado"] != "valido" or final["ultimo_update_id"] < 201:
+        return False, f"estado final errado: {final['estado']} uid {final['ultimo_update_id']}"
+    return True, "queda + reconexão gravadas; procedimento repetido; livro do 2º snapshot"
+
+
+# --- replay: ponte, quarentena atômica e snapshot inválido -----------------
+
+def caso_ponte_inicial():
+    outdir = pasta_exclusiva("ponte-inicial")
+    # Superados: eventos retidos com u <= lastUpdateId são descartados.
+    raw = gravar_fita(outdir, [
+        depth(50, 60, bids=[(P1, 1)]),
+        depth(61, 65, bids=[(P1, 2)]),
+        snap(70, [(P1, Q1)], [(P3, 400_000)]),
+        depth(71, 75, asks=[(P3, 500_000)]),
+    ])
+    quadros, rel, _ = rodar_replay(raw)
+    pi = rel.get("ponte_inicial") or {}
+    if pi.get("superados") != 2:
+        return False, f"superados pela ponte: {pi}"
+    if quadros[-1]["estado"]["estado"] != "valido":
+        return False, "livro inválido após ponte sem remanescentes"
+    # Ponte com remanescentes: retidos com u > lastUpdateId são aplicados.
+    # O preço do remanescente é MAIOR que P1 para virar melhor compra.
+    PB = 90_000_010_000  # 90000.01, acima de P1 (90000.00)
+    raw2 = outdir / "remanescentes.jsonl"
+    with open(raw2, "w", encoding="utf-8") as f:
+        for l in [depth(60, 65, bids=[(PB, 7)]),
+                  snap(62, [(P1, Q1)], [(P3, 400_000)]),
+                  depth(63, 68, bids=[(PB, 9)])]:
+            f.write(json.dumps(l) + "\n")
+    quadros2, rel2, _ = rodar_replay(raw2)
+    pi2 = rel2.get("ponte_inicial") or {}
+    if pi2.get("status") != "ok" or pi2.get("aplicados", 0) < 1:
+        return False, f"ponte com remanescentes falhou: {pi2}"
+    if quadros2[-1]["melhor_compra"] != [PB, 9]:
+        return False, f"remanescente não aplicado: {quadros2[-1]['melhor_compra']}"
+    return True, "ponte descarta superados e aplica remanescentes contínuos"
+
+
+def caso_ponte_falha():
+    outdir = pasta_exclusiva("ponte-falha")
+    raw = gravar_fita(outdir, [
+        depth(80, 85, bids=[(P1, 3)]),  # retido com U=80 > 55+1: perda entre
+        snap(55, [(P1, Q1)], [(P3, 400_000)]),  # snapshot e stream
+    ])
+    quadros, rel, _ = rodar_replay(raw)
+    pi = rel.get("ponte_inicial") or {}
+    if pi.get("status") != "falha":
+        return False, f"ponte deveria falhar: {pi}"
+    if quadros[-1]["estado"]["estado"] != "ressincronizando":
+        return False, f"livro deveria ficar ressincronizando: {quadros[-1]['estado']}"
+    if rel["diffs_aplicados"] != 0:
+        return False, "ponte parcial aplicada indevidamente"
+    return True, "ponte falha -> nada aplicado; livro ressincronizando (sem avanço por cima da perda)"
+
+
+def caso_quarentena_atomica():
+    outdir = pasta_exclusiva("quarentena-atomica")
+    depth_com_nivel_invalido = {
+        "tipo": "depth", "received_local_ms": T0 + 100,
+        "raw": {"e": "depthUpdate", "E": T0 + 100, "s": "BTCUSDT",
+                "U": 101, "u": 101,
+                "b": [[preco_str(P1), qtd_str(100_000)], ["abc", "1"]],
+                "a": []},
+    }
+    raw = gravar_fita(outdir, [
+        snap(100, [(P1, Q1)], [(P3, 400_000)]),
+        depth_com_nivel_invalido,  # um nível inválido quarentena o evento inteiro
+    ])
+    quadros, rel, _ = rodar_replay(raw)
+    if rel["eventos_invalidos"] != 1:
+        return False, f"evento inválido não quarentenado: {rel['eventos_invalidos']}"
+    if rel["diffs_aplicados"] != 0:
+        return False, "evento com nível inválido aplicado (livro parcial!)"
+    if quadros[-1]["melhor_compra"] != [P1, Q1]:
+        return False, "livro mudou com evento quarentenado"
+    return True, "nível inválido quarentena o evento inteiro; nada aplicado parcialmente"
+
+
+def caso_snapshot_invalido():
+    outdir = pasta_exclusiva("snapshot-invalido")
+    raw = outdir / "fita-raw.jsonl"
+    with open(raw, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"tipo": "snapshot", "received_local_ms": T0,
+                            "last_update_id": 100,
+                            "bids": [["abc", "1"]], "asks": [["90001.00", "1"]]}) + "\n")
+        f.write(json.dumps(depth(101, 101, bids=[(P1, 1)])) + "\n")
+    quadros, rel, _ = rodar_replay(raw)
+    if rel["linhas_invalidas"] < 1:
+        return False, f"snapshot inválido não contabilizado: {rel['linhas_invalidas']}"
+    if quadros[-1]["estado"]["estado"] != "ressincronizando":
+        return False, "livro habilitado com snapshot inválido"
+    return True, "snapshot inválido não habilita o livro; diffs ficam retidos"
+
+
+# ---------------------------------------------------------------------------
+# Verificador: grade independente + testes negativos dirigidos
+
+CHECK_LIVRO = BASE / "scripts" / "binance_livro_check.py"
+
+
+def rodar_check_livro(raw: Path, *extra):
+    import subprocess
+    return subprocess.run(
+        [sys.executable, str(CHECK_LIVRO), "--raw", str(raw), *extra],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+
+
+def fita_sintetica_check(outdir: Path) -> Path:
+    """Captura sintética mínima: snapshot + 10 diffs contínuos + metadados."""
+    linhas = [snap(100, [(P1, Q1), (P2, 300_000)], [(P3, 400_000)])]
+    for i in range(10):
+        linhas.append(depth(101 + i, 101 + i, bids=[(P2, 10_000 + i)], E=100 + i))
+    gravar_fita(outdir, linhas)
+    (outdir / "captura.json").write_text(json.dumps({
+        "mensagens": len(linhas), "snapshots": 1, "ressincronizacoes_ao_vivo": 0,
+        "duracao_ms": 2000, "quedas": []}), encoding="utf-8")
+    return outdir / "fita-raw.jsonl"
+
+
+def caso_verificador_grade_completa():
+    outdir = pasta_exclusiva("verificador-grade")
+    raw = fita_sintetica_check(outdir)
+    proc = rodar_check_livro(raw, "--quadros-every", "2")
+    verif = json.loads((outdir / "verificacao-livro.json").read_text(encoding="utf-8"))
+    if verif["veredito"] != "PASS":
+        return False, (f"esperava PASS na grade completa: {verif['veredito']} "
+                       f"{verif['divergencias'][:2]}")
+    if verif["quadros_esperados"] != verif["quadros_verificados"]:
+        return False, f"contagem: {verif['quadros_esperados']}/{verif['quadros_verificados']}"
+    return True, (f"grade independente conferida ({verif['quadros_esperados']} quadros), "
+                  f"PASS limpo")
+
+
+def _adulterar_quadros(outdir: Path, nome: str, fn) -> Path:
+    quadros = [json.loads(l) for l in
+               (outdir / "quadros-livro.jsonl").read_text(encoding="utf-8").splitlines()
+               if l.strip()]
+    fn(quadros)
+    path = outdir / nome
+    path.write_text("\n".join(json.dumps(q) for q in quadros) + "\n", encoding="utf-8")
+    return path
+
+
+def caso_verificador_omite_quadro():
+    outdir = pasta_exclusiva("verificador-omissao")
+    raw = fita_sintetica_check(outdir)
+    rodar_check_livro(raw, "--quadros-every", "2")
+    quadros = [json.loads(l) for l in
+               (outdir / "quadros-livro.jsonl").read_text(encoding="utf-8").splitlines()
+               if l.strip()]
+    if len(quadros) < 3:
+        return False, "poucos quadros para testar omissão"
+    adulterados = [q for q in quadros if q.get("tipo") != "relatorio"]
+    del adulterados[1]  # omite um quadro do meio
+    path = outdir / "quadros-omitidos.jsonl"
+    path.write_text("\n".join(json.dumps(q) for q in adulterados), encoding="utf-8")
+    proc = rodar_check_livro(raw, "--quadros", str(path))
+    verif = json.loads((outdir / "verificacao-livro.json").read_text(encoding="utf-8"))
+    items = [d["item"] for d in verif["divergencias"]]
+    if verif["veredito"] != "FAIL" or "grade.quantidade" not in items:
+        return False, f"omissão não detectada: {verif['veredito']} {items}"
+    return True, "omissão de quadro -> FAIL grade.quantidade"
+
+
+def caso_verificador_duplica_quadro():
+    outdir = pasta_exclusiva("verificador-duplicacao")
+    raw = fita_sintetica_check(outdir)
+    rodar_check_livro(raw, "--quadros-every", "2")
+    quadros = [json.loads(l) for l in
+               (outdir / "quadros-livro.jsonl").read_text(encoding="utf-8").splitlines()
+               if l.strip()]
+    adulterados = [q for q in quadros if q.get("tipo") != "relatorio"]
+    adulterados.insert(1, dict(adulterados[0]))  # duplica
+    path = outdir / "quadros-duplicados.jsonl"
+    path.write_text("\n".join(json.dumps(q) for q in adulterados), encoding="utf-8")
+    rodar_check_livro(raw, "--quadros", str(path))
+    verif = json.loads((outdir / "verificacao-livro.json").read_text(encoding="utf-8"))
+    items = [d["item"] for d in verif["divergencias"]]
+    if verif["veredito"] != "FAIL" or "grade.quantidade" not in items:
+        return False, f"duplicação não detectada: {verif['veredito']} {items}"
+    return True, "duplicação de quadro -> FAIL grade.quantidade"
+
+
+def caso_verificador_adultera_niveis():
+    outdir = pasta_exclusiva("verificador-adulteracao")
+    raw = fita_sintetica_check(outdir)
+    rodar_check_livro(raw, "--quadros-every", "2")
+    quadros = [json.loads(l) for l in
+               (outdir / "quadros-livro.jsonl").read_text(encoding="utf-8").splitlines()
+               if l.strip()]
+    for q in quadros:
+        if q.get("tipo") == "quadro" and q.get("bids"):
+            q["bids"][0][1] = q["bids"][0][1] + 1  # adultera quantidade de um nível
+            break
+    path = outdir / "quadros-adulterados.jsonl"
+    path.write_text("\n".join(json.dumps(q) for q in quadros), encoding="utf-8")
+    rodar_check_livro(raw, "--quadros", str(path))
+    verif = json.loads((outdir / "verificacao-livro.json").read_text(encoding="utf-8"))
+    items = [d["item"] for d in verif["divergencias"]]
+    if verif["veredito"] != "FAIL" or not any(i in items for i in ("bids", "profundidade")):
+        return False, f"adulteração de níveis não detectada: {verif['veredito']} {items}"
+    return True, "adulteração de nível -> FAIL na grade (níveis/totais)"
+
+
+def caso_verificador_metadados_ausentes():
+    outdir = pasta_exclusiva("verificador-meta-ausente")
+    raw = fita_sintetica_check(outdir)
+    (outdir / "captura.json").unlink()
+    rodar_check_livro(raw, "--quadros-every", "2")
+    verif = json.loads((outdir / "verificacao-livro.json").read_text(encoding="utf-8"))
+    items = [d["item"] for d in verif["divergencias"]]
+    if verif["veredito"] != "FAIL" or "metadados.ausentes" not in items:
+        return False, f"metadados ausentes não marcados: {verif['veredito']} {items}"
+    return True, "captura.json ausente -> FAIL metadados.ausentes (sessão sem evidência válida)"
+
+
+def caso_verificador_metadados_corrompidos():
+    outdir = pasta_exclusiva("verificador-meta-corrompido")
+    raw = fita_sintetica_check(outdir)
+    (outdir / "captura.json").write_text("{ json inválido !!!", encoding="utf-8")
+    rodar_check_livro(raw, "--quadros-every", "2")
+    verif = json.loads((outdir / "verificacao-livro.json").read_text(encoding="utf-8"))
+    items = [d["item"] for d in verif["divergencias"]]
+    if verif["veredito"] != "FAIL" or "metadados.corrompidos" not in items:
+        return False, f"metadados corrompidos não marcados: {verif['veredito']} {items}"
+    return True, "captura.json corrompido -> FAIL metadados.corrompidos"
+
+
 CASOS = [
     ("snapshot + diffs contínuos", caso_snapshot_e_diffs),
     ("remoção por quantidade zero", caso_remocao_por_zero),
@@ -282,6 +779,21 @@ CASOS = [
     ("sobreposição e dados antigos", caso_sobreposicao_e_dados_antigos),
     ("trades separados do livro", caso_trades_nao_tocam_o_livro),
     ("determinismo do replay", caso_determinismo),
+    ("ponte inicial por IDs", caso_ponte_inicial),
+    ("ponte falha sem avanço", caso_ponte_falha),
+    ("quarentena atômica do evento", caso_quarentena_atomica),
+    ("snapshot inválido não habilita", caso_snapshot_invalido),
+    ("captura: snapshot lento", caso_capture_snapshot_lento),
+    ("captura: falha e repetição do REST", caso_capture_snapshot_falha),
+    ("captura: REST sempre falho", caso_capture_snapshot_falha_total),
+    ("captura: buffer cheio reinicia", caso_capture_buffer_cheio),
+    ("captura: queda e reconexão", caso_capture_reconexao_queda),
+    ("verificador: grade completa", caso_verificador_grade_completa),
+    ("verificador: omissão de quadro", caso_verificador_omite_quadro),
+    ("verificador: duplicação de quadro", caso_verificador_duplica_quadro),
+    ("verificador: níveis adulterados", caso_verificador_adultera_niveis),
+    ("verificador: metadados ausentes", caso_verificador_metadados_ausentes),
+    ("verificador: metadados corrompidos", caso_verificador_metadados_corrompidos),
 ]
 
 
