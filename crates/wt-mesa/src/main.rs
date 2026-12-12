@@ -52,6 +52,28 @@ struct LinhaNegocio {
     conta: bool, // false = reenvio exato (entra na fita, fora do saldo/métrica)
 }
 
+/// Leitura pública ao vivo: o processo de captura gravado pelo procedimento
+/// oficial escreve a fita; a mesa lê (tail) com o MESMO motor — sem lógica
+/// paralela, sem evento futuro, sem credencial, sem ordem, sem sinal.
+struct VivoEstado {
+    dir: String,
+    remn: String, // sobra de linha incompleta do tail
+    byte: u64,    // offset já consumido do fita-raw.jsonl
+    acc: AcumuladorNegocios,
+    linha: usize,      // última linha alimentada (1-based)
+    child: Option<std::process::Child>,
+    inicio_ms: i64,
+    falho: bool,       // captura terminou com falha (sinalizado, bloqueia)
+    parado: bool,      // botão “parar ao vivo”
+}
+
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 struct SessaoCarregada {
     pasta: String,
     fita: Vec<Value>,
@@ -162,6 +184,7 @@ struct EstadoFeed {
     parar_em: Option<usize>, // pausa automática nesta linha (evidência)
     terminou: bool,
     ultimo_tick: Instant,
+    vivo: Option<VivoEstado>, // leitura pública ao vivo (explícita; replay é o padrão)
 }
 
 impl EstadoFeed {
@@ -183,6 +206,7 @@ impl EstadoFeed {
             parar_em: None,
             terminou: false,
             ultimo_tick: Instant::now(),
+            vivo: None,
         }
     }
 }
@@ -332,6 +356,103 @@ fn validar_sessao(fita: &[Value], meta: &Value) -> Vec<String> {
 /// Lê fita + metadados da pasta da sessão e monta a sessão carregada
 /// (negócios com agressor e saldo acumulado pré-computados pela ordem da
 /// gravação — saldo é função pura dos negócios até o ponto).
+/// Acumulador de negócios com as regras oficiais: agressor pela marca `m`,
+/// unidades exatas, reenvio EQUIVALENTE (preço/qtd/lado normalizados
+/// iguais) conta uma vez e mesmo `t` com conteúdo diferente é CONFLITO
+/// (bloqueio com motivo e linha). Compartilhado entre a carga do replay e
+/// a leitura ao vivo — mesma semântica nos dois caminhos.
+#[derive(Default)]
+struct AcumuladorNegocios {
+    // ID de negócio -> (preço, qtd, lado, primeira linha)
+    por_id: std::collections::HashMap<i64, (i64, u64, Option<bool>, usize)>,
+    sc: u64,
+    ss: u64,
+}
+
+impl AcumuladorNegocios {
+    fn novo() -> Self { Self::default() }
+
+    /// Processa uma linha da fita; devolve o negócio normalizado quando a
+    /// linha é um trade (não-trade devolve None). `linha` é 1-based.
+    fn acumular(&mut self, v: &Value, linha: usize,
+                bloqueios: &mut Vec<String>) -> Option<LinhaNegocio> {
+        if v.get("tipo").and_then(|t| t.as_str()) != Some("trade") {
+            return None;
+        }
+        let raw = match v.get("raw") {
+            Some(p) if p.is_object() => p.clone(),
+            Some(p) if p.is_string() => {
+                serde_json::from_str(p.as_str().unwrap_or("")).unwrap_or(Value::Null)
+            }
+            _ => Value::Null,
+        };
+        let t = raw.get("t").and_then(|x| x.as_i64());
+        let p_str = raw.get("p").and_then(|x| x.as_str()).unwrap_or("");
+        let q_str = raw.get("q").and_then(|x| x.as_str()).unwrap_or("");
+        let m = match raw.get("m") {
+            Some(Value::Bool(b)) => Some(*b),
+            _ => None,
+        };
+        let preco = parse_preco_micros(p_str).filter(|x| *x > 0);
+        let qtd = parse_qtd_sats(q_str).filter(|x| *x > 0);
+        let recep = v.get("received_local_ms").and_then(|x| x.as_i64());
+        if t.is_none() || preco.is_none() || qtd.is_none() || recep.is_none() {
+            let mut campos: Vec<&str> = Vec::new();
+            if t.is_none() { campos.push("t"); }
+            if preco.is_none() { campos.push("p"); }
+            if qtd.is_none() { campos.push("q"); }
+            if recep.is_none() { campos.push("received_local_ms"); }
+            bloqueios.push(format!(
+                "linha {}: negócio com campo numérico inválido ou ausente ({})",
+                linha, campos.join(", ")));
+        }
+        // Agressor OFICIAL pela marca `m`: nunca inferido por preço/cor.
+        let agressor = match m {
+            Some(true) => "sell",
+            Some(false) => "buy",
+            _ => "unknown",
+        };
+        let mut duplicata = false;
+        if let Some(tid) = t {
+            let novo = (preco.unwrap_or(0), qtd.unwrap_or(0), m);
+            match self.por_id.get(&tid).copied() {
+                Some((op, oq, om, primeira)) => {
+                    duplicata = true;
+                    if (op, oq, om) != novo {
+                        bloqueios.push(format!(
+                            "linha {}: negócio t={tid} conflita com linha {primeira}: \
+                             preço/quantidade/lado normalizados diferem \
+                             (mesmo ID, conteúdo diferente)",
+                            linha));
+                    }
+                }
+                None => {
+                    self.por_id.insert(tid, (novo.0, novo.1, novo.2, linha));
+                }
+            }
+        }
+        if !duplicata {
+            match agressor {
+                "buy" => self.sc += qtd.unwrap_or(0),
+                "sell" => self.ss += qtd.unwrap_or(0),
+                _ => {} // desconhecido: entra no volume, fora do saldo
+            }
+        }
+        Some(LinhaNegocio {
+            linha: linha as u64,
+            t: t.unwrap_or(0),
+            preco_micros: preco.unwrap_or(0),
+            qtd_sats: qtd.unwrap_or(0),
+            agressor,
+            e_ms: raw.get("E").and_then(|x| x.as_i64()),
+            recep_ms: recep.unwrap_or(0),
+            saldo_compra_sats: self.sc,
+            saldo_venda_sats: self.ss,
+            conta: !duplicata,
+        })
+    }
+}
+
 fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String> {
     let dir = std::path::Path::new(pasta);
     let arq_fita = dir.join("fita-raw.jsonl");
@@ -356,96 +477,17 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
     // Campos numéricos inválidos ou ausentes na gravação bloqueiam a sessão:
     // não se exibe cotação nem saldo a partir de dado malformado.
     let mut negocios = Vec::new();
-    let mut sc = 0u64;
-    let mut ss = 0u64;
+    let mut acc = AcumuladorNegocios::novo();
     let mut max_hora_ms: i64 = 0;
-    // Um registro por ID de negócio `t`: reenvio EQUIVALENTE (preço,
-    // quantidade e lado normalizados iguais) conta uma vez; mesmo `t` com
-    // conteúdo diferente é CONFLITO e bloqueia a sessão antes de exibir.
-    let mut por_id:
-        std::collections::HashMap<i64, (i64, u64, Option<bool>, usize)> =
-        std::collections::HashMap::new();
     for (n, v) in fita.iter().enumerate() {
         if let Some(h) = hora_linha(v) {
             if h > max_hora_ms {
                 max_hora_ms = h;
             }
         }
-        if v.get("tipo").and_then(|t| t.as_str()) != Some("trade") {
-            continue;
+        if let Some(nrow) = acc.acumular(v, n + 1, &mut bloqueios) {
+            negocios.push(nrow);
         }
-        let raw = match v.get("raw") {
-            Some(p) if p.is_object() => p.clone(),
-            Some(p) if p.is_string() => serde_json::from_str(p.as_str().unwrap_or("")).unwrap_or(Value::Null),
-            _ => Value::Null,
-        };
-        let t = raw.get("t").and_then(|x| x.as_i64());
-        let p_str = raw.get("p").and_then(|x| x.as_str()).unwrap_or("");
-        let q_str = raw.get("q").and_then(|x| x.as_str()).unwrap_or("");
-        let m = match raw.get("m") {
-            Some(Value::Bool(b)) => Some(*b),
-            _ => None,
-        };
-        let preco = parse_preco_micros(p_str).filter(|x| *x > 0);
-        let qtd = parse_qtd_sats(q_str).filter(|x| *x > 0);
-        let recep = v.get("received_local_ms").and_then(|x| x.as_i64());
-        if t.is_none() || preco.is_none() || qtd.is_none() || recep.is_none() {
-            let mut campos: Vec<&str> = Vec::new();
-            if t.is_none() { campos.push("t"); }
-            if preco.is_none() { campos.push("p"); }
-            if qtd.is_none() { campos.push("q"); }
-            if recep.is_none() { campos.push("received_local_ms"); }
-            bloqueios.push(format!(
-                "linha {}: negócio com campo numérico inválido ou ausente ({})",
-                n + 1, campos.join(", ")));
-        }
-        // Agressor OFICIAL pela marca `m`: nunca inferido por preço/cor.
-        let agressor = match m {
-            Some(true) => "sell",
-            Some(false) => "buy",
-            _ => "unknown",
-        };
-        // Reenvio equivalente do mesmo `t`: entra na fita, mas não soma
-        // saldo. Mesmo `t` com preço/quantidade/lado normalizados diferentes
-        // é conflito: bloqueia com motivo e linha (não conta, não exibe).
-        let mut duplicata = false;
-        if let Some(tid) = t {
-            let novo = (preco.unwrap_or(0), qtd.unwrap_or(0), m);
-            match por_id.get(&tid).copied() {
-                Some((op, oq, om, primeira)) => {
-                    duplicata = true;
-                    if (op, oq, om) != novo {
-                        bloqueios.push(format!(
-                            "linha {}: negócio t={tid} conflita com linha {primeira}: \
-                             preço/quantidade/lado normalizados diferem \
-                             (mesmo ID, conteúdo diferente)",
-                            n + 1));
-                    }
-                }
-                None => {
-                    por_id.insert(tid, (novo.0, novo.1, novo.2, n + 1));
-                }
-            }
-        }
-        if !duplicata {
-            match agressor {
-                "buy" => sc += qtd.unwrap_or(0),
-                "sell" => ss += qtd.unwrap_or(0),
-                _ => {} // desconhecido: entra no volume, fora do saldo
-            }
-        }
-        negocios.push(LinhaNegocio {
-            linha: (n + 1) as u64,
-            t: t.unwrap_or(0),
-            preco_micros: preco.unwrap_or(0),
-            qtd_sats: qtd.unwrap_or(0),
-            agressor,
-            e_ms: raw.get("E").and_then(|x| x.as_i64()),
-            recep_ms: recep.unwrap_or(0),
-            saldo_compra_sats: sc,
-            saldo_venda_sats: ss,
-            conta: !duplicata,
-        });
     }
     let origem = meta.get("fonte_dados").and_then(|x| x.as_str()).unwrap_or("origem não registrada").to_string();
     let simbolo = meta.get("simbolo").and_then(|x| x.as_str()).unwrap_or("?").to_string();
@@ -467,10 +509,32 @@ fn estado_json(st: &EstadoFeed) -> Value {
         return json!({
             "bloqueado": !st.bloqueios.is_empty(),
             "motivos": st.bloqueios,
+            "ao_vivo": st.vivo.is_some(),
+            "aviso_ao_vivo": "",
+            "carga_requisitada": st.carga_requisitada,
             "sessao": null,
         });
     };
-    let quadro = st.replay.quadro(0, st.pos as u64);
+    let mut quadro = st.replay.quadro(0, st.pos as u64);
+    // Ao vivo: idade REAL (relógio de parede − último evento processado).
+    // Livro inválido ou desatualizado continua sendo mostrado como tal
+    // (estado/idade do motor), nunca como atual.
+    let ao_vivo = st.vivo.is_some();
+    let mut aviso_vivo = String::new();
+    if ao_vivo {
+        if let Some(inst) = st.instante_ms {
+            let idade = wall_ms().saturating_sub(inst);
+            quadro["idade_recepcao_ms"] = json!(idade);
+            quadro["idade_bolsa_ms"] = json!(idade);
+            quadro["fase"] = json!("ao_vivo");
+            if idade > 15_000 {
+                aviso_vivo = format!(
+                    "sem eventos há {} s (possível desconexão); \
+                     idade real exibida; nada exibido como atual sem estado",
+                    idade / 1000);
+            }
+        }
+    }
     let total = sessao.fita.len();
     // Relógio EXIBIDO = instante do último evento processado (o relógio do
     // agendador, `tempo_replay_ms`, nunca aparece na tela nem nos indicadores).
@@ -569,6 +633,8 @@ fn estado_json(st: &EstadoFeed) -> Value {
     json!({
         "bloqueado": false,
         "motivos": [],
+        "ao_vivo": ao_vivo,
+        "aviso_ao_vivo": aviso_vivo,
         "sessao": {
             "pasta": sessao.pasta,
             "simbolo": sessao.simbolo,
@@ -686,7 +752,9 @@ fn pode_processar(st: &EstadoFeed) -> bool {
 /// Um tick do feed: avança o relógio virtual conforme o pacing e processa
 /// eventos em ordem. Separado da thread para testes dirigidos.
 fn tick(st: &mut EstadoFeed, agora: Instant) {
-    if st.sessao.is_none() || st.terminou {
+    // no ao vivo, “terminou” é transitório (a fita cresce a cada poll);
+    // só encerra o tick quando não há leitura viva.
+    if st.sessao.is_none() || (st.terminou && st.vivo.is_none()) {
         st.ultimo_tick = agora;
         return;
     }
@@ -716,13 +784,153 @@ fn tick(st: &mut EstadoFeed, agora: Instant) {
     }
 }
 
-/// Thread de feed: chama tick a cada 25 ms.
+/// Thread de feed: chama tick a cada 25 ms; com leitura ao vivo ativa,
+/// faz o tail da fita do processo de captura antes do tick.
 fn thread_feed(estado: Arc<Mutex<EstadoFeed>>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(25));
         let mut st = estado.lock().unwrap();
+        if st.vivo.is_some() {
+            vivo_tail(&mut st);
+        }
         tick(&mut st, Instant::now());
     });
+}
+
+/// Alimenta o estado com uma linha nova da captura ao vivo (mesmo motor:
+/// normalização do acumulador + replay). Sem validação de fim_coleta: a
+/// sessão ao vivo não termina enquanto a captura rodar.
+fn vivo_alimentar(st: &mut EstadoFeed, v: Value, linha: usize) {
+    let dir = st.vivo.as_ref().map(|x| x.dir.clone()).unwrap_or_default();
+    let sessao = st.sessao.get_or_insert_with(|| SessaoCarregada {
+        pasta: dir,
+        fita: Vec::new(),
+        negocios: Vec::new(),
+        meta: Value::Null,
+        origem: "Binance Spot ao vivo (dados públicos; sem conta, sem sinal)".into(),
+        simbolo: "BTCUSDT".into(),
+        max_hora_ms: 0,
+    });
+    if let Some(h) = hora_linha(&v) {
+        if h > sessao.max_hora_ms {
+            sessao.max_hora_ms = h;
+        }
+    }
+    let Some(vivo) = st.vivo.as_mut() else { return };
+    if let Some(nrow) = vivo.acc.acumular(&v, linha, &mut st.bloqueios) {
+        sessao.negocios.push(nrow);
+    }
+    sessao.fita.push(v);
+    // a fita viva voltou a crescer: o fim é transitório
+    st.terminou = false;
+    vivo.linha = vivo.linha.max(linha);
+}
+
+/// Tail da fita do processo de captura + sinalização de falha.
+fn vivo_tail(st: &mut EstadoFeed) {
+    let Some(vivo) = st.vivo.as_mut() else { return };
+    // Falha da captura: sinaliza e bloqueia — nada é exibido como atual.
+    if !vivo.falho && !vivo.parado {
+        if let Some(child) = vivo.child.as_mut() {
+            if let Ok(Some(status)) = child.try_wait() {
+                vivo.falho = true;
+                if !status.success() {
+                    st.bloqueios.push(format!(
+                        "captura ao vivo encerrou com falha (código {}); \
+                         leitura parada, nada exibido como atual",
+                        status.code().unwrap_or(-1)));
+                }
+            }
+        }
+    }
+    if vivo.parado {
+        return;
+    }
+    let (dir, remn, linha0, byte0) = {
+        let v = vivo;
+        (v.dir.clone(), v.remn.clone(), v.linha, v.byte)
+    };
+    use std::io::{Read, Seek, SeekFrom};
+    let arq = std::path::Path::new(&dir).join("fita-raw.jsonl");
+    // Lê só o que é NOVO: offset byte a offset byte (reler o arquivo
+    // inteiro duplicaria linhas na fita da sessão).
+    let texto = std::fs::File::open(&arq)
+        .and_then(|mut f| {
+            let tam = f.metadata().map(|m| m.len()).unwrap_or(0);
+            f.seek(SeekFrom::Start(byte0.min(tam)))?;
+            let mut t = String::new();
+            f.read_to_string(&mut t)?;
+            Ok(t)
+        })
+        .unwrap_or_default();
+    if texto.is_empty() {
+        return;
+    }
+    let novo = format!("{remn}{texto}");
+    let mut partes = novo.split('\n');
+    // última parcela sem \n fica para a próxima leitura
+    let resto = partes.next_back().unwrap_or("").to_string();
+    let mut pend: Vec<(usize, Value)> = Vec::new();
+    let mut linha = linha0;
+    for lin in partes {
+        if lin.trim().is_empty() {
+            continue;
+        }
+        linha += 1;
+        if let Ok(v) = serde_json::from_str::<Value>(lin) {
+            pend.push((linha, v));
+        }
+    }
+    let resto_len = resto.len() as u64;
+    if let Some(v) = st.vivo.as_mut() {
+        v.remn = resto;
+        v.linha = linha;
+        // offset = o que já era consumido + bytes novos menos a sobra
+        v.byte = byte0 + texto.len() as u64 - resto_len;
+    }
+    for (n, v) in pend {
+        vivo_alimentar(st, v, n);
+    }
+    // Silêncio: informativo via estado_json (aviso_ao_vivo); o estado/idade
+    // do motor já mostra livro inválido ou desatualizado como tal.
+}
+
+/// Inicia a captura pública (processo filho, sem credencial) e passa a
+/// ler a fita gravada por ela. `--ao-vivo` é explícito: sem a flag, a
+/// mesa segue somente replay.
+fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64) -> Result<(), String> {
+    if st.vivo.is_some() {
+        return Ok(());
+    }
+    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent().and_then(|p| p.parent()).map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let pasta: String = match pasta {
+        Some(p) => p.to_string(),
+        None => raiz.join("data").join("binance")
+            .join(format!("ao-vivo-{}", wall_ms()))
+            .to_string_lossy().into_owned(),
+    };
+    let script = raiz.join("scripts").join("binance_livro_capture.py");
+    let child = std::process::Command::new("python")
+        .arg(script)
+        .arg("--outdir").arg(&pasta)
+        .arg("--seconds").arg(format!("{duracao_s}"))
+        .spawn()
+        .map_err(|e| format!("falha ao iniciar captura ao vivo: {e}"))?;
+    st.velocidade_pct = 100; // ao vivo: tempo real (1×)
+    st.vivo = Some(VivoEstado {
+        dir: pasta.clone(),
+        remn: String::new(),
+        byte: 0,
+        acc: AcumuladorNegocios::novo(),
+        linha: 0,
+        child: Some(child),
+        inicio_ms: wall_ms(),
+        falho: false,
+        parado: false,
+    });
+    Ok(())
 }
 
 // ---- comandos Tauri ---------------------------------------------------------
@@ -832,10 +1040,26 @@ fn mesa_passo(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
 /// (--auto-troca INVALIDA,VALIDA) para verificar válida→inválida→válida
 /// na janela com o handler real do botão.
 fn mesa_config(auto: tauri::State<'_, Option<(String, String)>>,
-               visao: tauri::State<'_, String>) -> Value {
+               visao: tauri::State<'_, String>,
+               ao_vivo: tauri::State<'_, bool>) -> Value {
     let v = auto.inner().clone();
     json!({ "auto_troca": v.map(|(a, b)| json!([a, b])),
-            "visao": visao.inner().clone() })
+            "visao": visao.inner().clone(),
+            "ao_vivo": *ao_vivo })
+}
+
+#[tauri::command]
+/// Para a leitura ao vivo (mata o processo de captura; a fita gravada é
+/// preservada). O replay nunca é afetado por este comando.
+fn mesa_ao_vivo_parar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
+    let mut st = estado.lock().unwrap();
+    if let Some(v) = st.vivo.as_mut() {
+        v.parado = true;
+        if let Some(mut c) = v.child.take() {
+            let _ = c.kill();
+        }
+    }
+    json!({ "ok": true })
 }
 
 #[tauri::command]
@@ -957,10 +1181,63 @@ fn modo_verificar(args: &[String]) -> ! {
     std::process::exit(0);
 }
 
+/// Modo headless de reconciliação: processa TODA a fita pelo caminho
+/// ao vivo (mesmo acumulador + mesmo replay) e imprime o resumo final.
+/// Comparar com `verificar` (caminho replay) nos mesmos eventos.
+fn modo_vivo(args: &[String]) -> ! {
+    let mut pasta = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--pasta" => { i += 1; pasta = args.get(i).cloned(); }
+            other => { eprintln!("vivo: argumento desconhecido: {other}"); std::process::exit(2); }
+        }
+        i += 1;
+    }
+    let pasta = pasta.unwrap_or_else(|| { eprintln!("vivo: --pasta obrigatório"); std::process::exit(2); });
+    let mut st = EstadoFeed::novo();
+    st.vivo = Some(VivoEstado {
+        dir: pasta.clone(), remn: String::new(), byte: 0,
+        acc: AcumuladorNegocios::novo(), linha: 0,
+        child: None, inicio_ms: wall_ms(), falho: true, parado: true,
+    });
+    let texto = std::fs::read_to_string(std::path::Path::new(&pasta).join("fita-raw.jsonl"))
+        .unwrap_or_else(|e| { eprintln!("vivo: {e}"); std::process::exit(1); });
+    for lin in texto.lines() {
+        if lin.trim().is_empty() { continue; }
+        st.vivo.as_mut().unwrap().linha += 1;
+        let n = st.vivo.as_ref().unwrap().linha;
+        if let Ok(v) = serde_json::from_str::<Value>(lin) {
+            vivo_alimentar(&mut st, v, n);
+        }
+    }
+    while processar_proxima(&mut st) {}
+    let vwap = if st.metricas.vwap_den > 0 {
+        Value::String((st.metricas.vwap_num / st.metricas.vwap_den).to_string())
+    } else {
+        Value::Null
+    };
+    let (sc, ss) = st.vivo.as_ref()
+        .map(|v| (v.acc.sc, v.acc.ss)).unwrap_or((0, 0));
+    println!("{}", json!({
+        "pasta": pasta,
+        "linhas": st.pos,
+        "negocios_contados": st.metricas.n_contados,
+        "saldo_compra_sats": sc,
+        "saldo_venda_sats": ss,
+        "vwap_micros": vwap,
+        "bloqueios": st.bloqueios,
+    }));
+    std::process::exit(0);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|s| s.as_str()) == Some("verificar") {
         modo_verificar(&args[1..]);
+    }
+    if args.first().map(|s| s.as_str()) == Some("vivo") {
+        modo_vivo(&args[1..]);
     }
     // Auto-load opcional: wt-mesa --carregar PASTA abre já com a sessão
     // carregada (demonstração e evidência visual; o portão vale igual).
@@ -979,6 +1256,15 @@ fn main() {
         .unwrap_or_else(|| "tabelas".to_string());
     // Troca automática na janela (verificação válida→inválida→válida):
     // a UI dispara o handler real do botão nos dois passos.
+    // Leitura pública ao vivo: EXPLÍCITA (--ao-vivo). Sem a flag, a mesa
+    // segue somente replay. --duracao passa o orçamento ao capturador.
+    let ao_vivo = args.iter().any(|a| a == "--ao-vivo");
+    let duracao_vivo: f64 = args.iter().position(|a| a == "--duracao")
+        .and_then(|i| args.get(i + 1).cloned())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(90.0);
+    let pasta_vivo: Option<String> = args.iter().position(|a| a == "--pasta-ao-vivo")
+        .and_then(|i| args.get(i + 1).cloned());
     let auto_troca: Option<(String, String)> = args
         .iter().position(|a| a == "--auto-troca")
         .and_then(|i| args.get(i + 1).cloned())
@@ -990,7 +1276,9 @@ fn main() {
         .filter(|(a, b)| !a.is_empty() && !b.is_empty());
 
     let estado = Arc::new(Mutex::new(EstadoFeed::novo()));
-    if auto.is_some() {
+    if auto.is_some() || ao_vivo {
+        // ao vivo: a auto-carga da UI (pasta padrão) não pode sobrescrever
+        // a sessão de leitura pública.
         estado.lock().unwrap().carga_requisitada = true;
     }
     if let Some(v) = vel {
@@ -1000,6 +1288,12 @@ fn main() {
         estado.lock().unwrap().parar_em = Some(p);
     }
     thread_feed(estado.clone());
+    if ao_vivo {
+        let mut st = estado.lock().unwrap();
+        if let Err(e) = vivo_iniciar(&mut st, pasta_vivo.as_deref(), duracao_vivo) {
+            eprintln!("wt-mesa: {e}");
+        }
+    }
 
     let auto_load = auto.clone();
     let estado_setup = estado.clone();
@@ -1014,6 +1308,7 @@ fn main() {
         })
         .manage(auto_troca)
         .manage(visao)
+        .manage(ao_vivo)
         .invoke_handler(tauri::generate_handler![
             mesa_carregar,
             mesa_estado,
@@ -1022,6 +1317,7 @@ fn main() {
             mesa_passo,
             mesa_velocidade,
             mesa_config,
+            mesa_ao_vivo_parar,
         ])
         .run(tauri::generate_context!())
         .expect("wt-mesa: executar");
@@ -1377,6 +1673,51 @@ mod testes {
         assert_eq!(st.metricas.vwap_serie[2].0, 2600);
         let e = estado_json(&st);
         assert_eq!(e["metricas"]["vwap_serie"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn caminho_ao_vivo_igual_ao_replay() {
+        // A leitura ao vivo usa o MESMO acumulador e o MESMO replay: nos
+        // mesmos eventos, saldo/VWAP/contados/bloqueios são idênticos.
+        let dir = sessao_sintetica("vivo-vs-replay", &[
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.10000000", Some(false)),
+            trade(2, 1600, "90001.00", "0.05000000", Some(true)),
+            trade(2, 1700, "90001.00", "0.05000000", Some(true)), // reenvio equivalente
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let mut st_r = EstadoFeed::novo();
+        carregar_no_estado(&mut st_r, dir.to_str().unwrap()).unwrap();
+        while processar_proxima(&mut st_r) {}
+
+        let mut st_v = EstadoFeed::novo();
+        st_v.vivo = Some(VivoEstado {
+            dir: dir.to_str().unwrap().to_string(),
+            remn: String::new(),
+            byte: 0,
+            acc: AcumuladorNegocios::novo(),
+            linha: 0, child: None, inicio_ms: 0, falho: true, parado: true,
+        });
+        let texto = std::fs::read_to_string(dir.join("fita-raw.jsonl")).unwrap();
+        for lin in texto.lines() {
+            if lin.trim().is_empty() { continue; }
+            st_v.vivo.as_mut().unwrap().linha += 1;
+            let n = st_v.vivo.as_ref().unwrap().linha;
+            if let Ok(v) = serde_json::from_str::<Value>(lin) {
+                vivo_alimentar(&mut st_v, v, n);
+            }
+        }
+        while processar_proxima(&mut st_v) {}
+
+        assert_eq!(st_r.metricas.n_contados, st_v.metricas.n_contados);
+        assert_eq!(st_r.metricas.vwap_num, st_v.metricas.vwap_num);
+        assert_eq!(st_r.metricas.vwap_den, st_v.metricas.vwap_den);
+        let ur = st_r.sessao.as_ref().unwrap().negocios.last().unwrap();
+        let uv = st_v.sessao.as_ref().unwrap().negocios.last().unwrap();
+        assert_eq!(ur.saldo_compra_sats, uv.saldo_compra_sats);
+        assert_eq!(ur.saldo_venda_sats, uv.saldo_venda_sats);
+        assert_eq!(st_r.bloqueios, st_v.bloqueios);
+        assert_eq!(ur.conta, uv.conta);
     }
 
     #[test]

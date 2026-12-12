@@ -263,6 +263,44 @@ agressor, horários e ids vêm da fita.
   (980×720 rolado até os três gráficos, controles intactos, estado
   válido 3006/3006 −5,50232 BTC).
 
+## Primeiro marco de leitura pública ao vivo
+
+- **Modo explícito**: `wt-mesa --ao-vivo [--duracao S] [--pasta-ao-vivo DIR]`.
+  Sem a flag, a mesa segue **somente replay** (padrão). A captura pública
+  usa o procedimento oficial já auditado
+  (`scripts/binance_livro_capture.py`: snapshot REST + stream, ponte de
+  update IDs, ressinc com snapshot novo); a mesa faz tail da fita gravada
+  com o MESMO motor (`AcumuladorNegocios` + `ReplaySessao`), sem lógica
+  paralela, sem credencial, sem ordem, sem sinal, sem conta.
+- **Janela**: chip de modo “AO VIVO — dados públicos”, origem/símbolo da
+  sessão viva, botão “parar ao vivo”, velocidade 1× (tempo real), idade
+  REAL (relógio de parede − último evento processado) e aviso não
+  bloqueante “sem eventos há X s”. Falha do processo de captura bloqueia
+  (nada exibido como atual); livro inválido/desatualizado continua sendo
+  mostrado como tal (estado/idade do motor). Estados vazios claros
+  (“sem velas processadas ainda” etc.).
+- **Reconciliação vivo × replay nos mesmos eventos**: `wt-mesa vivo
+  --pasta DIR` (caminho ao vivo, headless) vs `wt-mesa verificar --pasta
+  DIR` (caminho replay). Captura pública de ~90 s
+  (`data/binance/ao-vivo-1797111125639`): 3680 linhas e 2801 negócios nos
+  dois caminhos; VWAP final 47908752158 micros (47.908,75 USDT) idêntico;
+  estado válido. Captura anterior de ~75 s idêntica (1507/789, 47876134084).
+- **Testes controlados** (`scripts/binance_ao_vivo_testes.py`, conexões
+  falsas, sem rede): queda + lacuna de U + ressinc com snapshot novo
+  (período inválido gravado; replay com ressinc e estado final válido);
+  silêncio final sinalizado em `captura.json`; reconciliação controlada
+  vivo × replay. **3/3**. Unit **20/20** (inclui caminho vivo = replay);
+  regressões wt-core 11 blocos, livro 31/31, negócios 16/16, mesa 11/11.
+- **Evidência** (área cliente): `mesa-evidencia/ao-vivo-janela-r6.png`
+  (abertura, estado claro “ressincronizando (sem snapshot)” + aviso de
+  silêncio) e `ao-vivo-janela2-r6.png` (livro válido ao vivo, idade real
+  1,3 s, saldo −1,34827 BTC/2419 negócios, candles+VWAP, volume/saldo e
+  perfil com dados públicos reais).
+- **O que foi real, o que foi simulado**: real = as duas capturas públicas
+  acima (Binance, dados públicos) e os números reconciliados; simulado =
+  queda/lacuna/silêncio dos testes controlados (conexões falsas), nunca
+  contra a Binance.
+
 ## Limitações desta fatia
 
 - Somente replay gravado; leitura ao vivo e histórico não estão aqui.

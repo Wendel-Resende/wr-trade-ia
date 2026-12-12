@@ -98,7 +98,7 @@
 </head>
 <body>
 <header>
-  <h1>WR Trade IA · Mesa de Replay <span class="chip">(somente replay, offline — sem conta, sem sinal)</span></h1>
+  <h1>WR Trade IA · Mesa <span class="chip" id="chip-modo">(somente replay, offline — sem conta, sem sinal)</span></h1>
   <span class="chip">sessão <b id="pasta">—</b></span>
   <span class="chip">origem <b id="origem">—</b></span>
   <span class="chip">símbolo <b id="simbolo">—</b></span>
@@ -110,6 +110,7 @@
   <span class="chip">negócios <b id="ultneg">—</b></span>
   <span class="chip">bolsa <b id="bolsa">—</b></span>
   <span class="chip">saldo líquido <b id="saldo">—</b></span>
+  <span class="chip" id="chip-aviso" style="display:none"></span>
 </header>
 <div class="toolbar">
   <input type="text" id="inp-pasta" value="data/binance/livro-20261212T151902Z"
@@ -125,6 +126,8 @@
     <option value="5000">50×</option>
     <option value="10000">100×</option>
   </select>
+  <button id="btn-vivo" class="warn" style="display:none" 
+          title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
   <button id="btn-tab" class="primary">tabelas</button>
   <button id="btn-graf">gráficos</button>
 </div>
@@ -305,6 +308,15 @@ async function atualizar() {
       ? "—" : `${q.ultimos_negocios_ms} ms`;
     $("bolsa").textContent = q.idade_bolsa_ms === null || q.idade_bolsa_ms === undefined
       ? "—" : `${q.idade_bolsa_ms} ms`;
+    // Modo explícito: replay (padrão) ou leitura pública ao vivo.
+    $("chip-modo").textContent = e.ao_vivo
+      ? "AO VIVO — dados públicos (sem conta, sem sinal)"
+      : "(somente replay, offline — sem conta, sem sinal)";
+    const av = $("chip-aviso");
+    if (av) {
+      av.style.display = e.aviso_ao_vivo ? "" : "none";
+      av.textContent = e.aviso_ao_vivo || "";
+    }
     const sal = e.saldo || {};
     const sb = $("saldo");
     sb.textContent = sal.liquido_btc === undefined ? "—"
@@ -536,6 +548,12 @@ setInterval(atualizar, 150);
   try {
     if (!window.__TAURI__) return;
     const cfg = await invoke("mesa_config");
+    if (cfg && cfg.ao_vivo) {
+      $("btn-vivo").style.display = "";
+      $("btn-vivo").onclick = async () => {
+        await invoke("mesa_ao_vivo_parar");
+      };
+    }
     if (cfg && cfg.visao === "graficos") {
       setVisao("graficos");
       // janela estreita: leva os gráficos para a visão ao abrir
