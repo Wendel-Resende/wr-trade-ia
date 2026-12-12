@@ -81,21 +81,24 @@ struct Ponte {
 }
 
 fn bridging(livro: &mut Livro, hold: &mut Vec<serde_json::Value>,
-            luid: u64, snapshot_linha: u64, u_primeiro_sessao: Option<u64>,
-            ponte: &mut Ponte) {
+            luid: u64, snapshot_linha: u64, ponte: &mut Ponte,
+            ultima_depth_valida_recepcao: &mut Option<i64>) {
     ponte.retidos = hold.len();
     ponte.snapshot_linha = snapshot_linha;
     // Passo 3 oficial: se o lastUpdateId do snapshot é estritamente menor que
-    // o U do PRIMEIRO evento do PROCEDIMENTO (da sessão), o snapshot é mais
-    // antigo que o início do fluxo -> repetir (nada é aplicado; a captura
-    // solicita snapshot novo). Global de propósito: o caso degenerado
-    // u == lastUpdateId pode ocorrer em qualquer ciclo, e a continuidade de
-    // cada ciclo é verificada pela pré-checagem abaixo.
-    if let Some(uf) = u_primeiro_sessao {
+    // o U do PRIMEIRO evento do PROCEDIMENTO ATUAL (ciclo de retenção), o
+    // snapshot é mais antigo que o início do fluxo -> repetir (nada é
+    // aplicado; a captura solicita snapshot novo). Ao reconectar, a
+    // referência é a do NOVO procedimento (docs oficiais, "restart"): a
+    // captura reinicia o buffer, então o primeiro evento retido do ciclo é a
+    // referência — não um registro global da sessão.
+    let u_primeiro_ciclo = hold.first()
+        .and_then(|v| v.get("raw_U").and_then(|x| x.as_u64()));
+    if let Some(uf) = u_primeiro_ciclo {
         if luid < uf {
             ponte.status = "falha";
             ponte.motivo = Some("snapshot_antigo_vs_buffer");
-            livro.invalidar("ponte_falha: snapshot mais antigo que o primeiro evento do procedimento");
+            livro.invalidar("ponte_falha: snapshot mais antigo que o primeiro evento do ciclo");
             hold.clear();
             return;
         }
@@ -158,6 +161,9 @@ fn bridging(livro: &mut Livro, hold: &mut Vec<serde_json::Value>,
                                                diff.event_ms, linha));
                     }
                     ponte.aplicados += 1;
+                    // idade de profundidade: diff aplicado pela ponte também
+                    // renova (recepção do evento retido, não a do snapshot).
+                    *ultima_depth_valida_recepcao = Some(recebido);
                 } else {
                     // lacuna interna no buffer retido: ponte falha,
                     // nada parcial é aplicado como válido.
@@ -166,7 +172,15 @@ fn bridging(livro: &mut Livro, hold: &mut Vec<serde_json::Value>,
                     break;
                 }
             }
-            None => { /* evento inválido na ponte: quarentena inteira */ }
+            None => {
+                // diff inválido no buffer retido: a sequência não pode ser
+                // provada -> ponte falha; diff inválido NÃO confirma ponte.
+                ponte.status = "falha";
+                ponte.motivo = Some("diff_invalido_na_ponte");
+                livro.invalidar("ponte_falha: diff inválido no buffer retido");
+                hold.clear();
+                return;
+            }
         }
     }
     hold.clear();
@@ -230,7 +244,6 @@ fn main() {
     let mut livro = Livro::novo();
     let mut hold: Vec<serde_json::Value> = Vec::new(); // retidos do ciclo de sync atual
     let mut em_ciclo = false; // ciclo de sincronização aberto (snapshot_solicitado)
-    let mut u_primeiro_sessao: Option<u64> = None; // passo 3 oficial (global)
     let mut snapshots_vistos = 0u64;
     let mut ponte_inicial: Option<Ponte> = None;
     let mut pontes_falha = 0u64;
@@ -299,7 +312,8 @@ fn main() {
                                                 primeiro: None, snapshot_linha: (n + 1) as u64 };
                         let antes = livro.resincronizacoes;
                         bridging(&mut livro, &mut hold, snap.last_update_id,
-                                 (n + 1) as u64, u_primeiro_sessao, &mut ponte);
+                                 (n + 1) as u64, &mut ponte,
+                                 &mut ultima_depth_valida_recepcao);
                         let falhou = ponte.status == "falha"
                             || livro.resincronizacoes > antes;
                         if snapshots_vistos == 1 {
@@ -315,14 +329,6 @@ fn main() {
             "depth" => {
                 depths_vistos += 1;
                 let payload = payload_obj(&v);
-                if u_primeiro_sessao.is_none() {
-                    // Passo 3 oficial: primeiro evento do PROCEDIMENTO (global,
-                    // inclusive eventos aplicados ao vivo antes de qualquer
-                    // ciclo de retenção).
-                    if let Some(U0) = payload.get("U").and_then(|x| x.as_u64()) {
-                        u_primeiro_sessao = Some(U0);
-                    }
-                }
                 let recebido = v.get("received_local_ms").and_then(|x| x.as_i64()).unwrap_or(0);
                 ultimo_evento_recepcao = Some(recebido);
                 ultima_depth_recepcao = Some(recebido);
@@ -374,17 +380,35 @@ fn main() {
                 let nome = v.get("decisao").and_then(|x| x.as_str()).unwrap_or("?").to_string();
                 let em_ciclo_novo = nome == "snapshot_solicitado";
                 let estouro = nome == "buffer_cheio";
+                let perda_ou_queda = nome == "gap_detectado" || nome == "queda_de_conexao";
+                let motivo_perda = format!("{nome}: livro descartado imediatamente");
                 *decisoes.entry(nome).or_insert(0) += 1;
                 if em_ciclo_novo {
                     // Novo ciclo de sincronização: eventos passam a ser retidos
                     // para a ponte (retenção e invalidação em CADA ciclo).
+                    // Abertura de ciclo invalida o livro velho e limpa a
+                    // referência antiga IMEDIATAMENTE (não espera o snapshot).
                     em_ciclo = true;
                     hold.clear();
+                    if livro.ultimo_update_id().is_some() {
+                        livro.invalidar("ciclo_novo: livro velho descartado na abertura do ciclo");
+                    }
+                    ultima_depth_valida_recepcao = None;
                 } else if estouro {
-                    // Estouro reinicia o procedimento: a captura zera o estado
-                    // do ciclo; o replay espelha (retidos são superados pelo
-                    // snapshot novo, nunca aplicados ao livro velho).
+                    // Estouro reinicia o procedimento: eventos retidos foram
+                    // perdidos -> livro velho descartado imediatamente.
                     hold.clear();
+                    if livro.ultimo_update_id().is_some() {
+                        livro.invalidar("buffer_cheio: eventos retidos perdidos");
+                    }
+                    ultima_depth_valida_recepcao = None;
+                } else if perda_ou_queda {
+                    // Perda ou queda: invalidação imediata (não espera o
+                    // snapshot novo para desligar o livro velho).
+                    if livro.ultimo_update_id().is_some() {
+                        livro.invalidar(&motivo_perda);
+                    }
+                    ultima_depth_valida_recepcao = None;
                 }
             }
             "periodo_invalido" => periodos_invalidos += 1,
@@ -512,7 +536,8 @@ fn barra(qtd: u64, max: u64, largura: usize) -> String {
 
 /// Estado exibido no terminal/quadros/relatório: estado do livro +
 /// defasagem por silêncio de profundidade (mostrada mesmo com negócios
-/// chegando e sem evento no fim). Fonte única para os três formatos.
+/// chegando e sem evento no fim) + livro cruzado nunca sai como válido.
+/// Fonte única para os três formatos.
 fn estado_exibido(livro: &Livro, idade_recepcao: Option<i64>,
                   ultimos_negocios: Option<i64>) -> String {
     let base = match livro.estado() {
@@ -522,6 +547,17 @@ fn estado_exibido(livro: &Livro, idade_recepcao: Option<i64>,
         wt_core::connectors::binance_livro::EstadoLivro::Ressincronizando { motivo } =>
             format!("ressincronizando ({motivo})"),
     };
+    if matches!(livro.estado(), wt_core::connectors::binance_livro::EstadoLivro::Valido) {
+        // Livro cruzado (melhor compra > melhor venda) não é válido: estado
+        // inconsistente para exibição, ainda que o livro técnico siga Valido.
+        let (bids, asks) = livro.profundidade(1);
+        if let (Some((pb, _)), Some((pa, _))) = (bids.first(), asks.first()) {
+            if pb > pa {
+                return format!("defasado (livro cruzado: melhor compra {} > melhor venda {})",
+                               formatar_preco(*pb), formatar_preco(*pa));
+            }
+        }
+    }
     if matches!(livro.estado(), wt_core::connectors::binance_livro::EstadoLivro::Valido)
         && idade_recepcao.map(|x| x > LIMIAR_DEFASADO_MS).unwrap_or(false)
     {

@@ -668,8 +668,9 @@ def fita_sintetica_check(outdir: Path) -> Path:
     eventos = 11  # snapshot + 10 diffs (fim_coleta não é evento)
     gravar_fita(outdir, linhas)
     (outdir / "captura.json").write_text(json.dumps({
+        "inicio_ms": T0, "fim_coleta_ms": T0 + 5000, "duracao_ms": 6000,
         "mensagens": eventos, "depths": 10, "trades": 0, "snapshots": 1,
-        "ressincronizacoes_ao_vivo": 0, "duracao_ms": 2000, "quedas": []}),
+        "ressincronizacoes_ao_vivo": 0, "quedas": []}),
         encoding="utf-8")
     return outdir / "fita-raw.jsonl"
 
@@ -790,10 +791,13 @@ def caso_verificador_metadados_corrompidos():
 def caso_reentrada_ciclo_replay():
     """Reentrada real: evento recebido DURANTE o REST do 2º snapshot é retido
     e aplicado pela ponte do novo snapshot (não ao livro velho, nem perdido).
-    Cenário dirigido: 2ª foto S=200, diff 201 alterando o topo recebido em
-    pleno REST, sem outro diff que mascare o erro."""
+    Cenário dirigido: 2ª foto S=200, evento que termina em 200 retido antes
+    do 201, diff 201 alterando o topo recebido em pleno REST. Fixture sem
+    livro cruzado (venda 90501 > topo 90500) e idade final exigida: 250 ms
+    (fim da coleta em T0+900 menos a recepção do diff 201 em T0+650)."""
     outdir = pasta_exclusiva("reentrada-ciclo")
-    P_TOP = 90_500_000_000  # 90500.00: topo trazido pelo diff 201
+    P_TOP = 90_500_000_000   # 90500.00: topo trazido pelo diff 201
+    P_VENDA2 = 90_501_000_000  # 90501.00: venda do 2º snapshot (sem cruzar)
     linhas = [
         {"tipo": "snapshot", "received_local_ms": T0, "last_update_id": 100,
          "bids": [[preco_str(P1), qtd_str(Q1)]],
@@ -804,11 +808,12 @@ def caso_reentrada_ciclo_replay():
     linhas.append({"tipo": "decisao", "decisao": "snapshot_solicitado",
                    "motivo": "gap_de_update_ids", "em_ms": T0 + 600,
                    "fase": "inicializacao"})
+    linhas.append(depth(195, 200, bids=[(P2, 500)], E=640))   # termina em S
     linhas.append(depth(201, 201, bids=[(P_TOP, 777_000)], E=650))  # no REST
     linhas.append({"tipo": "snapshot", "received_local_ms": T0 + 700,
                    "last_update_id": 200,
                    "bids": [[preco_str(P2), qtd_str(1_000_000)]],
-                   "asks": [[preco_str(P3), qtd_str(Q1)]]})
+                   "asks": [[preco_str(P_VENDA2), qtd_str(Q1)]]})
     linhas.append({"tipo": "fim_coleta", "received_local_ms": T0 + 900,
                    "em_utc": "2026-12-12T00:00:00Z"})
     raw = gravar_fita(outdir, linhas)
@@ -818,6 +823,15 @@ def caso_reentrada_ciclo_replay():
         return False, f"uid final {final['ultimo_update_id']}, esperado 201"
     if final["melhor_compra"] is None or final["melhor_compra"][0] != P_TOP:
         return False, f"topo final {final['melhor_compra']}, esperado {P_TOP}"
+    if final["estado_exibido"] != "valido":
+        return False, f"estado final não válido: {final['estado_exibido']}"
+    if final["idade_recepcao_ms"] != 250:
+        return False, (f"idade final {final['idade_recepcao_ms']} ms, "
+                       f"esperada 250 (900 - recepção 650 do diff 201)")
+    if final["idade_fonte"] != "fim_coleta":
+        return False, f"fonte da idade: {final['idade_fonte']}"
+    if rel["ponte_inicial"]["status"] != "sem_eventos":
+        return False, f"ponte inicial inesperada: {rel['ponte_inicial']['status']}"
     ini = next(i for i, l in enumerate(linhas)
                if l.get("decisao") == "snapshot_solicitado")
     fim = next(i for i, l in enumerate(linhas)
@@ -826,14 +840,147 @@ def caso_reentrada_ciclo_replay():
     if no_ciclo:
         return False, (f"quadros válidos no intervalo inválido: "
                        f"{[q['quadro'] for q in no_ciclo]}")
+    # Conferência independente da mesma fita (metadados coerentes).
+    (outdir / "captura.json").write_text(json.dumps({
+        "inicio_ms": T0, "fim_coleta_ms": T0 + 900, "duracao_ms": 900,
+        "mensagens": 54, "depths": 52, "trades": 0, "snapshots": 2,
+        "ressincronizacoes_ao_vivo": 0, "quedas": []}), encoding="utf-8")
+    proc = rodar_check_livro(raw, "--quadros-every", "2")
+    verif = json.loads((outdir / "verificacao-livro.json").read_text(encoding="utf-8"))
+    # PASS_COM_NOTAS é aceitável só com nota explicativa (a invalidação da
+    # abertura de ciclo conta uma ressincronização que a meta sintética não
+    # previa); divergência nenhuma é tolerada.
+    if verif["divergencias"]:
+        return False, (f"conferência independente com divergências: "
+                       f"{verif['divergencias'][:3]}")
+    if verif["veredito"] not in ("PASS", "PASS_COM_NOTAS"):
+        return False, f"conferência independente não passou: {verif['veredito']}"
+    if final["idade_recepcao_ms"] != 250:
+        return False, "idade divergente na conferência"
     return True, ("reentrada ok: diff 201 retido no ciclo aplicado pela ponte "
-                  "(uid 201, topo 90500.00); nenhum quadro no intervalo inválido")
+                  "(uid 201, topo 90500.00, idade 250 ms); nenhum quadro no "
+                  "intervalo inválido; conferência independente PASS")
+
+
+def caso_reentrada_captura_injetada():
+    """O mesmo cenário dirigido, desta vez pela captura injetada (não fita
+    escrita à mão): queda com livro válido, reconexão e eventos recebidos
+    durante o REST do 2º snapshot (um termina em S=200, o 201 altera o
+    topo). Fitа -> replay -> conferência independente."""
+    outdir = pasta_exclusiva("reentrada-captura")
+    P_TOP = "90500.00"
+    P_VENDA2 = "90501.00"
+
+    def fabricas():
+        estado = {"n": 0}
+
+        def fab():
+            estado["n"] += 1
+            if estado["n"] == 1:
+                return {"last_update_id": 100,
+                        "bids": [["90000.00", "1.0"]],
+                        "asks": [["90001.00", "1.0"]]}
+            time.sleep(1.0)  # REST do 2º snapshot: eventos chegam no meio
+            return {"last_update_id": 200,
+                    "bids": [["89999.00", "1.0"]],
+                    "asks": [[P_VENDA2, "1.0"]]}
+        return fab
+
+    # depth(95,100) cobre a corrida inicial: se vier durante o REST da foto
+    # 1 (S=100) é retido e superado pela ponte; se vier depois, é aplicado ao
+    # vivo. Em qualquer caminho o ciclo 1 não aciona o passo 3.
+    conn1 = {"messages": [msg_depth(95, 100)]
+             + [msg_depth(100 + i, 100 + i) for i in range(1, 51)],
+             "delay": 0.02, "queda_apos": 51}
+    conn2 = {"messages": [
+        json.dumps({"stream": "btcusdt@depth@100ms",
+                    "data": {"e": "depthUpdate", "s": "BTCUSDT",
+                             "U": 195, "u": 200, "E": 1_797_000_000_000,
+                             "b": [["89999.50", "2.0"]], "a": []}}),
+        json.dumps({"stream": "btcusdt@depth@100ms",
+                    "data": {"e": "depthUpdate", "s": "BTCUSDT",
+                             "U": 201, "u": 201, "E": 1_797_000_000_001,
+                             "b": [[P_TOP, "0.0777"]], "a": []}}),
+    ], "delay": 0.05}
+    meta = rodar_captura_livro(outdir, [conn1, conn2], segundos=6.0,
+                               fabrica_snapshot=fabricas(), max_reconnects=1)
+    fita = ler_fita(outdir)
+    snaps = [l for l in fita if l.get("tipo") == "snapshot"]
+    if len(snaps) != 2:
+        return False, f"esperados 2 snapshots, obtidos {len(snaps)}"
+    raw = outdir / "fita-raw.jsonl"
+    quadros, rel, _ = rodar_replay(raw, quadros_every=1)
+    final = quadros[-1]
+    if final["ultimo_update_id"] != 201:
+        return False, f"uid final {final['ultimo_update_id']}, esperado 201"
+    mc = final["melhor_compra"]
+    if mc is None or mc[0] != 90_500_000_000:
+        return False, f"topo final {mc}, esperado 90500.00"
+    if final["estado_exibido"] != "valido":
+        return False, f"estado final: {final['estado_exibido']}"
+    if final["idade_fonte"] != "fim_coleta" or final["idade_recepcao_ms"] is None:
+        return False, f"idade mal registrada: {final['idade_fonte']}"
+    proc = rodar_check_livro(raw, "--quadros-every", "2")
+    verif = json.loads((outdir / "verificacao-livro.json").read_text(encoding="utf-8"))
+    # PASS_COM_NOTAS aceitável só com nota explicativa (a invalidação da
+    # abertura de ciclo conta ressincronização que o contador ao_vivo da
+    # captura não previa); divergência nenhuma é tolerada.
+    if verif["divergencias"]:
+        return False, (f"conferência independente com divergências: "
+                       f"{verif['divergencias'][:3]}")
+    if verif["veredito"] not in ("PASS", "PASS_COM_NOTAS"):
+        return False, f"conferência independente não passou: {verif['veredito']}"
+    return True, ("captura injetada: queda -> reconexão -> eventos no REST do "
+                  "2º snapshot retidos e aplicados pela ponte; uid 201, topo "
+                  "90500.00; conferência independente PASS")
+
+
+def caso_passo3_primeira_mensagem_ciclo():
+    """Caso separado do PIT: primeira mensagem do ciclo com U=201 e snapshot
+    S=200 implica repetir a foto (passo 3 oficial por procedimento: a
+    referência é a do NOVO procedimento, não global). A ponte falha, nada é
+    aplicado; o livro só volta com snapshot novo."""
+    outdir = pasta_exclusiva("passo3-prim-mensagem")
+    linhas = [
+        {"tipo": "snapshot", "received_local_ms": T0, "last_update_id": 100,
+         "bids": [[preco_str(P1), qtd_str(Q1)]],
+         "asks": [[preco_str(P3), qtd_str(Q1)]]},
+        depth(101, 101, bids=[(P2, 500)], E=10),
+        {"tipo": "decisao", "decisao": "snapshot_solicitado", "motivo": "queda",
+         "em_ms": T0 + 100, "fase": "inicializacao"},
+        depth(201, 201, bids=[(P_TOP := 90_500_000_000, 600)], E=150),
+        {"tipo": "snapshot", "received_local_ms": T0 + 200, "last_update_id": 200,
+         "bids": [[preco_str(P2), qtd_str(1_000_000)]],
+         "asks": [[preco_str(P3), qtd_str(Q1)]]},
+        {"tipo": "snapshot", "received_local_ms": T0 + 300, "last_update_id": 250,
+         "bids": [[preco_str(P2), qtd_str(1_000_000)]],
+         "asks": [[preco_str(P3), qtd_str(Q1)]]},
+        {"tipo": "fim_coleta", "received_local_ms": T0 + 400,
+         "em_utc": "2026-12-12T00:00:00Z"},
+    ]
+    raw = gravar_fita(outdir, linhas)
+    quadros, rel, _ = rodar_replay(raw, quadros_every=1)
+    if rel["pontes_falha"] != 1:
+        return False, f"ponte falha inesperada: {rel['pontes_falha']}"
+    final = quadros[-1]
+    if final["ultimo_update_id"] != 250:
+        return False, f"uid final {final['ultimo_update_id']}, esperado 250"
+    if final["estado_exibido"] != "valido":
+        return False, f"estado final: {final['estado_exibido']}"
+    if final["melhor_compra"][0] != P2:
+        return False, f"topo final {final['melhor_compra']}, esperado {P2}"
+    return True, ("passo 3 por procedimento: primeira mensagem do ciclo U=201 "
+                  "com S=200 -> repetir foto; ponte falhou sem aplicar nada; "
+                  "snapshot novo restaurou o livro")
 
 
 def caso_reentrada_ponte_falha_sucesso():
     """Ponte falha (cadeia quebrada no buffer do ciclo) seguida de sucesso:
     nada parcial é aplicado; o livro só volta com ponte que confirma
-    continuidade."""
+    continuidade. Fixture ajustada ao protocolo do PIT: cada ciclo retém
+    também um evento que termina em S (passo 3 por procedimento ok); a
+    falha vem da cadeia quebrada, não do passo 3 (caso do passo 3 testado
+    separadamente em caso_passo3_primeira_mensagem_ciclo)."""
     outdir = pasta_exclusiva("reentrada-falha-sucesso")
     linhas = [
         {"tipo": "snapshot", "received_local_ms": T0, "last_update_id": 100,
@@ -842,6 +989,7 @@ def caso_reentrada_ponte_falha_sucesso():
         depth(101, 101, bids=[(P2, 500)], E=10),
         {"tipo": "decisao", "decisao": "snapshot_solicitado", "motivo": "gap",
          "em_ms": T0 + 100, "fase": "inicializacao"},
+        depth(195, 200, bids=[(P2, 550)], E=140),   # termina em S (passo 3 ok)
         depth(201, 201, bids=[(P2, 600)], E=150),   # cadeia quebrada no ciclo
         depth(300, 300, bids=[(P2, 700)], E=160),   # faltam 202..299
         {"tipo": "snapshot", "received_local_ms": T0 + 200, "last_update_id": 200,
@@ -849,6 +997,7 @@ def caso_reentrada_ponte_falha_sucesso():
          "asks": [[preco_str(P3), qtd_str(Q1)]]},
         {"tipo": "decisao", "decisao": "snapshot_solicitado",
          "motivo": "ponte_falha", "em_ms": T0 + 250, "fase": "inicializacao"},
+        depth(395, 400, bids=[(P2, 750)], E=290),   # termina em S (passo 3 ok)
         depth(401, 405, bids=[(P2, 800)], E=300),
         {"tipo": "snapshot", "received_local_ms": T0 + 350, "last_update_id": 400,
          "bids": [[preco_str(P2), qtd_str(2_000_000)]],
@@ -893,8 +1042,62 @@ def caso_queda_sem_recuperacao():
     ivi = meta.get("intervalo_invalido_aberto")
     if not ivi:
         return False, "intervalo inválido aberto não registrado na meta"
+    # Término <5 s após a queda: terminal, JSON e verificador mostram o
+    # livro fora de validade (ressincronizando, idade sem evidência).
+    raw = outdir / "fita-raw.jsonl"
+    quadros, rel, _ = rodar_replay(raw, quadros_every=1)
+    final = quadros[-1]
+    if not final["estado_exibido"].startswith("ressincronizando"):
+        return False, f"estado após a queda não é ressincronizando: {final['estado_exibido']}"
+    if final["idade_fonte"] != "sem_evidencia":
+        return False, f"fonte da idade após a queda: {final['idade_fonte']}"
+    proc = subprocess.run([str(APP_LIVRO), "display", "--raw", str(raw),
+                           "--quadros-every", "1"],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    if "ressincronizando" not in proc.stdout.decode("utf-8", "replace"):
+        return False, "terminal não mostra ressincronizando após a queda"
+    rodar_check_livro(raw, "--quadros-every", "2")
+    verif = json.loads((outdir / "verificacao-livro.json").read_text(encoding="utf-8"))
+    items = [d["item"] for d in verif["divergencias"]]
+    if verif["veredito"] != "FAIL":
+        return False, f"sessão sem recuperação deveria FAIL: {verif['veredito']}"
+    if ("sincronizacao.nao_concluida" not in items
+            or "sessao.intervalo_invalido_aberto" not in items):
+        return False, f"motivos de FAIL ausentes: {items}"
     return True, (f"queda sem recuperação: período inválido de {per[0]['de_ms']} "
-                  f"a {per[0]['ate_ms']} (início observado); meta com intervalo aberto")
+                  f"a {per[0]['ate_ms']} (início observado); meta com intervalo "
+                  f"aberto; terminal/JSON/verificador com livro inválido")
+
+
+def caso_livro_cruzado():
+    """Livro cruzado (melhor compra > melhor venda) nunca sai como válido:
+    JSON, relatório e terminal exibem defasado (livro cruzado); o livro em
+    si segue tecnicamente válido (snapshot + diffs contínuos)."""
+    outdir = pasta_exclusiva("livro-cruzado")
+    P_CROSS = 90_500_000_000  # 90500.00 > melhor venda 90001.00
+    linhas = [
+        {"tipo": "snapshot", "received_local_ms": T0, "last_update_id": 100,
+         "bids": [[preco_str(P1), qtd_str(Q1)]],
+         "asks": [[preco_str(P3), qtd_str(Q1)]]},
+        depth(101, 101, bids=[(P_CROSS, 500)], E=10),
+        {"tipo": "fim_coleta", "received_local_ms": T0 + 500,
+         "em_utc": "2026-12-12T00:00:00Z"},
+    ]
+    raw = gravar_fita(outdir, linhas)
+    quadros, rel, _ = rodar_replay(raw, quadros_every=1)
+    final = quadros[-1]
+    if final["estado_exibido"] == "valido":
+        return False, "livro cruzado exibido como válido"
+    if "livro cruzado" not in final["estado_exibido"]:
+        return False, f"cruzamento não sinalizado no JSON: {final['estado_exibido']}"
+    if "livro cruzado" not in rel["estado_exibido"]:
+        return False, f"cruzamento ausente do relatório: {rel['estado_exibido']}"
+    proc = subprocess.run([str(APP_LIVRO), "display", "--raw", str(raw),
+                           "--quadros-every", "1"],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    if "livro cruzado" not in proc.stdout.decode("utf-8", "replace"):
+        return False, "terminal não sinalizou o livro cruzado"
+    return True, "livro cruzado: JSON, relatório e terminal exibem defasado (livro cruzado)"
 
 
 def caso_estouro_repetido():
@@ -1015,6 +1218,9 @@ CASOS = [
     ("verificador: metadados ausentes", caso_verificador_metadados_ausentes),
     ("verificador: metadados corrompidos", caso_verificador_metadados_corrompidos),
     ("reentrada: ciclo de replay", caso_reentrada_ciclo_replay),
+    ("reentrada: captura injetada", caso_reentrada_captura_injetada),
+    ("passo 3: primeira mensagem do ciclo", caso_passo3_primeira_mensagem_ciclo),
+    ("livro cruzado nunca válido", caso_livro_cruzado),
     ("reentrada: ponte falha e sucesso", caso_reentrada_ponte_falha_sucesso),
     ("captura: queda sem recuperação", caso_queda_sem_recuperacao),
     ("captura: estouro repetido", caso_estouro_repetido),

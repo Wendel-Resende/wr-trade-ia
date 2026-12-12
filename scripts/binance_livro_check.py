@@ -168,7 +168,6 @@ class Simulacao:
         self.livro = LivroPy()
         self.hold: list[tuple] = []  # (U, u, payload, recepção, linha da fita)
         self.em_ciclo = False        # ciclo de sincronização aberto
-        self.U_primeiro_sessao = None  # passo 3 oficial (global da sessão)
         self.quadros_every = quadros_every
         self.profundidade = profundidade
         self.esperados: list[dict] = []
@@ -216,6 +215,13 @@ class Simulacao:
         if ref is not None and self.ultima_trade_recep is not None:
             neg = max(0, ref - self.ultima_trade_recep)
         if l.estado == "valido":
+            # Livro cruzado (melhor compra > melhor venda) não sai como válido.
+            cb, cv = l.melhor(l.bids, True)
+            vb, vv = l.melhor(l.asks, False)
+            if cb is not None and vb is not None and cb > vb:
+                fc = f"{cb // 1_000_000:>12}.{(cb % 1_000_000) // 10_000:02d}"
+                fv = f"{vb // 1_000_000:>12}.{(vb % 1_000_000) // 10_000:02d}"
+                return f"defasado (livro cruzado: melhor compra {fc} > melhor venda {fv})"
             if idade is not None and idade > 5000:
                 nparte = ", negócios continuaram" if neg is not None else ""
                 nneg = f"{neg} ms" if neg is not None else "n/d"
@@ -311,11 +317,6 @@ class Simulacao:
             if not isinstance(payload, dict):
                 self.eventos_invalidos += 1
                 return
-            if self.U_primeiro_sessao is None:
-                # Passo 3 oficial: primeiro evento do PROCEDIMENTO (global).
-                U0 = payload.get("U")
-                if isinstance(U0, int):
-                    self.U_primeiro_sessao = U0
             recep = v.get("received_local_ms") or 0
             self.ultima_depth_recep = recep
             if isinstance(payload.get("E"), int):
@@ -355,10 +356,24 @@ class Simulacao:
             self.decisoes[nome] += 1
             if nome == "snapshot_solicitado":
                 # Novo ciclo: retenção em cada ciclo (espelha o replay).
+                # Abertura de ciclo invalida o livro velho e limpa a
+                # referência antiga IMEDIATAMENTE.
                 self.em_ciclo = True
                 self.hold.clear()
+                if self.livro.id_livro is not None:
+                    self.livro.invalidar("ciclo_novo: livro velho descartado "
+                                         "na abertura do ciclo")
+                self.ultima_depth_valida = None
             elif nome == "buffer_cheio":
                 self.hold.clear()
+                if self.livro.id_livro is not None:
+                    self.livro.invalidar("buffer_cheio: eventos retidos perdidos")
+                self.ultima_depth_valida = None
+            elif nome in ("gap_detectado", "queda_de_conexao"):
+                # Perda ou queda: invalidação imediata (espelha o replay).
+                if self.livro.id_livro is not None:
+                    self.livro.invalidar(f"{nome}: livro descartado imediatamente")
+                self.ultima_depth_valida = None
             elif nome == "recuperacao_concluida":
                 self.recuperacoes += 1
         elif tipo == "periodo_invalido":
@@ -386,12 +401,14 @@ class Simulacao:
         aprovar; tudo ou nada; origem (linha do snapshot) separada da
         aplicação (linha de cada diff retido)."""
         total_retidos = len(self.hold)
-        # Passo 3 oficial: snapshot mais antigo que o primeiro evento do
-        # PROCEDIMENTO (global da sessão) -> falha (repete com snapshot novo).
-        if self.U_primeiro_sessao is not None and luid < self.U_primeiro_sessao:
+        # Passo 3 oficial POR CICLO: ao reconectar, a referência é a do NOVO
+        # procedimento (docs oficiais, "restart") — o primeiro evento retido
+        # do ciclo atual, não um registro global da sessão. Snapshot mais
+        # antigo que ele -> falha (repete com snapshot novo).
+        if self.hold and luid < self.hold[0][0]:
             self.hold.clear()
             self.livro.invalidar("ponte_falha: snapshot mais antigo que o "
-                                 "primeiro evento do procedimento")
+                                 "primeiro evento do ciclo")
             self._registra_ponte({
                 "status": "falha", "motivo": "snapshot_antigo_vs_buffer",
                 "retidos": total_retidos, "superados": 0, "aplicados": 0,
@@ -419,19 +436,29 @@ class Simulacao:
                 "retidos": total_retidos, "superados": superados, "aplicados": 0,
                 "snapshot_linha": n, "primeiro": None})
             return
-        status = "sem_eventos" if not remanescentes else "ok"
+        status = "ok" if (remanescentes or superados) else "sem_eventos"
         aplicados = 0
         primeiro = None
         for (U, u, p, r, l) in remanescentes:
             val = self._validar_diff(p)
             if val is None:
-                self.eventos_invalidos += 1
-                continue
+                # diff inválido no buffer retido: a sequência não pode ser
+                # provada -> ponte falha (diff inválido NÃO confirma ponte).
+                self.hold.clear()
+                self.livro.invalidar("ponte_falha: diff inválido no buffer retido")
+                self._registra_ponte({
+                    "status": "falha", "motivo": "diff_invalido_na_ponte",
+                    "retidos": total_retidos, "superados": superados,
+                    "aplicados": aplicados, "snapshot_linha": n,
+                    "primeiro": primeiro})
+                return
             _, _, E, bids, asks = val
             acao = self.livro.diff(U, u, E, bids, asks)
             if acao == "aplicado":
                 aplicados += 1
                 self.aplicados += 1
+                # idade de profundidade: diff aplicado pela ponte também renova.
+                self.ultima_depth_valida = r
                 if primeiro is None:
                     primeiro = {"U": U, "u": u, "E": E, "linha": l}
             else:
@@ -652,6 +679,36 @@ def main() -> int:
         divergencias.append({
             "item": "sessao.intervalo_invalido_aberto",
             "detalhe": f"sessão terminou sem recuperação confirmada: {ivi}"})
+    # Metadados obrigatórios da captura: um {} ou metadados parciais não
+    # podem escapar da validação.
+    if captura_meta:
+        obrigatorios = ("inicio_ms", "fim_coleta_ms", "duracao_ms",
+                        "mensagens", "depths", "trades", "snapshots")
+        faltam = [k for k in obrigatorios
+                  if not isinstance(captura_meta.get(k), int)]
+        if faltam:
+            divergencias.append({
+                "item": "metadados.obrigatorios_ausentes",
+                "detalhe": f"campos obrigatórios ausentes/inválidos: {faltam}"})
+        ini_m = captura_meta.get("inicio_ms")
+        fim_m = captura_meta.get("fim_coleta_ms")
+        dur_m = captura_meta.get("duracao_ms")
+        if all(isinstance(x, int) for x in (ini_m, fim_m, dur_m)):
+            if fim_m < ini_m or dur_m < (fim_m - ini_m):
+                divergencias.append({
+                    "item": "metadados.fim_incoerente",
+                    "detalhe": f"inicio={ini_m} fim_coleta={fim_m} duracao={dur_m}"})
+        if captura_meta.get("falha"):
+            divergencias.append({
+                "item": "encerramento.com_falha",
+                "detalhe": f"captura terminou com falha declarada: "
+                           f"{captura_meta['falha']}"})
+    # Sincronização realmente concluída: o livro não pode terminar
+    # ressincronizando (queda/lacuna sem recuperação).
+    if sim.snapshots >= 1 and sim.livro.estado == "ressincronizando":
+        divergencias.append({
+            "item": "sincronizacao.nao_concluida",
+            "detalhe": f"livro terminou ressincronizando ({sim.livro.motivo})"})
 
     # ---- reconciliação das contagens brutas (fita x metadados da captura)
     if captura_meta:

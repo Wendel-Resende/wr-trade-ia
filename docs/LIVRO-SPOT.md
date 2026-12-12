@@ -27,7 +27,8 @@ chaves, ordens, MT5 ou instalação.
   `[U;u]` (caso degenerado `u` == `lastUpdateId` deixa o próximo evento com
   `U` == `lastUpdateId` + 1 e continuidade perfeita — aceito; `U` >
   `lastUpdateId` + 1 é perda real); passo 3 oficial: snapshot estritamente
-  mais antigo que o primeiro evento do PROCEDIMENTO (global da sessão) →
+  mais antigo que o primeiro evento do PROCEDIMENTO ATUAL (ao reconectar, a
+  referência é a do NOVO procedimento — docs oficiais, "restart") →
   repetição com snapshot novo. A pré-checagem de continuidade roda antes de
   aprovar qualquer ponte (nada parcial é aplicado como válido). Sem ponte
   válida o livro NÃO é habilitado (nunca se avança por cima de perda ou
@@ -131,7 +132,7 @@ mais de 8 casas; nada é arredondado.
   diffs contínuos, remoção por zero, evento antigo, lacuna com reinício,
   sobreposição, trades fora do livro, ordenação de profundidade.
 - Offline (`scripts/binance_livro_testes.py`, fitas sintéticas em D:):
-  **28/28** — snapshot+diffs, remoção por zero, perda com ressincronização,
+  **31/31** — snapshot+diffs, remoção por zero, perda com ressincronização,
   reconexão com snapshot novo, sobreposição e dados antigos, trades
   separados do livro, determinismo do replay (quadros byte a byte idênticos),
   ponte inicial por IDs, ponte falha sem avanço, quarentena atômica do
@@ -143,7 +144,11 @@ mais de 8 casas; nada é arredondado.
   reentrada real (evento no REST do 2º snapshot aplicado pela ponte, sem
   quadro válido no intervalo inválido; ponte falha seguida de sucesso);
   idade unificada (quadros com idade, defasagem por silêncio com negócios
-  continuando).
+  continuando); reentrada pela captura injetada (queda -> reconexão ->
+  eventos no REST do 2º snapshot -> replay -> conferência); passo 3 por
+  procedimento (primeira mensagem do ciclo U=201 com S=200 repete a foto,
+  caso separado); livro cruzado nunca exibido como válido (JSON, relatório
+  e terminal).
 - Regressão: `cargo test --locked --offline -p wt-core` 56 lib + 9
   integração verdes; suíte de negócios 16/16; `flow_demo` WIN/WDO ok.
 
@@ -156,10 +161,10 @@ mais de 8 casas; nada é arredondado.
    dirigido: 2ª foto S=200, diff 201 alterando o topo, sem outro diff que
    mascare o erro -> topo/ID 201 finais e nenhum quadro válido no intervalo
    inválido). Passo 3 oficial compara o snapshot com o primeiro evento do
-   PROCEDIMENTO (global da sessão), não com o primeiro do ciclo: o caso
-   degenerado `u == lastUpdateId` pode ocorrer em qualquer ciclo e a
-   continuidade de cada ciclo é verificada pela pré-checagem da ponte
-   (não se aprova ponte antes de confirmar continuidade).
+   PROCEDIMENTO ATUAL; a continuidade de cada ciclo é verificada pela
+   pré-checagem da ponte (não se aprova ponte antes de confirmar
+   continuidade). Correção da Sexta rodada: a referência do passo 3 é do
+   procedimento atual (por ciclo), não global da sessão — ver abaixo.
 2. **Captura**: estado reiniciado por ciclo (`hold`, contador; o estouro do
    buffer não deixa o hold crescer sem fim — limite efetivo comprovado em
    estouros repetidos); período inválido com INÍCIO OBSERVADO (última
@@ -189,6 +194,55 @@ mais de 8 casas; nada é arredondado.
    antiga não gravava o fim da coleta, ou seja, evidência truncada pelo
    critério novo. A grade em si segue conferida sem divergências. Gravações
    originais preservadas (nenhuma alterada).
+
+### Sexta rodada (revisão do PIT sobre 0f770f5)
+
+1. **Passo 3 por procedimento (correção de protocolo)**: PIT conferiu os
+   passos 2, 4, 5 e o reinício nos docs oficiais — ao reconectar, a
+   referência do primeiro U é a do NOVO procedimento, não global. A
+   interpretação global da Quinta rodada estava errada e não deve ser
+   chamada de oficial: captura, replay e simulação voltaram à referência
+   por ciclo (primeiro evento retido do ciclo atual). Consequência dirigida
+   testada separadamente: primeira mensagem do ciclo com U=201 e snapshot
+   S=200 implica REPETIR a foto (ponte falha, nada aplicado); fixture da
+   reentrada ajustada para reter também evento que termina em 200 antes do
+   201.
+2. **Idade final correta na reentrada**: o replay só atualizava a referência
+   de idade no caminho ao vivo; diff aplicado pela ponte também renova
+   (recepção do evento retido). Caso dirigido agora exige idade final de
+   250 ms (fim da coleta em T0+900 menos recepção do diff 201 em T0+650)
+   nos formatos e no cálculo independente.
+3. **Invalidação imediata**: abertura de ciclo (`snapshot_solicitado`),
+   estouro do buffer, perda (`gap_detectado`) e queda
+   (`queda_de_conexao`) invalidam o livro velho e limpam a referência de
+   idade imediatamente — não se espera o snapshot novo. Término <5 s após
+   queda testado em terminal, JSON e verificador (livro
+   ressincronizando, idade `sem_evidencia`, FAIL
+   `sincronizacao.nao_concluida`).
+4. **Diff inválido não confirma ponte**: evento inválido no buffer retido
+   torna a sequência não provável -> ponte falha
+   (`diff_invalido_na_ponte`), nada parcial é aplicado; livro só não é
+   liberado por snapshot sem prova de sequência.
+5. **Livro cruzado nunca sai como válido**: melhor compra > melhor venda ->
+   `estado_exibido` defasado (livro cruzado) no JSON, relatório e terminal
+   (o livro técnico segue válido; a exibição não mente). Fixture da
+   reentrada sem cruzamento (venda 90501 > topo 90500); cruzamento testado
+   separadamente.
+6. **Verificador**: metadados obrigatórios da captura exigidos
+   (`inicio_ms`, `fim_coleta_ms`, `duracao_ms`, `mensagens`, `depths`,
+   `trades`, `snapshots` — um `{}` antes escapava), fim coerente
+   (`fim_coleta >= inicio`, `duracao >= coleta`), sincronização realmente
+   concluída (livro não termina ressincronizando) e FAIL para encerramento
+   com falha declarada. A captura passou a gravar os contadores
+   `depths`/`trades`/`snapshots` na meta também em execução in-process.
+7. **Reentrada pela captura injetada**: o cenário dirigido roda ponta a
+   ponta (captura com fábricas injetadas -> fita -> replay -> conferência
+   independente), não só fita escrita à mão.
+8. **Regressão da referência**: `livro-20261212T151902Z` revalidada com
+   **PASS limpo** (20/20 quadros, zero divergências, zero notas) em pasta
+   nova (`data/binance/regressao-0f770f5-*`), sem regravar dados na pasta
+   original. Sessões legadas seguem fora da mesa (FAIL por evidência
+   truncada).
 
 ### Medição (carga descrita em `medicao-livro.json`)
 

@@ -159,11 +159,12 @@ class CapturaLivro:
         self.meta["tentativas_snapshot"] = self.tentativas_snapshot
         self.fase = "inicializacao"
         # Estado reiniciado POR CICLO: o replay espelha com os marcadores
-        # buffer_cheio/snapshot_solicitado na fita. U_primeiro_evento NÃO é
-        # reiniciado: o passo 3 oficial compara o snapshot com o primeiro
-        # evento do PROCEDIMENTO (da sessão); o caso degenerado u == S pode
-        # ocorrer em qualquer ciclo e a continuidade é verificada pela ponte.
+        # buffer_cheio/snapshot_solicitado na fita. U_primeiro_evento também
+        # reinicia: ao reconectar, a referência do passo 3 oficial é a do NOVO
+        # procedimento (docs oficiais, "restart") — o primeiro evento retido do
+        # ciclo atual, não um registro global da sessão.
         self.hold = []
+        self.U_primeiro_evento = None
         self.inicial_depths = 0
         self.inicial_trades = 0
         self._snap_solicitado_ms = agora_ms()
@@ -439,6 +440,12 @@ class CapturaLivro:
     def finalizar(self) -> None:
         fim = agora_ms()
         meta = self.meta
+        # Contadores de eventos na meta (sempre, inclusive execução
+        # in-process): a reconciliação bruta do verificador exige.
+        meta["snapshots"] = self.snapshots
+        meta["depths"] = self.depths
+        meta["trades"] = self.trades
+        meta["ressincronizacoes_ao_vivo"] = self.ressincronizacoes
         meta["fim_ms"] = fim
         meta["fim_utc"] = utc_iso(fim)
         fim_coleta = meta.get("fim_coleta_ms", fim)
