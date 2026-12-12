@@ -64,11 +64,15 @@ def utc_iso(ms: int) -> str:
 class Captura:
     """Estado da captura. `meta` é sempre gravado, em qualquer desfecho."""
 
-    def __init__(self, url: str, segundos: float, arquivo, max_reconnects: int):
+    def __init__(self, url: str, segundos: float, arquivo, max_reconnects: int,
+                 fabrica_conexao=None):
         self.url = url
         self.orcamento_ms = int(segundos * 1000)
         self.arquivo = arquivo
         self.max_reconnects = max_reconnects
+        # Fábrica injetável só para testes offline determinísticos; na captura
+        # real é sempre websockets.connect.
+        self.fabrica_conexao = fabrica_conexao
         self.mensagens = 0
         self.ultima_recepcao_ms: int | None = None
         self.maior_silencio_ms = 0
@@ -78,9 +82,9 @@ class Captura:
             "fonte_dados": "Binance Spot, dados públicos de mercado (data-stream.binance.vision)",
             "autenticacao": "nenhuma",
             "url": url,
-            "arquivo": str(arquivo.name),
+            "arquivo": str(getattr(arquivo, "name", "<fluxo>")),
             "conexoes_tentadas": 0,
-            "conexoes_estabelecidas": 0,
+            "conexoes_bem_sucedidas": 0,
             "mensagens": 0,
             "quedas": [],
             "nota": "quadros ao vivo; quedas de conexão deixam lacuna registrada em `quedas`",
@@ -101,11 +105,15 @@ class Captura:
         meta = self.meta
         meta["fim_ms"] = fim
         meta["fim_utc"] = utc_iso(fim)
+        fim_coleta = meta.get("fim_coleta_ms", fim)
+        meta["fechamento_ms"] = fim - fim_coleta
         meta["duracao_ms"] = fim - self.meta.get("inicio_ms", fim)
         meta["mensagens"] = self.mensagens
         meta["maior_silencio_ms"] = self.maior_silencio_ms
-        silencio = fim - (self.ultima_recepcao_ms or fim)
-        meta["silencio_final_ms"] = silencio
+        # Silêncio final é medido até o fim da COLETA, não até o fim do
+        # fechamento do socket.
+        silencio = fim_coleta - (self.ultima_recepcao_ms or fim_coleta)
+        meta["silencio_final_ms"] = max(0, silencio)
         # Queda recente (com margem) explica o silêncio; sem queda, é aviso.
         queda_perto = any(
             q["em_ms"] >= fim - silencio - 2_000 for q in meta["quedas"])
@@ -137,11 +145,16 @@ class Captura:
                     tentativas += 1
                     self.meta["conexoes_tentadas"] = tentativas
                     try:
-                        ws = await asyncio.wait_for(
-                            websockets.connect(self.url, ping_interval=20,
-                                               ping_timeout=60, close_timeout=5),
-                            timeout=max(5.0, restante_ms / 1000))
-                        self.meta["conexoes_estabelecidas"] = tentativas
+                        if self.fabrica_conexao is not None:
+                            ws = await asyncio.wait_for(
+                                self.fabrica_conexao(self.url),
+                                timeout=max(5.0, restante_ms / 1000))
+                        else:
+                            ws = await asyncio.wait_for(
+                                websockets.connect(self.url, ping_interval=20,
+                                                   ping_timeout=60, close_timeout=5),
+                                timeout=max(5.0, restante_ms / 1000))
+                        self.meta["conexoes_bem_sucedidas"] += 1
                     except Exception as exc:  # inclui timeout de conexão
                         self.meta.setdefault("erros_de_conexao", []).append(
                             {"em_ms": agora_ms(), "motivo": str(exc)})
@@ -166,6 +179,10 @@ class Captura:
                 texto = bruto if isinstance(bruto, str) else bruto.decode("utf-8", "replace")
                 self.registrar_recepcao(texto, agora_ms())
         finally:
+            # Fim da coleta é marcado ANTES de fechar o socket: o silêncio
+            # final não pode incluir o tempo de fechamento. O fechamento é
+            # medido separadamente em `fechamento_ms`.
+            self.meta["fim_coleta_ms"] = agora_ms()
             if ws is not None:
                 try:
                     await ws.close()

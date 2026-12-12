@@ -121,6 +121,57 @@ Números de testes conferidos pelo resultado: `cargo test --locked -p wt-core`
 WIN/WDO anterior revalidado (2 163 negócios e 146 quadros por ativo);
 6/6 casos negativos.
 
+## Segunda rodada corretiva (achados específicos do PIT sobre 487a560)
+
+1. **Teste de sobrescrita corrigido**: usava duração inválida (1 s) e saía
+   pela validação de argumentos, nunca alcançando a recusa. Agora usa duração
+   válida, exige a mensagem específica de sessão existente, usa pastas de
+   teste exclusivas em D: e não apaga nada pré-existente.
+2. **Verificação sem deduplicação prematura**: a lista bruta, os IDs únicos,
+   as repetições idênticas e as conflitantes são separadas no relatório. As
+   duplicatas do motor comparam com as repetições idênticas da gravação;
+   conflito de ID tem veredito próprio. Esperado e obtido por janela ficam no
+   relatório; `as_of_ms` solicitado e real do motor são gravados lado a lado
+   com o desvio. O último negócio da gravação não pode ser descartado em
+   silêncio (precisa estar na fita ou justificar quarentena). Erro de
+   metadados, interrupção, falha de escrita e silêncio antigo medido após o
+   fechamento impedem PASS limpo.
+3. **Correção no `wt_flow` exposta pelo teste de duplicata**: o replay
+   recusava reenvio antigo com "recebimento anterior ou igual ao último
+   quadro", contradizendo a semântica documentada do motor ("reenvio do
+   mesmo ID e conteúdo não soma volume nem renova o último negócio"). A regra
+   do relógio de quadro agora vale só para negócio NOVO; reenvio é contado
+   pelo motor sem renovar recebimento. Replay WIN/WDO anterior revalidado sem
+   mudança.
+4. **Captura: silêncio medido antes do fechamento**: `fim_coleta_ms` é
+   marcado antes de fechar o socket e `fechamento_ms` é medido à parte;
+   conexões bem-sucedidas contam separadamente das tentativas. A sessão
+   antiga `capture-20261212T122358Z` (5 835 ms de silêncio final medidos
+   após o fechamento) é tratada como **inconclusiva nesse aspecto** por nota
+   da verificação, sem alterar seus metadados originais.
+5. **Testes negativos ampliados para 11 casos, todos em localhost/D:**
+   fechamento lento medido à parte (unidade, conexão injetada), falha ao
+   abrir reconexão após mensagens (fita parcial preservada, captura marcada
+   como falha), silêncio real sem queda falsa, duplicata idêntica com 5
+   quadros (PASS com duplicata contada e volumes sem dupla contagem) e ID
+   conflitante (quarentena, sem PASS limpo).
+
+### Evidência da segunda rodada
+
+- Nova amostra pública `capture-20261212T131058Z`: 826 negócios em 75 s,
+  uma conexão, zero quedas, IDs 7 019 887 054 → 7 019 887 879 sem lacuna,
+  0 duplicatas, 0 quarentenas, **PASS limpo**; 5 quadros verificados com
+  esperado e obtido iguais (199/301/402/554/826 aceitos) e desvio de
+  `as_of` registrado por quadro.
+- O fechamento do socket da Binance levou 5 009 ms nessa sessão: na medição
+  antiga isso inflaria o silêncio final para ~5,2 s e dispararia aviso
+  falso; na medição nova o silêncio final fica em 210 ms e o fechamento fica
+  registrado à parte.
+- Sessão antiga revalidada: PASS_COM_NOTAS com a nota de silêncio
+  inconclusivo e zero divergências (2 098 negócios, IDs sem lacuna).
+- Testes: `cargo test --locked --offline -p wt-core` 47 lib + 9 integração
+  verdes; `flow_demo.py` WIN/WDO ok; `binance_testes_negativos.py` 11/11.
+
 ## Limitações (ditas antes de qualquer uso)
 
 1. O canal ao vivo não tem histórico: queda de conexão deixa lacuna real na

@@ -127,13 +127,14 @@ def dedup(negocios):
     return out
 
 
-def volumes_ate(negocios, seq_limite, fim_ms=None, duracao_ms=None):
-    """Volumes por lado em satoshi sobre negócios com t <= seq_limite e,
-    opcionalmente, T no intervalo (fim - duração, fim] — mesma fronteira do
-    motor. Duplicatas contam uma vez."""
+def volumes_ate(negocios, id_set, fim_ms=None, duracao_ms=None):
+    """Volumes por lado em satoshi sobre negócios cujo ID está no prefixo da
+    fita (`id_set`) e, opcionalmente, T no intervalo (fim - duração, fim] —
+    mesma fronteira do motor. `negocios` deve ser a lista deduplicada; a
+    duplicata conta uma vez."""
     vol = {"buy": 0, "sell": 0, "unknown": 0}
     for x in negocios:
-        if x["t"] > seq_limite:
+        if x["t"] not in id_set:
             continue
         if fim_ms is not None and not (fim_ms - duracao_ms < x["T"] <= fim_ms):
             continue
@@ -142,19 +143,41 @@ def volumes_ate(negocios, seq_limite, fim_ms=None, duracao_ms=None):
 
 
 def continuity(negocios):
+    """Sobre a lista BRUTA (com repetições): lacunas de IDs e classificação
+    das repetições. Repetição idêntica é reenvio legítimo (o motor conta sem
+    somar volume); repetição com conteúdo diferente é conflito (vai para
+    quarentena na normalização)."""
     ids = sorted({x["t"] for x in negocios})
     lacunas = []
     for a, b in zip(ids, ids[1:]):
         if b > a + 1:
             lacunas.append({"de": a, "ate": b, "ausentes": b - a - 1})
-    vistos = set()
-    duplicadas = 0
+    primeiro = {}
+    identicas = 0
+    conflitantes = []
     for x in negocios:
-        if x["t"] in vistos:
-            duplicadas += 1
+        base = primeiro.get(x["t"])
+        if base is None:
+            primeiro[x["t"]] = x
+            continue
+        mesmo = (base["T"] == x["T"] and base["E"] == x["E"]
+                 and base["price"] == x["price"] and base["qty"] == x["qty"]
+                 and base["side"] == x["side"])
+        if mesmo:
+            identicas += 1
         else:
-            vistos.add(x["t"])
-    return lacunas, duplicadas, ids
+            conflitantes.append({"id": x["t"], "linha": x["linha"]})
+    return lacunas, identicas, conflitantes, ids
+
+
+def ultimo_negocio_preservado(ultimo_raw, fita_ids, quarentenados):
+    """O último negócio válido da gravação não pode ser descartado em
+    silêncio: precisa estar na fita ou justificar quarentena."""
+    if not fita_ids:
+        return False
+    if ultimo_raw["t"] in fita_ids:
+        return True
+    return quarentenados > 0
 
 
 def colocar_quadros(fita, alvos_ms):
@@ -186,8 +209,10 @@ def colocar_quadros(fita, alvos_ms):
             clock = F
         else:
             pulados.append(alvo)
-    # Quadro final após o último negócio da fita.
-    fim = fita[-1]["received_ms"] + 1
+    # Quadro final após o último negócio da fita. A referência é o MAIOR
+    # recebido de toda a fita (não o da última linha): uma duplicata reenviada
+    # traz hora de evento antiga e não pode encolher o quadro final.
+    fim = max(x["received_ms"] for x in fita) + 1
     if fim > clock:
         quadros.append({"pos": len(fita) - 1, "as_of_ms": fim, "alvo_ms": None})
     return quadros, pulados
@@ -210,14 +235,19 @@ def montar_entrada(fita, quadros, header):
 
 def esperado_para(fita, i, negocios):
     """Esperado independente para o quadro na posição i: tudo que a gravação
-    crua tem até o negócio fita[i], com Decimal."""
-    seq = fita[i]["seq"]
-    vol = volumes_ate(negocios, seq)
-    ate = [x for x in negocios if x["t"] <= seq]
-    ultimo = ate[-1] if ate else None
+    crua tem nos IDs presentes no prefixo fita[0..=i], com Decimal. Uma
+    duplicata reenviada traz ID antigo e não pode excluir negócios mais
+    novos do prefixo."""
+    primeiro = {}
+    for j in range(i + 1):
+        primeiro.setdefault(fita[j]["seq"], j)
+    id_set = set(primeiro)
+    vol = volumes_ate(negocios, id_set)
+    por_id = {x["t"]: x for x in negocios}
+    ultimo = por_id[max(primeiro, key=primeiro.get)] if primeiro else None
     return {
-        "seq_limite": seq,
-        "contagem": len(ate),
+        "id_set": id_set,
+        "contagem": len(id_set),
         "volume": vol,
         "preco_ultimo_micros": ultimo["price"] if ultimo else None,
         "hora_ultimo_negocio_ms": ultimo["T"] if ultimo else None,
@@ -247,7 +277,7 @@ def conferir_quadro(frame, esperado, negocios, as_of_ms):
             div.append({"item": f"janela_{janela}.omitida", "obtido": None,
                         "esperado": "quadro deveria conter a janela"})
             continue
-        vol = volumes_ate(negocios, esperado["seq_limite"],
+        vol = volumes_ate(negocios, esperado["id_set"],
                           fim_ms=as_of_ms, duracao_ms=janela)
         cmp(f"janela_{janela}.compra", (w.get("volume") or {}).get("buy"), vol["buy"])
         cmp(f"janela_{janela}.venda", (w.get("volume") or {}).get("sell"), vol["sell"])
@@ -275,12 +305,12 @@ def main() -> int:
     pasta = raw_path.parent
     sessao = args.sessao or pasta.name
 
-    negocios, problemas = ler_raw(raw_path)
-    negocios = dedup(negocios)
-    if not negocios:
+    negocios_raw, problemas = ler_raw(raw_path)
+    if not negocios_raw:
         print("gravação sem negócios válidos", file=sys.stderr)
         return 1
-    lacunas, duplicadas, ids = continuity(negocios)
+    negocios = dedup(negocios_raw)  # volumes sem dupla contagem
+    lacunas, identicas, conflitantes, ids = continuity(negocios_raw)
 
     # metadados da captura, quando existirem ao lado da gravação
     captura_meta = {}
@@ -333,21 +363,30 @@ def main() -> int:
             div = conferir_quadro(frame, esperado, negocios, q["as_of_ms"])
             if div:
                 divergencias.extend({**d, "quadro_as_of_ms": q["as_of_ms"]} for d in div)
+            esperado_janelas = {}
+            for janela in JANELAS_MS:
+                esperado_janelas[str(janela)] = volumes_ate(
+                    negocios, esperado["id_set"],
+                    fim_ms=q["as_of_ms"], duracao_ms=janela)
+            obtido_janelas = {}
+            for w in frame.get("windows", []):
+                obtido_janelas[str(w.get("duration_ms"))] = w.get("volume")
             pontos.append({
-                "alvo_ms": q["alvo_ms"],
-                "as_of_ms": q["as_of_ms"],
-                "desvio_ms": (q["as_of_ms"] - q["alvo_ms"]) if q["alvo_ms"] else None,
-                "esperado": esperado,
+                "alvo_ms_solicitado": q["alvo_ms"],
+                "as_of_ms_solicitado": q["alvo_ms"],
+                "as_of_ms_real_do_motor": frame.get("as_of_ms"),
+                "desvio_ms": (frame.get("as_of_ms", q["as_of_ms"]) - q["alvo_ms"])
+                             if q["alvo_ms"] is not None else None,
+                "esperado": {k: v for k, v in esperado.items() if k != "id_set"},
+                "esperado_por_janela": esperado_janelas,
                 "obtido": {
                     "accumulated": frame.get("accumulated"),
                     "accepted": frame.get("accepted"),
                     "duplicates": frame.get("duplicates"),
                     "last_price_micros": frame.get("last_price_micros"),
                     "last_trade_ms": frame.get("last_trade_ms"),
-                    "windows": [{"duration_ms": w.get("duration_ms"),
-                                 "volume": w.get("volume")}
-                                for w in frame.get("windows", [])],
                 },
+                "obtido_por_janela": obtido_janelas,
                 "divergencias": div,
             })
         for alvo in pulados:
@@ -360,11 +399,20 @@ def main() -> int:
         if obtido != esper:
             divergencias.append({"item": nome, "obtido": obtido, "esperado": esper})
 
-    conferir("ids.distintos_vs_lidas", len(ids), len(negocios))
+    conferir("contagem.brutas_validas", len(negocios_raw), len(ids) + identicas)
     conferir("normalizacao.linhas", report["linhas_raw"],
-             len(negocios) + len(problemas))
+             len(negocios_raw) + len(problemas))
     if fita:
         conferir("fita.linhas", len(fita), report["emitidos"] + report["duplicatas"])
+        # Duplicatas do motor = repetições idênticas que passaram à fita.
+        conferir("duplicatas_motor_vs_brutas", report["duplicatas"], identicas)
+        fita_ids = {x["seq"] for x in fita}
+        if not ultimo_negocio_preservado(negocios_raw[-1], fita_ids,
+                                         report["quarentenados"]):
+            divergencias.append({
+                "item": "ultimo_negocio_descartado",
+                "obtido": negocios_raw[-1]["t"],
+                "esperado": "presente na fita ou justificado em quarentena"})
 
     # ---- atrasos e recepção (sem atribuir causa comprovada)
     latencias = [x["E"] - x["T"] for x in negocios]
@@ -384,9 +432,23 @@ def main() -> int:
         notas.append(f"{report['quarentenados']} negócio(s) em quarentena na normalização")
     if report.get("lacunas_ids"):
         notas.append("lacuna(s) de IDs na gravação")
+    if conflitantes:
+        notas.append(f"{len(conflitantes)} repetição(ões) conflituante(s) de ID na "
+                     f"gravação crua (devem estar em quarentena)")
     quedas = captura_meta.get("quedas") or []
     if quedas:
         notas.append(f"{len(quedas)} queda(s) de conexão registrada(s) na captura")
+    if captura_meta and "erro_leitura" in captura_meta:
+        notas.append("captura.json ilegível; metadados da captura não puderam ser conferidos")
+    if captura_meta.get("interrompido_pelo_usuario"):
+        notas.append("captura interrompida pelo usuário; fita parcial preservada")
+    if captura_meta.get("falha_de_escrita"):
+        notas.append(f"falha de escrita na captura: {captura_meta['falha_de_escrita']}")
+    if captura_meta and "fim_coleta_ms" not in captura_meta \
+            and captura_meta.get("silencio_final_ms", 0) > 0:
+        notas.append("gravação antiga mediu o silêncio final após o fechamento do "
+                     "socket; nesse aspecto a sessão é inconclusiva (metadados "
+                     "originais não foram alterados)")
     if captura_meta.get("aviso_silencio_final"):
         notas.append(captura_meta["aviso_silencio_final"])
     if captura_meta.get("falha"):
@@ -413,20 +475,21 @@ def main() -> int:
         "unidades": {"preco": "milionésimos de USDT", "quantidade": "satoshi (1e-8 BTC)"},
         "contagens": {
             "linhas_raw": report["linhas_raw"],
-            "negocios_validos_distintos": len(ids),
+            "linhas_validas_na_gravacao": len(negocios_raw),
+            "ids_unicos": len(ids),
+            "repeticoes_identicas": identicas,
+            "repeticoes_conflitantes": conflitantes,
             "emitidos": report["emitidos"],
-            "duplicatas": report["duplicatas"],
+            "duplicatas_motor": report["duplicatas"],
             "quarentenados": report["quarentenados"],
             "problemas_esquema_python": problemas,
         },
         "ids": {"primeiro": ids[0], "ultimo": ids[-1], "distintos": len(ids),
                 "lacunas": lacunas},
-        "volume_sats": {
-            "compra": volumes_ate(negocios, ids[-1])["buy"],
-            "venda": volumes_ate(negocios, ids[-1])["sell"],
-            "desconhecido": volumes_ate(negocios, ids[-1])["unknown"],
-            "total": sum(volumes_ate(negocios, ids[-1]).values()),
-        },
+        "volume_sats": (lambda v: {
+            "compra": v["buy"], "venda": v["sell"],
+            "desconhecido": v["unknown"], "total": v["buy"] + v["sell"] + v["unknown"],
+        })(volumes_ate(negocios, set(ids))),
         "pontos_verificados": pontos,
         "atraso_evento_menos_execucao_E_menos_T": {
             **resumo(latencias),

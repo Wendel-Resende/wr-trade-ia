@@ -2,22 +2,34 @@
 """Testes negativos offline do conector Binance Spot da WR Trade IA.
 
 Roda tudo em localhost com um servidor WebSocket falso (biblioteca websockets,
-nenhum acesso à internet) e com arquivos sintéticos. Cobre as falhas que a
-rodada corretiva do PIT pediu demonstrar:
+nenhum acesso à internet), com conexões injetadas determinísticas e com
+arquivos sintéticos. Cada caso usa pasta de teste EXCLUSIVA em D:
+(data/binance/testes-negativos/<caso>-<timestamp>) e nada pré-existente é
+apagado. Cobre:
 
-1. Falha ao reconectar: servidor que fecha a conexão a cada tentativa ->
-   captura sai com código de erro, `captura.json` existe com o motivo e a
-   fita parcial é preservada (não some).
+1. Falha ao reconectar sem mensagens: servidor que fecha a conexão a cada
+   tentativa -> captura sai com erro, `captura.json` existe com o motivo e a
+   fita parcial é preservada.
 2. Queda com retomada e IDs descontínuos: primeira conexão envia 5 negócios e
-   cai; a retomada envia mais 4 com IDs saltados (a lacuna da queda é real) ->
-   captura registra a queda, e a verificação NÃO sai PASS: lacuna listada e
-   replay travado no ponto exato.
-3. IDs descontínuos direto na gravação -> verificação lista a lacuna, sem PASS.
-4. Janela omitida no quadro do motor -> `conferir_quadro` detecta e reporta
-   (nunca ignora em silêncio).
-5. Linha inválida na gravação -> quarentena contada com motivo e veredito sem
-   PASS limpo.
-6. Sessão existente não é sobrescrita: captura recusa pasta não vazia.
+   cai; a retomada envia mais 4 com IDs saltados (lacuna real) -> queda
+   registrada e verificação SEM PASS: lacuna listada, replay trava no ponto.
+3. IDs descontínuos direto na gravação -> lacuna listada, sem PASS.
+4. Janela omitida no quadro do motor -> `conferir_quadro` detecta e reporta.
+5. Linha inválida na gravação -> quarentena contada com motivo, sem PASS limpo.
+6. Sessão existente NÃO é sobrescrita: captura recusa pasta não vazia com
+   mensagem específica, usando duração válida, e nada é alterado.
+7. Fita com 5 quadros e UMA duplicata idêntica -> veredito PASS com a
+   duplicata contada pelo motor e volumes sem dupla contagem.
+8. Fita com ID conflitante -> quarentena contada, veredito sem PASS limpo.
+9. Fechamento lento (unidade, conexão injetada): fim de coleta marcado antes
+   do fechamento; fechamento medido separadamente; silêncio final não inclui
+   o tempo de fechamento.
+10. Falha ao abrir reconexão APÓS mensagens (unidade): fita parcial
+    preservada, queda e erro de reconexão registrados, captura marcada como
+    falha.
+11. Silêncio real (servidor localhost que envia negócios e depois silencia
+    mantendo a conexão): sem queda falsa, silêncio grande registrado e aviso
+    de silêncio final.
 
 Uso: python scripts/binance_testes_negativos.py
 Código de saída 0 se todos os casos passarem.
@@ -26,9 +38,8 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import io
 import json
-import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -43,10 +54,17 @@ TESTDIR = BASE / "data" / "binance" / "testes-negativos"
 T0 = 1797000000000
 
 
-def trade(t: int, i: int, m: bool = True) -> dict:
+def pasta_exclusiva(nome: str) -> Path:
+    """Pasta exclusiva em D:; nada pré-existente é apagado."""
+    p = TESTDIR / f"{nome}-{time.time_ns()}"
+    p.mkdir(parents=True)
+    return p
+
+
+def trade(t: int, i: int, m: bool = True, price: str = "90000.00") -> dict:
     T = T0 + i * 1000
     return {"e": "trade", "E": T + 1, "s": "BTCUSDT", "t": t,
-            "p": "90000.00", "q": "0.00100000", "T": T, "m": m, "M": True}
+            "p": price, "q": "0.00100000", "T": T, "m": m, "M": True}
 
 
 def linha(received_local_ms: int, payload) -> str:
@@ -66,15 +84,14 @@ def servidor(handler):
         holder["server"] = server
         holder["porta"] = server.sockets[0].getsockname()[1]
         pronto.set()
-        await asyncio.Future()  # roda para sempre
+        await asyncio.Future()
 
     def run():
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         loop.run_until_complete(amain())
 
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
+    threading.Thread(target=run, daemon=True).start()
     pronto.wait(timeout=10)
 
     def parar():
@@ -85,30 +102,45 @@ def servidor(handler):
     return holder["porta"], parar
 
 
-def rodar_captura(url: str, outdir: Path, segundos: float = 4.0,
-                  max_reconnects: int = 2) -> subprocess.CompletedProcess:
+def rodar_captura(url: str, outdir: Path, segundos: float = 5.0,
+                  max_reconnects: int = 2):
+    import subprocess
     return subprocess.run(
         [sys.executable, str(CAPTURE), "--url", url, "--seconds", str(segundos),
          "--outdir", str(outdir), "--max-reconnects", str(max_reconnects)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
 
 
-def rodar_check(raw: Path) -> subprocess.CompletedProcess:
+def rodar_check(raw: Path):
+    import subprocess
     return subprocess.run(
         [sys.executable, str(CHECK), "--raw", str(raw)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+
+
+def carregar_captura():
+    spec = importlib.util.spec_from_file_location("bc", CAPTURE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def carregar_check():
+    spec = importlib.util.spec_from_file_location("chk", CHECK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 # ---------------------------------------------------------------------------
 # Casos
 
-def caso_falha_reconectar() -> tuple[bool, str]:
+def caso_falha_reconectar():
     async def handler(ws):
         await ws.close()  # aceita e fecha imediatamente, sempre
 
     porta, parar = servidor(handler)
-    outdir = TESTDIR / "falha-reconectar"
-    shutil.rmtree(outdir, ignore_errors=True)
+    outdir = pasta_exclusiva("falha-reconectar")
     try:
         proc = rodar_captura(f"ws://127.0.0.1:{porta}/x", outdir, segundos=5.0,
                              max_reconnects=1)
@@ -127,7 +159,7 @@ def caso_falha_reconectar() -> tuple[bool, str]:
         parar()
 
 
-def caso_queda_com_retomada() -> tuple[bool, str]:
+def caso_queda_com_retomada():
     estado = {"conexoes": 0}
 
     async def handler(ws):
@@ -141,11 +173,10 @@ def caso_queda_com_retomada() -> tuple[bool, str]:
             for i in range(4):
                 await ws.send(json.dumps(trade(107 + i, 5 + i)))
                 await asyncio.sleep(0.05)
-            await asyncio.sleep(60)  # segura até o orçamento da captura
+            await asyncio.sleep(120)
 
     porta, parar = servidor(handler)
-    outdir = TESTDIR / "queda-retomada"
-    shutil.rmtree(outdir, ignore_errors=True)
+    outdir = pasta_exclusiva("queda-retomada")
     try:
         proc = rodar_captura(f"ws://127.0.0.1:{porta}/x", outdir, segundos=5.0,
                              max_reconnects=2)
@@ -156,8 +187,7 @@ def caso_queda_com_retomada() -> tuple[bool, str]:
             return False, f"queda não registrada: {meta.get('quedas')}"
         if meta.get("mensagens") != 9:
             return False, f"mensagens inesperadas: {meta.get('mensagens')}"
-        # Verificação: lacuna real -> sem PASS.
-        chk = rodar_check(outdir / "fita-raw.jsonl")
+        rodar_check(outdir / "fita-raw.jsonl")
         verif = json.loads((outdir / "verificacao.json").read_text(encoding="utf-8"))
         if verif["veredito"] == "PASS":
             return False, "veredito PASS com queda e IDs descontínuos"
@@ -171,16 +201,13 @@ def caso_queda_com_retomada() -> tuple[bool, str]:
         parar()
 
 
-def caso_ids_descontinuos_direto() -> tuple[bool, str]:
-    outdir = TESTDIR / "ids-descontinuos"
-    shutil.rmtree(outdir, ignore_errors=True)
-    outdir.mkdir(parents=True)
+def caso_ids_descontinuos_direto():
+    outdir = pasta_exclusiva("ids-descontinuos")
     raw = outdir / "fita-raw.jsonl"
     with open(raw, "w", encoding="utf-8") as f:
-        # 100,101,102, 105,106,107 (saltou 103,104)
         for idx, t in enumerate([100, 101, 102, 105, 106, 107]):
             f.write(linha(T0 + idx * 1000 + 50, trade(t, idx)) + "\n")
-    proc = rodar_check(raw)
+    rodar_check(raw)
     verif = json.loads((outdir / "verificacao.json").read_text(encoding="utf-8"))
     if verif["veredito"] == "PASS":
         return False, "PASS com IDs descontínuos"
@@ -189,16 +216,14 @@ def caso_ids_descontinuos_direto() -> tuple[bool, str]:
     return True, f"veredito={verif['veredito']}, lacuna {verif['ids']['lacunas']}"
 
 
-def caso_janela_omitida() -> tuple[bool, str]:
-    spec = importlib.util.spec_from_file_location("chk", CHECK)
-    chk = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(chk)
+def caso_janela_omitida():
+    chk = carregar_check()
     frame = {
         "accumulated": {"buy": 0, "sell": 0, "unknown": 0},
         "accepted": 0, "last_price_micros": 0, "last_trade_ms": 0,
         "windows": [],  # janelas omitidas de propósito
     }
-    esperado = {"seq_limite": 0, "contagem": 0,
+    esperado = {"id_set": set(), "contagem": 0,
                 "volume": {"buy": 0, "sell": 0, "unknown": 0},
                 "preco_ultimo_micros": None, "hora_ultimo_negocio_ms": None}
     div = chk.conferir_quadro(frame, esperado, [], 1000)
@@ -208,10 +233,8 @@ def caso_janela_omitida() -> tuple[bool, str]:
     return True, "janela 15 s e 60 s omitidas detectadas"
 
 
-def caso_linha_invalida() -> tuple[bool, str]:
-    outdir = TESTDIR / "linha-invalida"
-    shutil.rmtree(outdir, ignore_errors=True)
-    outdir.mkdir(parents=True)
+def caso_linha_invalida():
+    outdir = pasta_exclusiva("linha-invalida")
     raw = outdir / "fita-raw.jsonl"
     with open(raw, "w", encoding="utf-8") as f:
         for i in range(5):
@@ -220,7 +243,7 @@ def caso_linha_invalida() -> tuple[bool, str]:
         payload = trade(205, 5)
         payload["e"] = "depthUpdate"
         f.write(linha(T0 + 6 * 1000 + 50, payload) + "\n")
-    proc = rodar_check(raw)
+    rodar_check(raw)
     verif = json.loads((outdir / "verificacao.json").read_text(encoding="utf-8"))
     if verif["veredito"] == "PASS":
         return False, "PASS com linha inválida na gravação"
@@ -232,17 +255,179 @@ def caso_linha_invalida() -> tuple[bool, str]:
                   f"2 quarentenas com motivo")
 
 
-def caso_nao_sobrescrever() -> tuple[bool, str]:
-    outdir = TESTDIR / "nao-sobrescrever"
-    shutil.rmtree(outdir, ignore_errors=True)
-    outdir.mkdir(parents=True)
-    (outdir / "captura.json").write_text("{}", encoding="utf-8")
-    proc = rodar_captura("ws://127.0.0.1:1/x", outdir, segundos=1.0)
+def caso_nao_sobrescrever():
+    outdir = pasta_exclusiva("nao-sobrescrever")
+    marcador = outdir / "captura.json"
+    marcador.write_text('{"sinal": "preexistente"}', encoding="utf-8")
+    proc = rodar_captura("ws://127.0.0.1:1/x", outdir, segundos=5.0)
+    try:
+        err = proc.stderr.decode("utf-8")
+    except UnicodeDecodeError:
+        err = proc.stderr.decode("cp1252", "replace")
     if proc.returncode != 2:
-        return False, f"esperava recusa (exit 2), veio {proc.returncode}"
-    if (outdir / "captura.json").read_text(encoding="utf-8") != "{}":
-        return False, "sessão existente foi alterada"
-    return True, "pasta não vazia recusada com exit 2"
+        return False, f"esperava recusa (exit 2), veio {proc.returncode}: {err[:120]}"
+    if "sessão existente" not in err:
+        return False, f"recusa sem mensagem específica de sessão existente: {err[:160]}"
+    if marcador.read_text(encoding="utf-8") != '{"sinal": "preexistente"}':
+        return False, "arquivo preexistente foi alterado"
+    if (outdir / "fita-raw.jsonl").exists():
+        return False, "fita nova foi criada sobre pasta existente"
+    return True, "pasta não vazia recusada com exit 2 e mensagem específica; nada alterado"
+
+
+def fita_completa(outdir: Path, repetir=None, price_repetido=None):
+    """Fita de 70 s (suficiente para 5 quadros: 4 alvos + final)."""
+    raw = outdir / "fita-raw.jsonl"
+    with open(raw, "w", encoding="utf-8") as f:
+        for i in range(70):
+            f.write(linha(T0 + i * 1000 + 50, trade(400 + i, i)) + "\n")
+        if repetir is not None:
+            payload = trade(400 + repetir, repetir,
+                            price=price_repetido or "90000.00")
+            f.write(linha(T0 + 200000, payload) + "\n")
+    return raw
+
+
+def caso_duplicata_identica():
+    outdir = pasta_exclusiva("duplicata-identica")
+    raw = fita_completa(outdir, repetir=10)
+    rodar_check(raw)
+    verif = json.loads((outdir / "verificacao.json").read_text(encoding="utf-8"))
+    c = verif["contagens"]
+    if verif["veredito"] != "PASS":
+        return False, f"esperava PASS com duplicata legítima, veio {verif['veredito']}: {verif['divergencias'][:2]}"
+    if c["repeticoes_identicas"] != 1 or c["duplicatas_motor"] != 1:
+        return False, f"contagem de duplicatas errada: {c}"
+    if c["ids_unicos"] != 70 or c["linhas_validas_na_gravacao"] != 71:
+        return False, f"contagem bruta errada: {c}"
+    pontos = verif["pontos_verificados"]
+    if len(pontos) != 5:
+        return False, f"esperava 5 quadros verificados, veio {len(pontos)}"
+    return True, (f"PASS com 1 duplicata contada pelo motor, 5 quadros, "
+                  f"volumes sem dupla contagem")
+
+
+def caso_id_conflitante():
+    outdir = pasta_exclusiva("id-conflitante")
+    raw = fita_completa(outdir, repetir=10, price_repetido="90000.01")
+    rodar_check(raw)
+    verif = json.loads((outdir / "verificacao.json").read_text(encoding="utf-8"))
+    c = verif["contagens"]
+    if verif["veredito"] == "PASS":
+        return False, "PASS com ID conflitante"
+    if len(c["repeticoes_conflitantes"]) != 1:
+        return False, f"conflito não classificado: {c}"
+    if c["quarentenados"] < 1:
+        return False, f"conflito não foi para quarentena: {c}"
+    return True, (f"veredito={verif['veredito']}, conflito classificado e em "
+                  f"quarentena")
+
+
+class FakeWS:
+    """Conexão falsa determinística para testes de unidade da captura."""
+
+    def __init__(self, messages, falha_apos=False, close_delay=0.0):
+        self.messages = list(messages)
+        self.falha_apos = falha_apos
+        self.close_delay = close_delay
+
+    async def recv(self):
+        if self.messages:
+            return self.messages.pop(0)
+        if self.falha_apos:
+            raise websockets.exceptions.ConnectionClosedError(None, None)
+        await asyncio.sleep(3600)  # silêncio até o timeout da captura
+
+    async def close(self):
+        if self.close_delay:
+            await asyncio.sleep(self.close_delay)
+
+
+def caso_fechamento_lento():
+    bc = carregar_captura()
+    outdir = pasta_exclusiva("fechamento-lento")
+    arquivo = io.StringIO()
+    msg = json.dumps(trade(500, 0))
+    chamadas = {"n": 0}
+
+    async def fabrica(url):
+        chamadas["n"] += 1
+        return FakeWS([msg], close_delay=0.8)  # fechamento lento de propósito
+
+    captura = bc.Captura("ws://fake/x", 1.0, arquivo, 2, fabrica_conexao=fabrica)
+    asyncio.run(captura.executar())
+    meta = captura.meta
+    if "fim_coleta_ms" not in meta or "fechamento_ms" not in meta:
+        return False, f"campos de fechamento ausentes: {sorted(meta)}"
+    if not (600 <= meta["fechamento_ms"] <= 2500):
+        return False, f"fechamento lento não medido: {meta['fechamento_ms']} ms"
+    if meta["fim_coleta_ms"] > meta["fim_ms"]:
+        return False, "fim de coleta depois do fim"
+    # Orçamento de 1 s com negócio no início: o silêncio real é ~1 s. Se a
+    # medição incluísse o fechamento (0,8 s), daria ~1,8 s.
+    if meta["silencio_final_ms"] > 1300:
+        return False, (f"silêncio final incluiu o fechamento: "
+                       f"{meta['silencio_final_ms']} ms")
+    return True, (f"fechamento medido à parte ({meta['fechamento_ms']} ms), "
+                  f"silêncio final {meta['silencio_final_ms']} ms sem o fechamento")
+
+
+def caso_falha_reconexao_apos_mensagens():
+    bc = carregar_captura()
+    outdir = pasta_exclusiva("falha-reconexao-pos-mensagens")
+    arquivo = io.StringIO()
+    chamadas = {"n": 0}
+
+    async def fabrica(url):
+        chamadas["n"] += 1
+        if chamadas["n"] == 1:
+            return FakeWS([json.dumps(trade(600 + i, i)) for i in range(2)],
+                          falha_apos=True)
+        raise ConnectionRefusedError("conexão recusada")
+
+    captura = bc.Captura("ws://fake/x", 5.0, arquivo, 1, fabrica_conexao=fabrica)
+    asyncio.run(captura.executar())
+    meta = captura.meta
+    if meta.get("mensagens") != 2:
+        return False, f"mensagens esperadas 2, veio {meta.get('mensagens')}"
+    if len(meta.get("quedas", [])) != 1:
+        return False, f"queda não registrada: {meta.get('quedas')}"
+    if not meta.get("erros_de_conexao"):
+        return False, "erro ao abrir a reconexão não registrado"
+    if not meta.get("falha"):
+        return False, "captura não marcada como falha"
+    if arquivo.getvalue().count("\n") != 2:
+        return False, "fita parcial não preservada"
+    if meta.get("conexoes_bem_sucedidas") != 1 or meta.get("conexoes_tentadas") != 2:
+        return False, f"contagem de conexões errada: {meta.get('conexoes_tentadas')}/{meta.get('conexoes_bem_sucedidas')}"
+    return True, (f"2 mensagens preservadas, queda + erro de reconexão "
+                  f"registrados, captura marcada como falha")
+
+
+def caso_silencio_real():
+    async def handler(ws):
+        for i in range(3):
+            await ws.send(json.dumps(trade(700 + i, i)))
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(120)  # conexão viva, em silêncio
+
+    porta, parar = servidor(handler)
+    outdir = pasta_exclusiva("silencio-real")
+    try:
+        proc = rodar_captura(f"ws://127.0.0.1:{porta}/x", outdir, segundos=8.0)
+        meta = json.loads((outdir / "captura.json").read_text(encoding="utf-8"))
+        if meta.get("mensagens") != 3:
+            return False, f"mensagens inesperadas: {meta.get('mensagens')}"
+        if meta.get("quedas"):
+            return False, f"queda falsa em silêncio real: {meta.get('quedas')}"
+        if meta.get("silencio_final_ms", 0) < 5000:
+            return False, f"silêncio final não registrado: {meta.get('silencio_final_ms')}"
+        if not meta.get("aviso_silencio_final"):
+            return False, "silêncio final sem queda não recebeu aviso"
+        return True, (f"sem queda falsa, silêncio final {meta['silencio_final_ms']} ms "
+                      f"na conexão viva, aviso emitido")
+    finally:
+        parar()
 
 
 CASOS = [
@@ -252,10 +437,20 @@ CASOS = [
     ("janela omitida no quadro", caso_janela_omitida),
     ("linha inválida na gravação", caso_linha_invalida),
     ("sessão existente não sobrescrita", caso_nao_sobrescrever),
+    ("duplicata idêntica com 5 quadros", caso_duplicata_identica),
+    ("ID conflitante", caso_id_conflitante),
+    ("fechamento lento medido à parte", caso_fechamento_lento),
+    ("falha ao reconectar após mensagens", caso_falha_reconexao_apos_mensagens),
+    ("silêncio real sem queda falsa", caso_silencio_real),
 ]
 
 
 def main() -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     TESTDIR.mkdir(parents=True, exist_ok=True)
     falhas = 0
     for nome, fn in CASOS:
