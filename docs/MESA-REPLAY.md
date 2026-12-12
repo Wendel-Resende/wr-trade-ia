@@ -55,15 +55,18 @@ agressor, horários e ids vêm da fita.
 
 ## Testes
 
-- `scripts/binance_mesa_testes.py` — **8/8**: portão (truncada, metadados
+- `scripts/binance_mesa_testes.py` — **10/10** na rodada 2 (portão
+  (truncada, metadados
   vazios, falha declarada, pasta inexistente), pontos da gravação x cálculo
   independente em Python (melhores ofertas, spread, uid e saldo na linha do
   snapshot COM ponte e em pontos adiante), determinismo headless (duas
   execuções idênticas), lado desconhecido fora do saldo, saldo assinado
   151902Z (final −5,50232 BTC), saldo sintético (positivo/zero/negativo/troca
   de sinal/1 sat/reenvio exato/desconhecido), ausência de dado futuro antes
-  do 1º negócio e campos inválidos/divergência bloqueando.
-- Testes unitários Rust do `wt-mesa`: **10/10** (formato com sinal sem
+  do 1º negócio, campos inválidos/divergência bloqueando, e métricas
+  (VWAP/velas/volume por preço) x cálculo independente em 151902Z e em
+  sessão sintética com silêncio/limite/reenvio.
+- Testes unitários Rust do `wt-mesa`: **15/15** (formato com sinal sem
   truncar, passo = 1 evento com horários iguais, pausa congela relógio,
   retomada sem pulo, teto do relógio no fim da fita, troca de sessão falha
   limpa estado, duplicata fora do saldo, campo inválido bloqueia).
@@ -105,6 +108,35 @@ agressor, horários e ids vêm da fita.
 - Limitação observada: a vazão da thread de feed depende da carga da
   máquina (capturas de evidência usam 100× e pausa automática para serem
   determinísticas).
+
+### Rodada corretiva 2 (revisão do PIT sobre 7153d0f): métricas e legibilidade
+
+- **Métricas no replay offline**: velas temporais OHLCV + saldo por
+  intervalo (período 1 s), VWAP da sessão e volume negociado por preço
+  (top 10 ticks de 0,01 USDT), em painéis da própria mesa. Só negócios
+  JÁ PROCESSADOS, cada um uma vez (reenvio exato fora); ordens do livro
+  não entram nas métricas; lado desconhecido entra no volume e no VWAP,
+  fora do saldo.
+- Cada painel indica **período** (1 s), **fonte de horário** (recepção
+  local) e **vela parcial** (marcação "parcial" em âmbar até o bucket
+  fechar no relógio virtual).
+- **Legibilidade**: topo do livro destacado (melhor compra/venda em fundo
+  mais forte); fita rola até o negócio mais recente (e para quando o
+  usuário sobe a fita para inspecionar).
+- **Referência de tempo explícita** dos indicadores: `relogio_ref` no
+  estado e chip "ref" na UI (em andamento / pausado no último evento /
+  fim_coleta); passo e pausa não antecipam evento (teste unitário).
+- **Testes**: `binance_mesa_testes.py` **10/10** (novos: métricas da
+  151902Z nos pontos 177/1500/3006 contra cálculo independente — VWAP
+  num/den exatos, todas as velas, volume por preço; métricas sintéticas:
+  silêncio sem bucket, limite de bucket 2999 ms, reenvio e desconhecido);
+  unitários wt-mesa **15/15** (OHLCV/VWAP/volume por preço, pausa/passo
+  estáveis); regressões wt-core 59 lib + 9 integração, livro 31/31,
+  negócios 16/16.
+- **Evidência**: capturas da área cliente com os painéis
+  (`mesa-151902Z-intermediario.png`: 1500/3006 PAUSADO, −3,10437 BTC/969;
+  `mesa-151902Z-final.png`: 3006/3006 fim, −5,50232 BTC/2027, VWAP
+  48085,40 USDT). Conferidas antes de entregar.
 
 ## Limitações desta fatia
 

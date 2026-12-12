@@ -62,6 +62,71 @@ struct SessaoCarregada {
     max_hora_ms: i64, // maior horário da fita (teto do relógio no fim)
 }
 
+/// Vela temporal agregada (OHLCV + saldo do intervalo), por bucket de tempo.
+#[derive(Default)]
+struct CandleAgg {
+    o: i64,
+    h: i64,
+    l: i64,
+    c: i64,
+    vol_sats: u64,      // volume total (desconhecido incluído)
+    vol_buy_sats: u64,
+    vol_sell_sats: u64,
+    liq: i128,          // saldo líquido do intervalo (desconhecido fora)
+    n: u64,
+}
+
+/// Métricas dos negócios JÁ PROCESSADOS: cada negócio conta UMA vez
+/// (reenvio exato fora); ordens do livro não entram (só negócios).
+struct Metricas {
+    periodo_ms: i64,
+    candles: std::collections::BTreeMap<i64, CandleAgg>,
+    vwap_num: i128, // Σ preço_micros * qtd_sats
+    vwap_den: i128, // Σ qtd_sats
+    vol_preco: std::collections::BTreeMap<i64, (u64, u64, u64)>, // tick -> (tot, buy, sell) sats
+    n_contados: u64,
+}
+
+impl Metricas {
+    fn novo(periodo_ms: i64) -> Self {
+        Metricas { periodo_ms, candles: Default::default(), vwap_num: 0, vwap_den: 0,
+                   vol_preco: Default::default(), n_contados: 0 }
+    }
+
+    fn registrar(&mut self, n: &LinhaNegocio) {
+        if !n.conta {
+            return; // reenvio exato: uma única vez
+        }
+        let b = n.recep_ms.div_euclid(self.periodo_ms);
+        let e = self.candles.entry(b).or_insert(CandleAgg {
+            o: n.preco_micros, h: n.preco_micros, l: n.preco_micros,
+            c: n.preco_micros, ..Default::default()
+        });
+        e.h = e.h.max(n.preco_micros);
+        e.l = e.l.min(n.preco_micros);
+        e.c = n.preco_micros;
+        e.vol_sats += n.qtd_sats;
+        e.n += 1;
+        let delta = match n.agressor {
+            "buy" => { e.vol_buy_sats += n.qtd_sats; n.qtd_sats as i128 }
+            "sell" => { e.vol_sell_sats += n.qtd_sats; -(n.qtd_sats as i128) }
+            _ => 0, // desconhecido: entra no volume e no VWAP, fora do saldo
+        };
+        e.liq += delta;
+        self.vwap_num += (n.preco_micros as i128) * (n.qtd_sats as i128);
+        self.vwap_den += n.qtd_sats as i128;
+        let tick = n.preco_micros.div_euclid(10_000); // 0,01 USDT
+        let v = self.vol_preco.entry(tick).or_insert((0, 0, 0));
+        v.0 += n.qtd_sats;
+        match n.agressor {
+            "buy" => v.1 += n.qtd_sats,
+            "sell" => v.2 += n.qtd_sats,
+            _ => {}
+        }
+        self.n_contados += 1;
+    }
+}
+
 struct EstadoFeed {
     sessao: Option<SessaoCarregada>,
     bloqueios: Vec<String>,
@@ -73,6 +138,7 @@ struct EstadoFeed {
     pausado: bool,
     passo_pendente: bool,
     carga_requisitada: bool, // --carregar explícito: auto-carga da UI não substitui
+    metricas: Metricas,
     velocidade_pct: i64, // 100 = tempo real; 1000 = 10x
     parar_em: Option<usize>, // pausa automática nesta linha (evidência)
     terminou: bool,
@@ -92,6 +158,7 @@ impl EstadoFeed {
             pausado: false,
             passo_pendente: false,
             carga_requisitada: false,
+            metricas: Metricas::novo(1000),
             velocidade_pct: 1000,
             parar_em: None,
             terminou: false,
@@ -369,6 +436,42 @@ fn estado_json(st: &EstadoFeed) -> Value {
     } else {
         sessao.negocios.get(st.negocios_vistos - 1)
     };
+    let agora_ms = st.base_evento_ms.map(|b| b + st.tempo_replay_ms);
+    let velas: Vec<Value> = st.metricas.candles.iter().rev().take(12).rev()
+        .map(|(b, c)| {
+            let parcial = agora_ms.map_or(true, |a| (b + 1) * st.metricas.periodo_ms > a);
+            json!({
+                "ini_ms": b * st.metricas.periodo_ms,
+                "o": formatar_preco(c.o).trim().to_string(),
+                "h": formatar_preco(c.h).trim().to_string(),
+                "l": formatar_preco(c.l).trim().to_string(),
+                "c": formatar_preco(c.c).trim().to_string(),
+                "o_micros": c.o, "h_micros": c.h, "l_micros": c.l, "c_micros": c.c,
+                "vol_btc": btc_fmt(c.vol_sats),
+                "vol_compra_btc": btc_fmt(c.vol_buy_sats),
+                "vol_venda_btc": btc_fmt(c.vol_sell_sats),
+                "liq_btc": btc_signed(c.liq),
+                "liq_sats": c.liq,
+                "n": c.n,
+                "parcial": parcial,
+            })
+        }).collect();
+    let mut vp: Vec<(i64, (u64, u64, u64))> =
+        st.metricas.vol_preco.iter().map(|(k, v)| (*k, *v)).collect();
+    vp.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(b.0.cmp(&a.0)));
+    vp.truncate(10);
+    let vol_preco: Vec<Value> = vp.iter().map(|(k, v)| json!({
+        "preco_micros": k * 10_000,
+        "preco": formatar_preco(k * 10_000).trim().to_string(),
+        "vol_btc": btc_fmt(v.0),
+        "compra_btc": btc_fmt(v.1),
+        "venda_btc": btc_fmt(v.2),
+    })).collect();
+    let vwap_micros = if st.metricas.vwap_den > 0 {
+        Some(st.metricas.vwap_num / st.metricas.vwap_den)
+    } else {
+        None
+    };
     let saldo_compra = ultimo_neg.map(|n| n.saldo_compra_sats).unwrap_or(0);
     let saldo_venda = ultimo_neg.map(|n| n.saldo_venda_sats).unwrap_or(0);
     json!({
@@ -413,6 +516,15 @@ fn estado_json(st: &EstadoFeed) -> Value {
             "negocios_vistos": st.negocios_vistos,
         },
         "ini_observado_ms": ini,
+        "metricas": {
+            "periodo_ms": st.metricas.periodo_ms,
+            "fonte_horario": "recepcao_local",
+            "vwap_micros": vwap_micros,
+            "vwap": vwap_micros.map(|x| formatar_preco(i64::try_from(x).unwrap_or(0)).trim().to_string()),
+            "n_contados": st.metricas.n_contados,
+            "velas": velas,
+            "volume_preco": vol_preco,
+        },
     })
 }
 
@@ -433,6 +545,9 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
     st.replay.alimentar(v, (st.pos + 1) as u64);
     if v.get("tipo").and_then(|t| t.as_str()) == Some("trade") {
         st.negocios_vistos += 1;
+        if let Some(nrow) = sessao.negocios.get(st.negocios_vistos - 1) {
+            st.metricas.registrar(nrow); // só negócios processados, uma vez
+        }
     }
     st.pos += 1;
     if st.pos >= sessao.fita.len() {
@@ -520,6 +635,7 @@ fn thread_feed(estado: Arc<Mutex<EstadoFeed>>) {
 fn limpar_estado(st: &mut EstadoFeed) {
     st.sessao = None;
     st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
+    st.metricas = Metricas::novo(1000);
     st.pos = 0;
     st.negocios_vistos = 0;
     st.tempo_replay_ms = 0;
@@ -649,11 +765,13 @@ fn modo_verificar(args: &[String]) -> ! {
     }
     let mut replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
     let mut negocio_idx = 0usize;
+    let mut metricas = Metricas::novo(1000);
     let mut saida = Vec::new();
     for (n, v) in sessao.fita.iter().enumerate() {
         replay.alimentar(v, (n + 1) as u64);
         if v.get("tipo").and_then(|t| t.as_str()) == Some("trade") {
             negocio_idx += 1;
+            metricas.registrar(&sessao.negocios[negocio_idx - 1]);
         }
         let linha = (n + 1) as u64;
         if pontos.contains(&linha) {
@@ -677,6 +795,21 @@ fn modo_verificar(args: &[String]) -> ! {
                     .map(|x| x.saldo_compra_sats as i128 - x.saldo_venda_sats as i128)
                     .unwrap_or(0),
                 "negocios_vistos": negocio_idx,
+                "metricas": {
+                    "vwap_num": metricas.vwap_num.to_string(),
+                    "vwap_den": metricas.vwap_den.to_string(),
+                    "n_contados": metricas.n_contados,
+                    "velas": metricas.candles.iter().map(|(b, c)| json!({
+                        "b": b, "o_micros": c.o, "h_micros": c.h, "l_micros": c.l,
+                        "c_micros": c.c, "vol_sats": c.vol_sats,
+                        "vol_buy_sats": c.vol_buy_sats, "vol_sell_sats": c.vol_sell_sats,
+                        "liq_sats": c.liq, "n": c.n,
+                        "parcial": hora_linha(v).map_or(true, |h| (b + 1) * 1000 > h),
+                    })).collect::<Vec<_>>(),
+                    "vol_preco": metricas.vol_preco.iter().map(|(k, v)| json!({
+                        "tick": k, "tot_sats": v.0, "buy_sats": v.1, "sell_sats": v.2,
+                    })).collect::<Vec<_>>(),
+                },
             }));
         }
     }
@@ -1015,6 +1148,68 @@ mod testes {
         let ultimo = s.negocios.last().unwrap();
         assert_eq!(ultimo.saldo_compra_sats, 30_000_000);
         assert_eq!(s.negocios.len(), 2);
+    }
+
+    #[test]
+    fn metricas_ohlcv_vwap_volume_por_preco() {
+        let dir = sessao_sintetica("metricas", &[
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.10000000", Some(false)), // bucket 1
+            trade(2, 1900, "90002.00", "0.20000000", Some(true)),  // bucket 1
+            trade(3, 2500, "90001.00", "0.00000001", None),        // bucket 2 desconhecido
+            trade(3, 2600, "90001.00", "0.00000001", None),        // reenvio exato
+            trade(4, 2999, "90003.00", "0.10000000", Some(true)),  // limite bucket 2
+            json!({"tipo": "fim_coleta", "received_local_ms": 9000}),
+        ]);
+        let (s, bloqueios) = carregar_sessao(dir.to_str().unwrap()).unwrap();
+        assert!(bloqueios.is_empty(), "{:?}", bloqueios);
+        let mut m = Metricas::novo(1000);
+        for n in &s.negocios {
+            m.registrar(n);
+        }
+        assert_eq!(m.n_contados, 4, "reenvio exato conta uma única vez");
+        let c1 = m.candles.get(&1).unwrap();
+        assert_eq!((c1.o, c1.h, c1.l, c1.c),
+                   (90_000_000_000, 90_002_000_000, 90_000_000_000, 90_002_000_000));
+        assert_eq!(c1.vol_sats, 30_000_000);
+        assert_eq!(c1.liq, 10_000_000 - 20_000_000);
+        assert_eq!(c1.n, 2);
+        let c2 = m.candles.get(&2).unwrap();
+        assert_eq!((c2.o, c2.h, c2.l, c2.c),
+                   (90_001_000_000, 90_003_000_000, 90_001_000_000, 90_003_000_000));
+        assert_eq!(c2.vol_sats, 10_000_001, "desconhecido entra no volume");
+        assert_eq!(c2.liq, -10_000_000, "desconhecido fora do saldo");
+        assert_eq!(c2.n, 2);
+        let esperado_num = 90_000_000_000i128 * 10_000_000
+            + 90_002_000_000 * 20_000_000
+            + 90_001_000_000 * 1
+            + 90_003_000_000 * 10_000_000;
+        assert_eq!(m.vwap_den, 40_000_001);
+        assert_eq!(m.vwap_num, esperado_num, "desconhecido entra no VWAP");
+        assert_eq!(m.vol_preco.get(&9_000_000).unwrap().0, 10_000_000);
+        assert_eq!(m.vol_preco.get(&9_000_100).unwrap().0, 1);
+        assert_eq!(m.vol_preco.get(&9_000_300).unwrap().2, 10_000_000);
+    }
+
+    #[test]
+    fn metricas_estaveis_em_pausa_e_passo() {
+        let dir = sessao_sintetica("metricas-pausa", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            trade(2, 5010, "90000.50", "0.25000000", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 9000}),
+        ]);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        cmd_passo(&mut st).unwrap(); // snapshot
+        tick(&mut st, Instant::now());
+        cmd_passo(&mut st).unwrap(); // trade 1
+        tick(&mut st, Instant::now());
+        assert_eq!(st.metricas.n_contados, 1);
+        cmd_pausar(&mut st);
+        tick(&mut st, Instant::now() + Duration::from_secs(3600));
+        assert_eq!(st.metricas.n_contados, 1, "pausa não antecipa evento");
+        assert_eq!(st.metricas.candles.len(), 1);
     }
 
     #[test]

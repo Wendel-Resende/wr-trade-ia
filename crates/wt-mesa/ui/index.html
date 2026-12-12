@@ -34,8 +34,9 @@
   button:hover { border-color: var(--blue); }
   button.primary { border-color: var(--green); color: var(--green); }
   button.warn { border-color: var(--amber); color: var(--amber); }
-  main { flex: 1; display: grid; grid-template-columns: 1.1fr 1fr; gap: 1px;
-         background: var(--line); overflow: hidden; }
+  main { flex: 1; display: grid; grid-template-columns: 1.1fr 1fr;
+         grid-template-rows: minmax(0, 1fr) minmax(0, 320px);
+         gap: 1px; background: var(--line); overflow: hidden; }
   section { background: var(--panel2); overflow: auto; padding: 8px 12px; }
   h2 { font-size: 11px; color: var(--dim); text-transform: uppercase;
        letter-spacing: 1px; margin: 6px 0; }
@@ -45,6 +46,9 @@
   td.txt, th.txt { text-align: left; }
   .bid td { background: var(--bid); }
   .ask td { background: var(--ask); }
+  .bid.topo td { background: #1d4a2c; font-weight: 700; }
+  .ask.topo td { background: #4a1d1d; font-weight: 700; }
+  .parcial { color: var(--amber); font-weight: 700; }
   .spread-row td { background: var(--panel); color: var(--amber); font-weight: 700;
                    text-align: center; border-top: 1px solid var(--line);
                    border-bottom: 1px solid var(--line); }
@@ -100,14 +104,36 @@
     <h2>livro de ofertas — BTCUSDT spot (preço USDT · qty BTC)</h2>
     <table id="livro"></table>
   </section>
-  <section>
-    <h2>fita de negócios — agressor oficial (marca m) e saldo acumulado</h2>
+  <section id="sec-fita">
+    <h2>fita de negócios — agressor oficial (marca m) e saldo acumulado (mais recente visível)</h2>
     <table id="fita">
       <thead><tr>
         <th class="txt">hora recep.</th><th>preço</th><th>qty BTC</th>
         <th class="txt">agressor</th><th>saldo líquido BTC</th><th>t</th>
       </tr></thead>
       <tbody id="fita-corpo"></tbody>
+    </table>
+  </section>
+  <section id="sec-velas">
+    <h2>candles temporais OHLCV + saldo por intervalo (1 s) — fonte de horário: recepção local; vela parcial marcada</h2>
+    <table id="velas">
+      <thead><tr>
+        <th class="txt">ini</th><th>O</th><th>H</th><th>L</th><th>C</th>
+        <th>vol BTC</th><th class="txt">compra</th><th class="txt">venda</th>
+        <th>saldo int. BTC</th><th>n</th><th class="txt">estado</th>
+      </tr></thead>
+      <tbody id="velas-corpo"></tbody>
+    </table>
+  </section>
+  <section>
+    <h2>volume negociado por preço (top 10 ticks de 0,01 USDT) · VWAP da sessão</h2>
+    <div class="chip">VWAP <b id="vwap">—</b> USDT · negócios contados <b id="vwap-n">—</b>
+      · só negócios processados, cada um uma vez; desconhecido entra no volume/VWAP</div>
+    <table id="volpreco">
+      <thead><tr>
+        <th>preço</th><th>vol BTC</th><th>compra</th><th>venda</th>
+      </tr></thead>
+      <tbody id="volpreco-corpo"></tbody>
     </table>
   </section>
 </main>
@@ -139,9 +165,9 @@ function renderLivro(q) {
   for (let i = 0; i < n; i++) {
     const a = asks[i], b = bids[i];
     html += "<tr>";
-    html += b ? `<td class='txt'>${(b[0]/1e6).toFixed(2)}</td><td>${(b[1]/1e8).toFixed(5)}</td>`
+    html += b ? `<td class='txt${i === 0 ? " topo" : ""} bid'>${(b[0]/1e6).toFixed(2)}</td><td class='bid'>${(b[1]/1e8).toFixed(5)}</td>`
               : "<td>—</td><td>—</td>";
-    html += a ? `<td class='txt'>${(a[0]/1e6).toFixed(2)}</td><td>${(a[1]/1e8).toFixed(5)}</td>`
+    html += a ? `<td class='ask${i === asks.length - 1 ? " topo" : ""}'>${(a[0]/1e6).toFixed(2)}</td><td class='ask'>${(a[1]/1e8).toFixed(5)}</td>`
               : "<td>—</td><td>—</td>";
     html += "</tr>";
   }
@@ -165,7 +191,20 @@ function renderFita(rows) {
          + `<td>${r.qtd_btc}</td><td class='txt'>${ag}</td>`
          + `<td class='${cls}'>${liq}</td><td>${r.t}</td></tr>`;
   }).join("");
+  // negócio mais recente visível (a menos que o usuário tenha subido a fita)
+  if (scroll_fita_ok) {
+    const el = $("sec-fita");
+    el.scrollTop = el.scrollHeight;
+  }
 }
+let scroll_fita_ok = true;
+document.addEventListener("DOMContentLoaded", () => {
+  const el = $("sec-fita");
+  if (!el) return;
+  el.addEventListener("scroll", () => {
+    scroll_fita_ok = el.scrollTop + el.clientHeight >= el.scrollHeight - 40;
+  });
+});
 
 async function atualizar() {
   try {
@@ -211,6 +250,19 @@ async function atualizar() {
     }
     renderLivro(q);
     renderFita(e.negocios || []);
+    const m = e.metricas || {};
+    $("vwap").textContent = m.vwap || "—";
+    $("vwap-n").textContent = m.n_contados === undefined ? "—" : m.n_contados;
+    $("velas-corpo").innerHTML = (m.velas || []).map(v => {
+      const liqcls = v.liq_sats < 0 ? "neg" : "pos";
+      return `<tr><td class='txt'>${new Date(v.ini_ms).toISOString().slice(11, 23)}</td>`
+        + `<td>${v.o}</td><td>${v.h}</td><td>${v.l}</td><td>${v.c}</td>`
+        + `<td>${v.vol_btc}</td><td class='txt'>${v.vol_compra_btc}</td><td class='txt'>${v.vol_venda_btc}</td>`
+        + `<td class='${liqcls}'>${v.liq_btc}</td><td>${v.n}</td>`
+        + `<td class='txt'>${v.parcial ? "<span class='parcial'>parcial</span>" : "fechada"}</td></tr>`;
+    }).join("");
+    $("volpreco-corpo").innerHTML = (m.volume_preco || []).map(p =>
+      `<tr><td>${p.preco}</td><td>${p.vol_btc}</td><td>${p.compra_btc}</td><td>${p.venda_btc}</td></tr>`).join("");
   } catch (err) { /* janela fechando */ }
 }
 

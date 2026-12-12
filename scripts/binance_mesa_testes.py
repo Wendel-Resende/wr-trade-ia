@@ -453,6 +453,155 @@ def caso_campos_invalidos_bloqueiam():
     return True, "preço inválido, falta de horário e divergência bloqueiam"
 
 
+def metricas_independentes(fita_ate: list[dict]) -> dict:
+    """Métricas pela ordem da gravação, em inteiros exatos: só negócios
+    processados, cada um uma vez; reenvio exato fora; desconhecido no
+    volume e no VWAP, fora do saldo; velas de 1 s por recepção local."""
+    period = 1000
+    candles: dict[int, dict] = {}
+    vp: dict[int, list] = {}
+    vnum = vden = n = 0
+    vistos: set = set()
+    for v in fita_ate:
+        if v.get("tipo") != "trade":
+            continue
+        raw = payload(v)
+        m = raw.get("m")
+        chave = (raw.get("t"), raw.get("p"), raw.get("q"),
+                 m if isinstance(m, bool) else None)
+        if chave in vistos:
+            continue
+        vistos.add(chave)
+        p = micros(raw["p"])
+        q = sats(raw["q"])
+        b = int(v["received_local_ms"]) // period
+        c = candles.setdefault(b, {"o": p, "h": p, "l": p, "c": p, "vol": 0,
+                                   "buy": 0, "sell": 0, "liq": 0, "n": 0})
+        c["h"] = max(c["h"], p)
+        c["l"] = min(c["l"], p)
+        c["c"] = p
+        c["vol"] += q
+        c["n"] += 1
+        if m is True:
+            c["sell"] += q
+            c["liq"] -= q
+        elif m is False:
+            c["buy"] += q
+            c["liq"] += q
+        vnum += p * q
+        vden += q
+        e = vp.setdefault(p // 10_000, [0, 0, 0])
+        e[0] += q
+        if m is True:
+            e[2] += q
+        elif m is False:
+            e[1] += q
+        n += 1
+    return {"vwap_num": vnum, "vwap_den": vden, "n_contados": n,
+            "velas": candles, "vol_preco": vp}
+
+
+def conferir_metricas(r: dict, fita: list[dict]):
+    """Compara as métricas do headless com o cálculo independente em cada
+    ponto (VWAP, velas, volume por preço). Devolve None se tudo igual."""
+    for p in r["pontos"]:
+        esp = metricas_independentes(fita[: int(p["ponto"])])
+        gm = p["metricas"]
+        if int(gm["vwap_num"]) != esp["vwap_num"] or int(gm["vwap_den"]) != esp["vwap_den"]:
+            return f"ponto {p['ponto']}: VWAP num/den divergente"
+        if gm["n_contados"] != esp["n_contados"]:
+            return (f"ponto {p['ponto']}: n_contados "
+                    f"{gm['n_contados']} != {esp['n_contados']}")
+        velas_h = {int(x["b"]): x for x in gm["velas"]}
+        if set(velas_h) != set(esp["velas"]):
+            return (f"ponto {p['ponto']}: buckets {sorted(velas_h)} "
+                    f"!= {sorted(esp['velas'])}")
+        for b, e in esp["velas"].items():
+            h = velas_h[b]
+            if (h["o_micros"], h["h_micros"], h["l_micros"], h["c_micros"]) != \
+               (e["o"], e["h"], e["l"], e["c"]):
+                return f"ponto {p['ponto']}: vela {b} OHLC divergente"
+            if (h["vol_sats"], h["vol_buy_sats"], h["vol_sell_sats"],
+                h["liq_sats"], h["n"]) != \
+               (e["vol"], e["buy"], e["sell"], e["liq"], e["n"]):
+                return f"ponto {p['ponto']}: vela {b} volume/saldo divergente"
+        vp_h = {int(x["tick"]): (x["tot_sats"], x["buy_sats"], x["sell_sats"])
+                for x in gm["vol_preco"]}
+        vp_e = {k: tuple(v) for k, v in esp["vol_preco"].items()}
+        if vp_h != vp_e:
+            return f"ponto {p['ponto']}: volume por preço divergente"
+    return None
+
+
+def caso_metricas_151902z():
+    """Métricas da sessão de referência em pontos parciais e no fim
+    (VWAP, velas OHLCV + saldo por intervalo, volume por preço)."""
+    outdir = pasta_exclusiva("metricas-151902z")
+    pasta = copiar_sessao(outdir / "sessao")
+    r = rodar_verificar(pasta, "177,1500,3006")
+    if r.get("bloqueado"):
+        return False, f"bloqueada: {r.get('motivos')}"
+    fita = ler_fita(pasta)
+    erro = conferir_metricas(r, fita)
+    if erro:
+        return False, erro
+    fim = next(p for p in r["pontos"] if p["ponto"] == 3006)
+    if fim["metricas"]["n_contados"] != 2027:
+        return False, f"n_contados fim {fim['metricas']['n_contados']} != 2027"
+    if int(fim["metricas"]["vwap_den"]) <= 0:
+        return False, "VWAP sem denominador"
+    return True, ("métricas 151902Z: VWAP, velas (OHLCV + saldo/1 s) e "
+                  "volume por preço iguais ao cálculo independente em 3 pontos")
+
+
+def caso_metricas_sinteticas():
+    """Silêncio (gap sem negócios), limite de bucket, reenvio e lado
+    desconhecido nas métricas, conferidos no ponto."""
+    outdir = pasta_exclusiva("metricas-sinteticas")
+    pasta = outdir / "sessao"
+    pasta.mkdir(parents=True, exist_ok=True)
+
+    def tr(t, hora, p, q, m):
+        raw = {"e": "trade", "t": t, "p": p, "q": q}
+        if m is not None:
+            raw["m"] = m
+        return {"tipo": "trade", "received_local_ms": hora, "raw": raw}
+
+    linhas = [
+        {"tipo": "snapshot", "received_local_ms": 1000, "last_update_id": 1,
+         "bids": [["90000.00", "1.0"]], "asks": [["90001.00", "1.0"]]},
+        tr(1, 1500, "90000.00", "0.10000000", False),
+        tr(2, 1900, "90002.00", "0.20000000", True),
+        # silêncio 2000..2499: nenhum negócio, nenhum bucket novo
+        tr(3, 2500, "90001.00", "0.00000001", None),
+        tr(3, 2600, "90001.00", "0.00000001", None),  # reenvio exato
+        tr(4, 2999, "90003.00", "0.10000000", True),  # limite do bucket 2
+        {"tipo": "fim_coleta", "received_local_ms": 9000},
+    ]
+    (pasta / "fita-raw.jsonl").write_text(
+        "\n".join(json.dumps(l) for l in linhas) + "\n", encoding="utf-8")
+    (pasta / "captura.json").write_text(json.dumps({
+        "inicio_ms": 1000, "fim_coleta_ms": 9000, "duracao_ms": 8000,
+        "mensagens": 6, "depths": 0, "trades": 5, "snapshots": 1}),
+        encoding="utf-8")
+    r = rodar_verificar(pasta, "4,6,7")
+    if r.get("bloqueado"):
+        return False, f"bloqueada: {r.get('motivos')}"
+    fita = ler_fita(pasta)
+    erro = conferir_metricas(r, fita)
+    if erro:
+        return False, erro
+    p7 = next(p for p in r["pontos"] if p["ponto"] == 7)
+    velas = {int(x["b"]): x for x in p7["metricas"]["velas"]}
+    if set(velas) != {1, 2}:
+        return False, f"silêncio criou bucket: {sorted(velas)}"
+    if velas[2]["n"] != 2 or velas[2]["vol_sats"] != 10_000_001:
+        return False, f"limite/desconhecido/reenvio: {velas[2]}"
+    if velas[2]["liq_sats"] != -10_000_000:
+        return False, "desconhecido entrou no saldo"
+    return True, "métricas sintéticas: silêncio sem bucket, limite e reenvio ok"
+
+
 CASOS = [
     ("portão: sessões incompletas", caso_portao_sessoes_incompletas),
     ("pontos vs cálculo independente", caso_pontos_vs_calculo_independente),
@@ -462,6 +611,8 @@ CASOS = [
     ("saldo assinado sintético (sinais/precisão/duplicata)", caso_saldo_assinado_sintetico),
     ("sem dado futuro antes do 1º negócio", caso_sem_futuro_antes_primeiro_negocio),
     ("campos inválidos/divergência bloqueiam", caso_campos_invalidos_bloqueiam),
+    ("métricas 151902Z vs cálculo independente", caso_metricas_151902z),
+    ("métricas sintéticas (silêncio/limite/reenvio)", caso_metricas_sinteticas),
 ]
 
 
