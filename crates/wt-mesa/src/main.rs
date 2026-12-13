@@ -27,6 +27,8 @@
 //!     (modo headless para testes: estado da mesa em pontos da
 //!     gravação, em JSON)
 
+mod dom;
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -331,6 +333,8 @@ struct EstadoFeed {
     // volume, saldo e footprint pela recepção; VWAP acumulado e totais da
     // sessão NÃO mudam com o período.
     periodo_ui: i64,
+    /// Agrupamento do Super DOM em ticks (r25).
+    dom_passo: i64,
     velocidade_pct: i64, // 100 = tempo real; 1000 = 10x
     parar_em: Option<usize>, // pausa automática nesta linha (evidência)
     terminou: bool,
@@ -359,6 +363,7 @@ impl EstadoFeed {
             ultimo_uid: None,
             metricas: Metricas::novo(1000),
             periodo_ui: 1000,
+            dom_passo: dom::PASSO_PADRAO,
             velocidade_pct: 1000,
             parar_em: None,
             terminou: false,
@@ -902,7 +907,7 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
             a.0 * st.periodo_ui, b.0 * st.periodo_ui + st.periodo_ui - 1, MARCAS_EXIBIDAS),
         _ => json!([]),
     };
-    json!({
+    let mut out = json!({
         "bloqueado": !st.bloqueios.is_empty(),
         "motivos": st.bloqueios,
         "ao_vivo": ao_vivo,
@@ -993,7 +998,10 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
             "volume_preco": vol_preco,
             "marcas_agressao": marcas_agressao,
         },
-    })
+    });
+    // r25: Super DOM com fluxo (só leitura)
+    out["dom"] = dom_estado(st);
+    out
 }
 
 /// Processa a próxima linha da gravação (sequencial, sem olhar o futuro).
@@ -1697,6 +1705,50 @@ fn set_periodo_ui(st: &mut EstadoFeed, periodo: i64) -> Result<(), String> {
 fn mesa_set_periodo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, periodo: i64) -> Result<Value, String> {
     let mut st = estado.lock().unwrap();
     set_periodo_ui(&mut st, periodo)?;
+    Ok(estado_json(&st))
+}
+
+/// Super DOM no instante exibido: livro atual, repouso guardado há
+/// `dom::DELTA_MS` (último estado com recepção até lá) e negócios/marcas
+/// já processados.
+fn dom_estado(st: &EstadoFeed) -> Value {
+    let negocios: &[LinhaNegocio] = match &st.sessao {
+        Some(s) => &s.negocios[..st.negocios_vistos.min(s.negocios.len())],
+        None => &[],
+    };
+    let antes = st.instante_ms.and_then(|agora| {
+        let alvo = agora - dom::DELTA_MS;
+        st.metricas
+            .repouso
+            .range(..=alvo.div_euclid(1000))
+            .rev()
+            .find(|(_, r)| r.as_of_ms.is_some_and(|h| h <= alvo))
+            .map(|(_, r)| dom::RepousoAntes { por_preco: &r.por_preco, as_of_ms: r.as_of_ms })
+    });
+    let marcas = match st.instante_ms {
+        Some(a) => st.metricas.agressao.marcas_json(a - dom::JANELA_MS, a, 2_000),
+        None => json!([]),
+    };
+    let vwap = if st.metricas.vwap_den > 0 {
+        i64::try_from(st.metricas.vwap_num / st.metricas.vwap_den).ok()
+    } else {
+        None
+    };
+    dom::dom_json(&dom::EntradaDom {
+        livro: &st.replay.livro,
+        negocios,
+        agora_ms: st.instante_ms,
+        repouso_antes: antes,
+        marcas: &marcas,
+        vwap_micros: vwap,
+        passo_ticks: st.dom_passo,
+    })
+}
+
+#[tauri::command]
+fn mesa_set_dom_passo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, passo: i64) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    st.dom_passo = dom::validar_passo(passo)?;
     Ok(estado_json(&st))
 }
 
@@ -2643,6 +2695,7 @@ fn main() {
             mesa_passo,
             mesa_velocidade,
             mesa_set_periodo,
+            mesa_set_dom_passo,
             repouso_nivel,
             mesa_config,
             mesa_ao_vivo_parar,
@@ -3143,6 +3196,15 @@ mod testes {
             let r = k["recep_ms"].as_i64().unwrap();
             r >= ini && r < fim
         }));
+        // r25: Super DOM no mesmo instante: só o que já passou
+        let d = &e["dom"];
+        assert_eq!(d["linhas"].as_array().unwrap().len(), 2 * dom::LINHAS + 1, "{d}");
+        assert_eq!(d["ultimo"]["lado"], "venda");
+        assert_eq!(d["agora_ms"], e["relogio_ms"]);
+        // janela de 60 s: a compra grande (6 s antes do fim) entra inteira
+        assert!(d["exec_janela"]["compra_sats"].as_u64().unwrap() >= 150_000_000);
+        st.dom_passo = dom::validar_passo(1).unwrap();
+        assert_eq!(estado_json(&st)["dom"]["passo_micros"], 10_000);
         // período de 5 min aceito pela mesma rotina do seletor
         set_periodo_ui(&mut st, 300_000).unwrap();
         let e5 = estado_json(&st);

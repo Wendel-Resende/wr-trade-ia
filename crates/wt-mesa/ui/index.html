@@ -26,6 +26,24 @@
   .badge.ressinc { background: #331212; color: var(--red); border: 1px solid var(--red); }
   .badge.final { background: var(--panel); color: var(--dim); border: 1px solid var(--line); }
   .foot th.aberta { color: var(--amber); }
+  /* r25: Super DOM com fluxo (só leitura) */
+  .dom-wrap { overflow: auto; max-height: 70vh; }
+  table.dom { border-collapse: collapse; width: 100%; font-size: 12px; }
+  table.dom th, table.dom td { padding: 2px 8px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  table.dom td.preco { text-align: center; font-weight: 600; background: var(--panel2); }
+  table.dom td.bar { position: relative; }
+  table.dom td.bar span.b { position: absolute; top: 2px; bottom: 2px; opacity: .35; }
+  table.dom td.bar span.v { position: relative; }
+  table.dom td.bid span.b { right: 0; background: var(--green); }
+  table.dom td.ask span.b { left: 0; background: var(--red); }
+  table.dom td.ec span.b { left: 0; background: var(--green); }
+  table.dom td.ev span.b { right: 0; background: var(--red); }
+  table.dom tr.mc td.preco { color: var(--green); }
+  table.dom tr.mv td.preco { color: var(--red); }
+  table.dom tr.ult td.preco { outline: 1px solid var(--amber); }
+  table.dom td.pos { color: var(--green); } table.dom td.neg { color: var(--red); }
+  table.dom td.nd { color: var(--dim); }
+  table.dom td.mk { text-align: left; }
   #tooltip-celula { position: fixed; z-index: 40; display: none; pointer-events: none;
     background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
     padding: 6px 10px; font-size: 12px; color: var(--txt); white-space: pre;
@@ -192,6 +210,7 @@
   <button id="btn-tab" class="primary">tabelas</button>
   <button id="btn-graf">gráficos</button>
   <button id="btn-foot" title="volume executado por preço dentro da vela; lado desconhecido separado; com zoom/arrasto, a grade sincroniza com o recorte dos gráficos">footprint</button>
+  <button id="btn-dom" title="Super DOM com fluxo: repouso por preço, variação em 10 s, agressão em 60 s e marcas de rajada; só leitura, sem ordens">DOM</button>
   <button id="btn-repouso" title="ordens em repouso no livro por vela (estado na última atualização aplicada); clique num nível para drill-down da série do tempo">repouso</button>
   <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
   <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores">+</button>
@@ -281,6 +300,28 @@
     <h2 id="foot-titulo">footprint — volume executado por preço dentro da vela</h2>
     <div id="foot-det" class="foot-det">clique numa célula para ver o detalhe exato (sats) da vela × preço</div>
     <div id="foot-grid" class="foot-grid"></div>
+  </section>
+  <section id="sec-dom" style="display:none">
+    <h2>Super DOM com fluxo — só leitura, sem ordens (horário: recepção local)</h2>
+    <div class="chip">agrupar
+      <select id="sel-dom-passo" title="tamanho de cada linha de preço">
+        <option value="1">0,01</option><option value="10">0,10</option>
+        <option value="100" selected>1,00</option><option value="1000">10,00</option>
+      </select> USDT · <span id="dom-resumo">—</span></div>
+    <div class="dom-wrap"><table class="dom">
+      <thead><tr>
+        <th title="repouso de compra agora menos há 10 s; vazio = desconhecido">Δ compra 10 s</th>
+        <th>repouso compra</th>
+        <th title="venda agressora nos últimos 60 s (agride as compras)">venda agrediu 60 s</th>
+        <th class="txt">preço</th>
+        <th title="compra agressora nos últimos 60 s (agride as vendas)">compra agrediu 60 s</th>
+        <th>repouso venda</th>
+        <th title="repouso de venda agora menos há 10 s; vazio = desconhecido">Δ venda 10 s</th>
+        <th class="txt" title="rajadas resolvidas nos últimos 60 s nesta faixa">rajadas 60 s</th>
+      </tr></thead>
+      <tbody id="dom-corpo"></tbody>
+    </table></div>
+    <div class="ag-nota">Escada do que o livro e a fita já mostraram até o instante exibido. ▲▼ iniciativa, ○ absorvida (◎ com parede no livro), ◆ varredura; verde = compra agressora, vermelho = venda agressora. Absorção é hipótese. Não é previsão nem recomendação, e não há envio de ordem.</div>
   </section>
   <section id="sec-repouso" style="display:none">
     <h2 id="repouso-titulo">repouso — ordens em repouso no livro por vela</h2>
@@ -637,8 +678,63 @@ async function atualizar() {
     if (visao === "graficos") renderGraficos(e);
     if (visao === "footprint") renderFoot(e);
     if (visao === "repouso") renderRepouso(e);
+    if (visao === "dom") renderDom(e.dom);
     reconciliaTooltip(e);
   } catch (err) { /* janela fechando */ }
+}
+
+// ---- r25: Super DOM com fluxo (bloco "dom" do estado; só leitura) ----
+function domBar(cls, val, max, txt) {
+  if (val === null || val === undefined) return `<td class='bar ${cls} nd'>·</td>`;
+  const pct = max > 0 ? Math.min(100, val / max * 100) : 0;
+  return `<td class='bar ${cls}'><span class='b' style='width:${pct.toFixed(0)}%'></span><span class='v'>${val ? txt : ""}</span></td>`;
+}
+function domDelta(d) {
+  if (d === null || d === undefined) return "<td class='nd'>·</td>";
+  if (d === 0) return "<td class='nd'>0</td>";
+  return `<td class='${d > 0 ? "pos" : "neg"}'>${d > 0 ? "+" : ""}${agSats(d)}</td>`;
+}
+function domMarcas(m) {
+  const s = [];
+  const lado = (i) => i === 0 ? "var(--green)" : "var(--red)";
+  for (const i of [0, 1]) {
+    const seta = i === 0 ? "▲" : "▼";
+    if (m.iniciativa[i]) s.push(`<span style='color:${lado(i)}'>${seta}${m.iniciativa[i] > 1 ? m.iniciativa[i] : ""}</span>`);
+    const sp = m.absorvida[i] - m.parede[i];
+    if (m.parede[i]) s.push(`<span style='color:${lado(i)}'>◎${m.parede[i] > 1 ? m.parede[i] : ""}</span>`);
+    if (sp > 0) s.push(`<span style='color:${lado(i)}'>○${sp > 1 ? sp : ""}</span>`);
+    if (m.varredura[i]) s.push(`<span style='color:${lado(i)}'>◆${m.varredura[i] > 1 ? m.varredura[i] : ""}</span>`);
+  }
+  return s.join(" ");
+}
+function renderDom(d) {
+  const corpo = $("dom-corpo");
+  if (!d || !d.linhas || !d.linhas.length) {
+    corpo.innerHTML = "<tr><td colspan='8' class='nd'>sem livro nem negócios ainda</td></tr>";
+    $("dom-resumo").textContent = "—";
+    return;
+  }
+  const L = d.linhas;
+  const mx = (k) => Math.max(1, ...L.map(l => l[k] || 0));
+  const mRep = Math.max(mx("rep_compra"), mx("rep_venda"));
+  const mEx = Math.max(mx("exec_compra"), mx("exec_venda"));
+  corpo.innerHTML = L.map(l => {
+    const cls = [l.melhor_compra ? "mc" : "", l.melhor_venda ? "mv" : "", l.ultimo ? "ult" : ""].join(" ");
+    const extra = [l.vwap ? "VWAP" : "", l.exec_desconhecido ? `? ${agSats(l.exec_desconhecido)}` : ""].filter(Boolean).join(" ");
+    return `<tr class='${cls}'>` + domDelta(l.d_compra)
+      + domBar("bid", l.rep_compra, mRep, agSats(l.rep_compra))
+      + domBar("ev", l.exec_venda, mEx, agSats(l.exec_venda))
+      + `<td class='preco'>${(l.preco_micros / 1e6).toFixed(2)}</td>`
+      + domBar("ec", l.exec_compra, mEx, agSats(l.exec_compra))
+      + domBar("ask", l.rep_venda, mRep, agSats(l.rep_venda))
+      + domDelta(l.d_venda)
+      + `<td class='mk'>${domMarcas(l.marcas)}${extra ? ` <span class='nd'>${extra}</span>` : ""}</td></tr>`;
+  }).join("");
+  const ej = d.exec_janela || {};
+  const est = d.estado === "ok" ? "" : d.estado === "livro_invalido" ? "livro inválido: repouso desconhecido · " : "";
+  $("dom-resumo").textContent = `${est}60 s: compra ${agSats(ej.compra_sats)} · venda ${agSats(ej.venda_sats)} · saldo ${agSats(ej.saldo_sats)} BTC`
+    + (d.ultimo ? ` · último ${(d.ultimo.preco_micros / 1e6).toFixed(2)} (${d.ultimo.lado})` : "");
+  if (String($("sel-dom-passo").value) !== String(d.passo_ticks)) $("sel-dom-passo").value = String(d.passo_ticks);
 }
 
 // ---- gráficos (SVG inline; mesmo motor, só dados já processados) ----
@@ -976,6 +1072,8 @@ function setVisao(v) {
   $("linha2-graficos").style.display = v === "graficos" ? "grid" : "none";
   $("sec-foot").style.display = v === "footprint" ? "block" : "none";
   $("sec-repouso").style.display = v === "repouso" ? "block" : "none";
+  $("sec-dom").style.display = v === "dom" ? "block" : "none";
+  $("btn-dom").className = v === "dom" ? "primary" : "";
   $("btn-tab").className = v === "tabelas" ? "primary" : "";
   $("btn-graf").className = v === "graficos" ? "primary" : "";
   $("btn-foot").className = v === "footprint" ? "primary" : "";
@@ -989,6 +1087,7 @@ function setVisao(v) {
       atualizar();
     }
     if (visao === "repouso") { renderRepouso(e_ultimo); atualizar(); }
+    if (visao === "dom") renderDom(e_ultimo.dom);
   }
 }
 $("sel-periodo").onchange = async () => {
@@ -1002,6 +1101,11 @@ $("sel-periodo").onchange = async () => {
   await atualizar();
 };
 $("btn-tab").onclick = () => setVisao("tabelas");
+$("btn-dom").onclick = () => setVisao("dom");
+$("sel-dom-passo").onchange = async () => {
+  try { await invoke("mesa_set_dom_passo", { passo: Number($("sel-dom-passo").value) }); } catch (e) { /* inválido */ }
+  await atualizar();
+};
 $("btn-marcas").onclick = () => {
   marcas_on = !marcas_on;
   $("btn-marcas").classList.toggle("primary", marcas_on);
