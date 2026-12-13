@@ -27,6 +27,7 @@
 //!     (modo headless para testes: estado da mesa em pontos da
 //!     gravação, em JSON)
 
+mod calor;
 mod dom;
 
 use std::sync::{Arc, Mutex};
@@ -48,6 +49,8 @@ use wt_core::fita_mesa::{
 const PROFUNDIDADE_MESA: usize = 12;
 const FITA_EXIBIDA: usize = 140; // linhas de negócios exibidas na fita
 const MARCAS_EXIBIDAS: usize = 600; // marcas de rajada no gráfico de candles
+const CALOR_LINHAS: usize = 60; // r27: linhas de preço do mapa de calor
+const CALOR_COLUNAS: usize = 150; // r27: colunas de tempo do mapa de calor
 /// Níveis por lado gravados no footprint de ordens em repouso (estado por
 /// vela de 1 s): profundidade suficiente para a grade sem explodir a
 /// memória em sessões longas. Limite EXPLÍCITO (exibido no bloco); fora
@@ -167,6 +170,8 @@ struct Metricas {
     agressao: LeituraSessao,
     /// r26: alertas de fluxo sobre a leitura acima; só leitura.
     alertas: Alertas,
+    /// r27: mapa de calor do livro (repouso por faixa ao longo do tempo).
+    calor: calor::HistoricoCalor,
 }
 
 impl Metricas {
@@ -176,7 +181,8 @@ impl Metricas {
                    vwap_num: 0, vwap_den: 0,
                    vol_preco: Default::default(), n_contados: 0, vwap_serie: Vec::new(),
                    agressao: LeituraSessao::btc_spot("mesa"),
-                   alertas: Alertas::default() }
+                   alertas: Alertas::default(),
+                   calor: Default::default() }
     }
 
     /// Candles agregados pelo período pedido (1/5/15/60 s): os buckets de
@@ -340,6 +346,8 @@ struct EstadoFeed {
     periodo_ui: i64,
     /// Agrupamento do Super DOM em ticks (r25).
     dom_passo: i64,
+    /// r27: mapa de calor ligado na tela (só então entra no estado).
+    calor_on: bool,
     velocidade_pct: i64, // 100 = tempo real; 1000 = 10x
     parar_em: Option<usize>, // pausa automática nesta linha (evidência)
     terminou: bool,
@@ -369,6 +377,7 @@ impl EstadoFeed {
             metricas: Metricas::novo(1000),
             periodo_ui: 1000,
             dom_passo: dom::PASSO_PADRAO,
+            calor_on: false,
             velocidade_pct: 1000,
             parar_em: None,
             terminou: false,
@@ -499,6 +508,8 @@ fn registrar_repouso(metricas: &mut Metricas, livro: &Livro, hora: Option<i64>) 
     for &(p, q) in &asks {
         por_preco.entry(p).or_insert((0, 0)).1 += q;
     }
+    // r27: mesma atualização efetiva alimenta o mapa de calor
+    metricas.calor.registrar(livro, h);
     metricas.repouso.insert(b, RepousoVela {
         por_preco,
         as_of_ms: Some(h),
@@ -912,6 +923,27 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
             a.0 * st.periodo_ui, b.0 * st.periodo_ui + st.periodo_ui - 1, MARCAS_EXIBIDAS),
         _ => json!([]),
     };
+    // r27: mapa de calor na mesma janela e faixa de preço das velas; só
+    // quando ligado na tela (a grade pesa no estado).
+    let mapa_calor = match (st.calor_on, velas_all.first(), velas_all.last()) {
+        (true, Some(a), Some(b)) => {
+            let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+            for (_, v) in velas_all.iter() {
+                lo = lo.min(v.l);
+                hi = hi.max(v.h);
+            }
+            for &(_, w) in serie_all.iter() {
+                lo = lo.min(w);
+                hi = hi.max(w);
+            }
+            let pad = ((hi - lo) / 12).max(calor::BANDA);
+            st.metricas.calor.mapa_json(
+                a.0 * st.periodo_ui, b.0 * st.periodo_ui + st.periodo_ui,
+                lo - pad, hi + pad, CALOR_LINHAS, CALOR_COLUNAS, st.instante_ms)
+        }
+        (true, _, _) => json!({ "celulas": [] }),
+        _ => Value::Null,
+    };
     let mut out = json!({
         "bloqueado": !st.bloqueios.is_empty(),
         "motivos": st.bloqueios,
@@ -1004,6 +1036,8 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
             "marcas_agressao": marcas_agressao,
         },
     });
+    // r27: mapa de calor do livro, junto das velas (null quando desligado)
+    out["metricas"]["mapa_calor"] = mapa_calor;
     // r25: Super DOM com fluxo (só leitura)
     out["dom"] = dom_estado(st);
     // r26: alertas de fluxo (só leitura; não é sinal de entrada)
@@ -1764,6 +1798,13 @@ fn mesa_set_alertas(estado: State<'_, Arc<Mutex<EstadoFeed>>>, regras: RegrasAle
     let mut st = estado.lock().unwrap();
     st.metricas.alertas.definir_regras(regras);
     Ok(estado_json(&st))
+}
+
+#[tauri::command]
+fn mesa_set_calor(estado: State<'_, Arc<Mutex<EstadoFeed>>>, ligado: bool) -> Value {
+    let mut st = estado.lock().unwrap();
+    st.calor_on = ligado;
+    estado_json(&st)
 }
 
 #[tauri::command]
@@ -2717,6 +2758,7 @@ fn main() {
             mesa_velocidade,
             mesa_set_periodo,
             mesa_set_dom_passo,
+            mesa_set_calor,
             mesa_set_alertas,
             repouso_nivel,
             mesa_config,
@@ -3232,6 +3274,20 @@ mod testes {
         assert!(al["lista"].as_array().unwrap().iter()
             .any(|x| x["lado"] == "compra" && x["quantidade_sats"] == 150_000_000), "{al}");
         assert!(al["aviso"].as_str().unwrap().contains("não sinal de entrada"));
+        // r27: mapa de calor só entra no estado quando ligado; o livro do
+        // snapshot (antes das velas) vale desde o início da janela
+        assert!(e["metricas"]["mapa_calor"].is_null());
+        st.calor_on = true;
+        let ec = estado_json(&st);
+        let mc = &ec["metricas"]["mapa_calor"];
+        let cel = mc["celulas"].as_array().expect("celulas");
+        assert_eq!(cel.len(), 1, "{mc}");
+        assert_eq!(cel[0][0], ini);
+        assert_eq!(cel[0][1], ec["relogio_ms"]);
+        assert_eq!(cel[0][2], 90_000_000_000i64);
+        assert_eq!(cel[0][3], 100_000_000); // 1 BTC de compra em 90000,00
+        assert_eq!(cel[0][4], 0); // venda em 90001,00: faixa além do pior nível, fora
+        st.calor_on = false;
         // período de 5 min aceito pela mesma rotina do seletor
         set_periodo_ui(&mut st, 300_000).unwrap();
         let e5 = estado_json(&st);

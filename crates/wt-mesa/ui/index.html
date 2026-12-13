@@ -212,6 +212,7 @@
     <option value="300000">5 min</option>
   </select>
   <button id="btn-marcas" class="primary" title="marca no gráfico de candles as rajadas já resolvidas: iniciativa, absorvida, varredura e grandes; absorção é hipótese, não é previsão">marcas de agressão</button>
+  <button id="btn-calor" title="mapa de calor do livro por baixo dos candles: ordens em repouso por faixa de 1 USDT ao longo do tempo (verde compra, vermelho venda); vazio = fora do livro conhecido, não zero">mapa de calor</button>
   <button id="btn-vivo" class="warn" style="display:none" 
           title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
   <button id="btn-tab" class="primary">tabelas</button>
@@ -818,6 +819,26 @@ const fmtPer = (ms) => ms >= 60000 ? `${ms / 60000} min` : `${ms / 1000} s`;
 
 // r24: marcas de rajada no gráfico de candles (bloco metricas.marcas_agressao)
 let marcas_on = true;
+// r27: mapa de calor do livro por baixo dos candles (desligado por padrão;
+// a grade só vem no estado quando ligada)
+let calor_on = false;
+function calorSvg(mc, X, Y, t0, t1) {
+  if (!mc || !Array.isArray(mc.celulas) || !mc.celulas.length) return "";
+  const h = mc.altura_micros || 1000000;
+  const mxC = Math.max(1, mc.max_compra_sats || 0), mxV = Math.max(1, mc.max_venda_sats || 0);
+  let out = "";
+  for (const c of mc.celulas) {
+    const [a, b, p, qc, qv] = c;
+    if (b <= t0 || a >= t1) continue;
+    const x0 = X(Math.max(a, t0)), x1 = X(Math.min(b, t1));
+    const yTop = Y(p + h), yBot = Y(p);
+    const w = Math.max(0.6, x1 - x0), hh = Math.max(0.6, yBot - yTop);
+    // raiz para que paredes grandes não apaguem o resto
+    if (qc > 0) out += `<rect x='${x0.toFixed(1)}' y='${yTop.toFixed(1)}' width='${w.toFixed(1)}' height='${hh.toFixed(1)}' fill='#2ecc71' fill-opacity='${(0.08 + 0.55 * Math.sqrt(qc / mxC)).toFixed(2)}'/>`;
+    if (qv > 0) out += `<rect x='${x0.toFixed(1)}' y='${yTop.toFixed(1)}' width='${w.toFixed(1)}' height='${hh.toFixed(1)}' fill='#e74c3c' fill-opacity='${(0.08 + 0.55 * Math.sqrt(qv / mxV)).toFixed(2)}'/>`;
+  }
+  return out;
+}
 const esc = (t) => String(t).replace(/[&<>'"]/g, (c) => `&#${c.charCodeAt(0)};`);
 function marcaSvg(k, x, y) {
   const compra = k.lado === "compra";
@@ -1010,6 +1031,7 @@ function renderCandles(m, tr) {
   const cw = Math.max(1.5, per / (t1 - t0) * (W - PL - PR) * 0.6);
   let plot = `<clipPath id='clip-c'><rect x='${PL}' y='${PT - 6}' ` +
     `width='${W - PL - PR}' height='${H - PT - PB + 6}'/></clipPath><g clip-path='url(#clip-c)'>`;
+  if (calor_on) plot += calorSvg(m.mapa_calor, X, Y, t0, t1); // por baixo de tudo
   for (const v of vel) {
     if (tr && !interseca(v, tr, per)) continue; // critério único de interseção
     const x = X(v.ini_ms + per / 2);
@@ -1034,6 +1056,7 @@ function renderCandles(m, tr) {
   s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
        `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial` +
        (marcas_on ? ` · ▲▼ iniciativa ○ absorvida (âmbar: parede no livro) ◆ varredura · maior = grande` : "") +
+       (calor_on ? ` · fundo: repouso no livro (verde compra, vermelho venda)` : "") +
        `</text>`;
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles de ${per / 1000} s e VWAP cumulativo'>${s}</svg>`;
 }
@@ -1181,6 +1204,12 @@ $("btn-marcas").onclick = () => {
   marcas_on = !marcas_on;
   $("btn-marcas").classList.toggle("primary", marcas_on);
   if (e_ultimo && visao === "graficos") renderGraficos(e_ultimo);
+};
+$("btn-calor").onclick = async () => {
+  calor_on = !calor_on;
+  $("btn-calor").classList.toggle("primary", calor_on);
+  try { await invoke("mesa_set_calor", { ligado: calor_on }); } catch (e) { /* sem efeito */ }
+  await atualizar();
 };
 $("btn-graf").onclick = () => setVisao("graficos");
 $("btn-foot").onclick = () => setVisao("footprint");
