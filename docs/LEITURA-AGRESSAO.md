@@ -72,13 +72,16 @@ Depois, o relatório descreve na mesma amostra o que o preço fez 60 s e 300 s d
 
 ## Fonte diária da Binance
 
-Arquivo `BTCUSDT-trades-AAAA-MM-DD.zip`: id, preço, quantidade, quantidade cotada, hora, comprador é maker, melhor preço. Agressor pela marca de maker, como no canal ao vivo (`true` = agressor vendeu). Desde 2025 a hora vem em microssegundos; a conferência trunca para milissegundos, igual ao canal ao vivo. Sem hora de recebimento: `received_ms` = hora do negócio. Negócio com quantidade acima do limite `u32` em satoshi (cerca de 42,95 BTC) vai para quarentena e corta a fita ali, porque o motor exige sequência contínua.
+Arquivo `BTCUSDT-trades-AAAA-MM-DD.zip`: id, preço, quantidade, quantidade cotada, hora, comprador é maker, melhor preço. Agressor pela marca de maker, como no canal ao vivo (`true` = agressor vendeu). Desde 2025 a hora vem em microssegundos; a conferência trunca para milissegundos, igual ao canal ao vivo. Sem hora de recebimento: `received_ms` = hora do negócio. A quantidade é `u64` em satoshi: negócios acima de 42,95 BTC entram inteiros. Só vai para quarentena, e corta a fita ali porque o motor exige sequência contínua, o que passar do teto de sanidade (21 milhões de BTC).
 
 ## O que foi testado nesta entrega
 
 - 17 testes no Rust: agrupamento (mesmo ms, lado, sequência, direção, desconhecido), duplicata, falha que trava, percentil sem olhar o futuro e janela de referência, iniciativa, absorvida que para e que volta, varredura, alta e baixa confirmadas, divergências, lateral, motivos de suspensão, fórmula da pontuação, rajadas cobrindo exatamente o volume identificado do motor e replay repetido idêntico. `wt-core` inteiro: 172 testes.
-- 9 casos da conferência em fita sintética no formato do arquivo diário: fita íntegra sem divergência, saída do Rust adulterada (tipo, rajada omitida, pontuação, soma de absorção, tendência) acusada como FAIL, quantidade acima do limite e lacuna de id cortando a fita no ponto exato. Também a entrada por gravação (`--raw`) e o recorte por hora.
-- **Ainda não rodado com dados reais da Binance.** O ambiente onde foi feito não alcança os servidores da Binance. Falta rodar o `--baixar` no PC e olhar o relatório antes de usar qualquer leitura.
+- 12 casos da conferência em fita sintética no formato do arquivo diário: fita íntegra sem divergência, saída do Rust adulterada (tipo, rajada omitida, pontuação, soma de absorção, tendência) acusada como FAIL, negócio de 50 BTC entrando inteiro, quantidade acima do teto de sanidade e lacuna de id cortando a fita no ponto exato, varredura de limiares coerente com a contagem dos estados. Também a entrada por gravação (`--raw`) e o recorte por hora.
+- **Primeiro teste real (no PC, 13/12):** BTCUSDT de 2026-12-12, 00:05 a 15:20 UTC, 2.008.940 negócios, 198.690 rajadas, 5.490 quadros, 0 divergências entre o Rust e o recálculo em Python. O dia teve dois negócios acima de 42,95 BTC, que o limite antigo em `u32` mandava para quarentena, cortando a fita; isso levou à troca para `u64` (r22b). Vale rodar de novo o dia inteiro.
+- O que o teste mostrou, como descrição daquele dia e não como regra: iniciativa seguiu a favor em 60 s em cerca de 63% (compra) e 66% (venda) das rajadas, absorvida só em cerca de 40%, coerente com a ideia de absorção. Depois de `baixa_confirmada` o preço subiu em 71,5% dos quadros nos 300 s seguintes e depois de `venda_contra_alta` em 64%. A convenção de sinal foi conferida de novo no código (marca `m` verdadeira = agressor vendeu; pontuação positiva = compra; deslocamento = último preço menos o do início da janela) e está certa: o estado descreve os 300 s anteriores, e naquele dia o preço voltou depois das quedas. Os quadros se sobrepõem, então não são observações independentes.
+- `lateral` ficou com 2.991 de 5.483 quadros. O relatório agora traz a **varredura dos limiares** (`trend_min_score` 10 a 30, `trend_move_ticks` 100 a 800) com a proporção de quadros em cada estado, refeita sem rodar o motor de novo. A ideia é escolher pela proporção, conferir em outro dia, e só então mudar o padrão.
+- As rajadas `sem_referencia` (as primeiras antes de 200 rajadas no trecho) saíram da tabela de tipos e aparecem só contadas: com tão poucas, as médias ficam dominadas pelos primeiros minutos do trecho.
 
 ## Na mesa (r21)
 
@@ -86,7 +89,7 @@ A mesa (`wt-mesa`) mostra a leitura num painel à direita da fita e num item do 
 
 - **Relógio:** hora da bolsa. `T` do negócio é a hora da rajada; `E` é a recepção para o motor. O instante da leitura é o maior `E` já processado, de negócio ou de livro. Se os negócios param e o livro anda, a janela vira “sem negócios recentes”.
 - **Painel:** tendência da janela longa (com “janela curta confirma” quando as duas apontam o mesmo lado), tabela das janelas de 60 s e 300 s (pontuação, saldo, deslocamento, absorvida, iniciativa e varredura por lado), as últimas rajadas grandes e varreduras com o que aconteceu em 5 s, e a contagem por tipo no trecho.
-- **Lacuna ou negócio acima de 42,9 BTC:** o motor trava por regra. A mesa abre um trecho novo a partir dali e mostra quantas vezes isso aconteceu e por quê. Nada da leitura anterior atravessa a lacuna.
+- **Lacuna na sequência:** o motor trava por regra. A mesa abre um trecho novo a partir dali e mostra quantas vezes isso aconteceu e por quê. Nada da leitura anterior atravessa a lacuna.
 - **Sem tela:** `wt_mesa verificar --pasta P --pontos L1,L2` traz o bloco `agressao` em cada ponto, só com o que já foi processado até a linha.
 - Reenvio exato de negócio fica fora da leitura, como já fica fora do saldo.
 

@@ -51,7 +51,8 @@ APP_BINANCE = BASE / "target" / "debug" / f"wt_binance{EXE}"
 URL_DIARIO = "https://data.binance.vision/data/spot/daily/trades/BTCUSDT/BTCUSDT-trades-{dia}.zip"
 
 TICK = 10_000  # 0,01 USDT em milionésimos
-U32_MAX = 2**32 - 1
+# Teto de sanidade por negócio: oferta total de BTC em satoshi (igual ao núcleo).
+MAX_QTY_SATS = 21_000_000 * 100_000_000
 STREAM = {"symbol": "BTCUSDT", "source": "binance-spot-diario", "session": "s1"}
 RULES = {"tick_micros": TICK, "max_age_ms": 5000, "min_coverage_pct": 90,
          "dominance_pct": 60, "min_move_ticks": 2}
@@ -119,8 +120,8 @@ def ler_zip(caminho: Path):
                     motivo = "preço inválido ou fora do passo"
                 elif q is None or q == 0:
                     motivo = "quantidade inválida"
-                elif q > U32_MAX:
-                    motivo = "quantidade acima do limite u32 em satoshi"
+                elif q > MAX_QTY_SATS:
+                    motivo = "quantidade acima do teto de sanidade"
                 if motivo:
                     quarentena.append({"linha": linha, "id": tid, "motivo": motivo})
                     negocios.append(None)  # marca o ponto: a fita para aqui
@@ -375,6 +376,17 @@ def estado_python(w, c):
     return score, e, None
 
 
+def estado_limiares(score, mv, min_score, need):
+    """Estado da janela para outros limiares, com a mesma regra do núcleo."""
+    if score is None or mv is None:
+        return "indefinido"
+    if abs(score) < min_score:
+        return "lateral"
+    if score > 0:
+        return "alta" if mv >= need else "compra_contra_queda" if mv <= -need else "compra_sem_avanco"
+    return "baixa" if mv <= -need else "venda_contra_alta" if mv >= need else "venda_sem_avanco"
+
+
 def acumulados(neg):
     """Somas acumuladas por lado, para volume de janela em tempo constante."""
     acum = {"buy": [0], "sell": [0], "unknown": [0]}
@@ -531,7 +543,7 @@ def main() -> int:
             if (j["pontuacao"], j["estado"], j["motivo"]) != (score, estado, motivo):
                 div("janela.estado", [j["pontuacao"], j["estado"], j["motivo"]],
                     [score, estado, motivo], as_of)
-            estados[j["duration_ms"]] = (estado, score)
+            estados[j["duration_ms"]] = (estado, score, w["move_ticks"])
         curta, longa = estados[PARAMS["trend_windows_ms"][0]], estados[PARAMS["trend_windows_ms"][1]]
         conf = longa[0] in ("alta", "baixa") and curta[0] == longa[0]
         t = q["tendencia"]
@@ -540,7 +552,8 @@ def main() -> int:
         linhas_quadro.append({"as_of_ms": as_of, "tendencia": t["estado"],
                               "confirmada": t["confirmada"], "motivo": t["motivo"],
                               "curta": curta[0], "pontuacao_longa": longa[1],
-                              "pontuacao_curta": curta[1]})
+                              "pontuacao_curta": curta[1],
+                              "desloc_longa": longa[2], "desloc_curta": curta[2]})
 
     # ---- descrição: o que o preço fez depois (mesma amostra, sem otimizar nada)
     for lq in linhas_quadro:
@@ -561,8 +574,28 @@ def main() -> int:
                                                if lq["tendencia"] == e and lq["confirmada"]
                                                and lq[chave] is not None])
         por_estado[f"{h}s"] = {k: v for k, v in grupos.items() if v["n"]}
+    # ---- varredura dos dois limiares da tendência: a pontuação e o
+    # deslocamento não dependem deles, então o estado de cada quadro pode ser
+    # refeito sem rodar o motor de novo. Só proporções; escolher limiar pelo
+    # que o preço fez depois, na mesma amostra, seria ajuste ao passado.
+    varredura = []
+    for min_score in (10, 15, 20, 25, 30):
+        for need in (100, 200, 300, 500, 800):
+            cont = {}
+            for lq in linhas_quadro:
+                e = estado_limiares(lq["pontuacao_longa"], lq["desloc_longa"], min_score, need)
+                cont[e] = cont.get(e, 0) + 1
+            total = sum(cont.values()) or 1
+            varredura.append({"trend_min_score": min_score, "trend_move_ticks": need,
+                              "pct": {e: round(100 * n / total, 1) for e, n in sorted(cont.items())}})
     por_tipo = {}
+    sem_ref = {"compra": 0, "venda": 0}
     for b in resolvidas_py:
+        if b["tipo"] == "sem_referencia":
+            # primeiras rajadas do trecho, antes de haver referência de tamanho:
+            # fora da tabela de tipos, só contadas
+            sem_ref["compra" if b["lado"] == "buy" else "venda"] += 1
+            continue
         chave = f"{b['tipo']}_{'compra' if b['lado'] == 'buy' else 'venda'}"
         fut = preco_em(tempos_neg, precos_neg, b["time_ms"] + 60_000)
         mov60 = None if fut is None else (fut - b["preco_final_micros"]) // TICK * b["dir"]
@@ -601,6 +634,8 @@ def main() -> int:
                              for e in sorted({lq["tendencia"] for lq in linhas_quadro})},
         "depois_de_cada_estado": por_estado,
         "depois_de_cada_tipo": dict(sorted(por_tipo.items())),
+        "sem_referencia_fora_da_tabela": sem_ref,
+        "varredura_limiares_tendencia": varredura,
         "aviso": ("Descrição do passado desta amostra. Quadros a cada "
                   f"{a.passo_s} s se sobrepõem nos horizontes de 60 s e 300 s, então "
                   "não são observações independentes. Não é previsão nem recomendação; "
@@ -639,6 +674,20 @@ def markdown(rel) -> str:
         f60 = g["a_favor_60s"]
         L.append(f"| {t} | {g['rajadas']} | {g['fim_horizonte'].get('media_ticks')} | "
                  f"{f60.get('media_ticks')} | {f60.get('pct_subiu')} |")
+    sr = rel.get("sem_referencia_fora_da_tabela") or {}
+    if sum(sr.values()):
+        L += ["", f"Fora da tabela: {sr['compra']} rajadas de compra e {sr['venda']} de venda "
+              "sem referência de tamanho (início do trecho, antes de 200 rajadas)."]
+    estados = ["lateral", "alta", "baixa", "compra_sem_avanco", "venda_sem_avanco",
+               "compra_contra_queda", "venda_contra_alta", "indefinido"]
+    L += ["", "## Varredura dos limiares da tendência (janela longa)", "",
+          "Proporção dos quadros em cada estado. Só descreve a amostra: escolha o limiar "
+          "pela proporção e confira em outro dia, não pelo que o preço fez depois.", "",
+          "| pontuação mín. | deslocamento mín. (passos) | " + " | ".join(estados) + " |",
+          "|---:|---:|" + "---:|" * len(estados)]
+    for v in rel.get("varredura_limiares_tendencia", []):
+        L.append(f"| {v['trend_min_score']} | {v['trend_move_ticks']} | "
+                 + " | ".join(str(v["pct"].get(e, 0)) for e in estados) + " |")
     return "\n".join(L) + "\n"
 
 

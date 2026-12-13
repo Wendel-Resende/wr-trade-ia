@@ -131,7 +131,7 @@ impl TradeNormalizer {
             time_ms,
             received_ms,
             price_micros,
-            quantity: r.quantity as u32,
+            quantity: r.quantity as u64,
             aggressor: aggressor(r.trade_type),
             buy_agent: Some(r.buy_agent),
             sell_agent: Some(r.sell_agent),
