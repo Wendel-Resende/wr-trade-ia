@@ -34,7 +34,7 @@
   button:hover { border-color: var(--blue); }
   button.primary { border-color: var(--green); color: var(--green); }
   button.warn { border-color: var(--amber); color: var(--amber); }
-  main { flex: 1; display: grid; grid-template-columns: 1.1fr 1fr;
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.1fr 1fr;
          grid-template-rows: minmax(0, 1fr) minmax(0, 360px);
          gap: 1px; background: var(--line); overflow: auto; }
   .linha2 { grid-column: 1 / -1; display: grid; grid-template-columns: 1.2fr 1fr;
@@ -58,21 +58,6 @@
     /* trilha auto de main colapsa a 0 quando as outras trilhas já
        consomem a altura; o mínimo força a linha a existir e rolar */
     #linha2-graficos { min-height: 902px; }
-  #sec-foot { padding: 8px 12px; }
-  #sec-foot h2 { font-size: 13px; color: var(--dim); margin: 4px 0 8px; }
-  .foot-grid { overflow: auto; max-height: 70vh; }
-  table.foot { border-collapse: collapse; font-size: 12px; }
-  table.foot th, table.foot td { border: 1px solid var(--line); padding: 3px 8px;
-    text-align: right; white-space: nowrap; }
-  table.foot th.txt, table.foot td.txt { text-align: left; }
-  table.foot td.cell { cursor: pointer; }
-  table.foot td.cell:hover { background: var(--panel2); }
-  .fb { color: var(--green); display: block; }
-  .fs { color: var(--red); display: block; }
-  .fu { color: var(--dim); display: block; font-size: 10px; }
-  .foot-det { margin-top: 8px; padding: 8px 10px; background: var(--panel);
-    border: 1px solid var(--line); font-size: 12px; color: var(--txt);
-    white-space: pre-wrap; }
     /* visão estreita: rótulos legíveis e títulos sem corte — o título
        da fita flui (não fica preso em 24 px de altura) e o cabeçalho
        da tabela gruda no topo da seção ao rolar */
@@ -82,6 +67,27 @@
                    line-height: 1.3; padding: 4px 0; }
     #sec-fita thead th { top: 0; }
   }
+  /* footprint: estilo GLOBAL (fora do @media estreito): largura toda,
+     preço e tempo fixos na rolagem, C/V distinguíveis sem cor */
+  #sec-foot { grid-column: 1 / -1; min-height: 340px; padding: 8px 12px; }
+  #sec-foot h2 { font-size: 13px; color: var(--dim); margin: 4px 0 8px; }
+  .foot-grid { overflow: auto; max-height: 56vh; }
+  table.foot { border-collapse: separate; border-spacing: 0; font-size: 12px; }
+  table.foot th, table.foot td { border: 1px solid var(--line); padding: 3px 8px;
+    text-align: right; white-space: nowrap; }
+  table.foot thead th { position: sticky; top: 0; z-index: 2;
+    background: var(--panel2); }
+  table.foot th.txt, table.foot td.txt { text-align: left;
+    position: sticky; left: 0; z-index: 1; background: var(--panel2); }
+  table.foot td.cell { cursor: pointer; }
+  table.foot td.cell:hover, table.foot td.cell.sel { background: var(--panel); }
+  .fb { color: var(--green); display: block; }
+  .fs { color: var(--red); display: block; }
+  .fu { color: var(--dim); display: block; font-size: 10px; }
+  .fd { color: var(--txt); display: block; font-size: 10px; }
+  .foot-det { margin-top: 8px; padding: 8px 10px; background: var(--panel);
+    border: 1px solid var(--line); font-size: 12px; color: var(--txt);
+    white-space: pre-wrap; }
   section { background: var(--panel2); overflow: auto; padding: 8px 12px; }
   h2 { font-size: 12px; color: var(--dim); text-transform: uppercase;
        letter-spacing: .6px; margin: 6px 0; line-height: 1.3;
@@ -216,8 +222,8 @@
   </div>
   <section id="sec-foot" style="display:none">
     <h2 id="foot-titulo">footprint — volume executado por preço dentro da vela</h2>
-    <div id="foot-grid" class="foot-grid"></div>
     <div id="foot-det" class="foot-det">clique numa célula para ver o detalhe exato (sats) da vela × preço</div>
+    <div id="foot-grid" class="foot-grid"></div>
   </section>
 </main>
 <div class="aviso" id="aviso">
@@ -301,6 +307,19 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 
+// controles de modo atualizados em TODAS as ramificações (falha, espera,
+// bloqueio e sessão normal): terminal libera reiniciar/carregar direto
+function controles_vivo(e) {
+  const vivo_ativo = e.ao_vivo && !e.vivo_parado && !e.vivo_terminal;
+  $("btn-carregar").style.display = vivo_ativo ? "none" : "";
+  $("inp-pasta").style.display = vivo_ativo ? "none" : "";
+  $("sel-vel").style.display = vivo_ativo ? "none" : "";
+  const bv = $("btn-vivo");
+  bv.style.display = "";
+  bv.textContent = !e.ao_vivo ? "iniciar ao vivo"
+    : (e.vivo_parado || e.vivo_terminal ? "reiniciar ao vivo" : "parar ao vivo");
+}
+
 async function atualizar() {
   try {
     const e = await invoke("mesa_estado");
@@ -320,7 +339,15 @@ async function atualizar() {
       $("livro").replaceChildren();
       $("vwap").textContent = "—";
       $("vwap-n").textContent = "—";
+      // nada obsoleto em nenhum painel na troca/bloqueio/espera
+      $("foot-grid").replaceChildren();
+      $("foot-det").textContent =
+        "clique numa célula para ver o detalhe exato (sats) da vela × preço";
+      foot_sel = null;
+      $("ch-perfil") && $("ch-perfil").replaceChildren();
+      e_ultimo = null;
       badgeEstado("bloqueada");
+      controles_vivo(e);
       return;
     }
     if (!e.sessao) {
@@ -335,6 +362,12 @@ async function atualizar() {
       $("livro").replaceChildren();
       $("vwap").textContent = "—";
       $("vwap-n").textContent = "—";
+      $("foot-grid").replaceChildren();
+      $("foot-det").textContent =
+        "clique numa célula para ver o detalhe exato (sats) da vela × preço";
+      foot_sel = null;
+      $("ch-perfil") && $("ch-perfil").replaceChildren();
+      e_ultimo = null;
       const cico0 = $("ciclo");
       if (cico0) cico0.textContent = e.ciclo_vivo || "—";
       $("ref-rel").textContent = e.relogio_ref || "—";
@@ -343,6 +376,7 @@ async function atualizar() {
         : "(somente replay, offline — sem conta, sem sinal)";
       badgeEstado(e.ciclo_vivo === "aguardando"
         ? "aguardando_leitura (sem dados da captura)" : "sem sessão");
+      controles_vivo(e);
       return;
     }
     $("bloqueio").style.display = "none";
@@ -387,14 +421,9 @@ async function atualizar() {
     }
     // ao vivo ativo: controles de replay fora da barra (não se sobrepõe
     // fitas); o botão vivo vira iniciar/parar/reiniciar
-    const vivo_ativo = e.ao_vivo && !e.vivo_parado;
-    $("btn-carregar").style.display = vivo_ativo ? "none" : "";
-    $("inp-pasta").style.display = vivo_ativo ? "none" : "";
-    $("sel-vel").style.display = vivo_ativo ? "none" : "";
-    const bv = $("btn-vivo");
-    bv.style.display = "";
-    bv.textContent = !e.ao_vivo ? "iniciar ao vivo"
-      : (e.vivo_parado ? "reiniciar ao vivo" : "parar ao vivo");
+    // estados terminais (encerrado/falha/interrompido) liberam reiniciar
+    // e carregar replay direto, sem alterar o fim normal
+    controles_vivo(e);
     // rodapé distingue real de simulado por modo (muda só na troca)
     const rodape = e.ao_vivo ? "vivo" : "replay";
     if (rodape_modo !== rodape) {
@@ -601,7 +630,18 @@ $("btn-graf").onclick = () => setVisao("graficos");
 $("btn-foot").onclick = () => setVisao("footprint");
 
 // ---- footprint (executado por preço × vela; sem ordens em repouso) ----
-const btcSats = (s) => (Number(s) / 1e8).toFixed(6);
+// método do detalhe: o listener de clique em #foot-grid chama
+// mostrarDetalheCelula(preco_micros, ini_ms) — handler nomeado, mesmo
+// caminho do clique real; sem Computer Use nesta rodada o clique não foi
+// executado em janela nativa (identificado abaixo na rodada).
+const btcSats = (s) => (Number(s) / 1e8).toFixed(8);
+// seleção estável entre atualizações: o grid é re-renderizado a cada
+// estado; a célula escolhida volta a ficar marcada
+let foot_sel = null;
+const btcSigned = (s) => {
+  const n = Number(s);
+  return (n > 0 ? "+" : n < 0 ? "−" : "") + (Math.abs(n) / 1e8).toFixed(8);
+};
 function renderFoot(e) {
   const fp = e.footprint || {};
   const velas = fp.velas || [];
@@ -611,25 +651,34 @@ function renderFoot(e) {
     for (const r of (v.rows || []))
       if (!vistos.has(r.preco_micros)) { vistos.add(r.preco_micros); precos.push(r.preco_micros); }
   precos.sort((a, b) => b - a);
-  const sel = precos.slice(0, 60);
+  // sem truncamento silencioso: todos os preços da janela, cobertura explícita
+  let totC = 0, totV = 0, totU = 0;
+  for (const v of velas) {
+    totC += Number(v.buy); totV += Number(v.sell); totU += Number(v.unk);
+  }
   $("foot-titulo").textContent =
     `footprint — executado por preço dentro da vela (${(fp.periodo_ms || 1000) / 1000} s, recepção local) · ` +
-    `total compra ${btcSats(fp.total_compra_sats)} · venda ${btcSats(fp.total_venda_sats)} · ` +
-    `desconhecido ${btcSats(fp.total_desconhecido_sats)} BTC · ${fp.negocios} negócios · sem ordens em repouso`;
+    `SESSÃO: compra ${btcSats(fp.total_compra_sats)} · venda ${btcSats(fp.total_venda_sats)} · ` +
+    `desconhecido ${btcSats(fp.total_desconhecido_sats)} BTC · ${fp.negocios} negócios · ` +
+    `JANELA (${velas.length} velas): compra ${btcSats(totC)} · venda ${btcSats(totV)} · ` +
+    `desconhecido ${btcSats(totU)} BTC · cobertura completa: ${precos.length} preços × ` +
+    `${velas.length} velas, sem truncamento · sem ordens em repouso`;
   let s = `<table class="foot"><thead><tr><th class="txt">preço</th>` +
     velas.map(v => `<th>${fmtH(v.ini_ms)}</th>`).join("") +
     `</tr></thead><tbody>`;
-  for (const p of sel) {
+  for (const p of precos) {
     s += `<tr><td class="txt">${(p / 1e6).toFixed(2)}</td>`;
     for (const v of velas) {
       const r = (v.rows || []).find(x => x.preco_micros === p);
       if (r) {
         s += `<td class="cell" data-p="${p}" data-i="${v.ini_ms}" ` +
-          `title="preço ${ (p / 1e6).toFixed(2) } · vela ${fmtH(v.ini_ms)} · ` +
-          `compra ${btcSats(r.buy)} · venda ${btcSats(r.sell)} · desconhecido ${btcSats(r.unk)} BTC">` +
-          `<span class="fb">${btcSats(r.buy)}</span>` +
-          `<span class="fs">${btcSats(r.sell)}</span>` +
-          (Number(r.unk) > 0 ? `<span class="fu">?${btcSats(r.unk)}</span>` : "") +
+          `title="preço ${(p / 1e6).toFixed(2)} · vela ${fmtH(v.ini_ms)} · ` +
+          `C ${btcSats(r.buy)} · V ${btcSats(r.sell)} · ? ${btcSats(r.unk)} · ` +
+          `Δ ${btcSigned(r.liq_sats)} BTC">` +
+          `<span class="fb">C ${btcSats(r.buy)}</span>` +
+          `<span class="fs">V ${btcSats(r.sell)}</span>` +
+          (Number(r.unk) > 0 ? `<span class="fu">? ${btcSats(r.unk)}</span>` : "") +
+          (Number(r.liq_sats) !== 0 ? `<span class="fd">Δ ${btcSigned(r.liq_sats)}</span>` : "") +
           `</td>`;
       } else {
         s += `<td></td>`;
@@ -639,20 +688,33 @@ function renderFoot(e) {
   }
   s += `</tbody></table>`;
   $("foot-grid").innerHTML = s;
+  if (foot_sel) {
+    const td = document.querySelector(
+      `td.cell[data-p="${foot_sel.p}"][data-i="${foot_sel.i}"]`);
+    if (td) td.classList.add("sel");
+  }
+}
+function mostrarDetalheCelula(p_str, i_str) {
+  const fp = (e_ultimo || {}).footprint || {};
+  const v = (fp.velas || []).find(x => String(x.ini_ms) === i_str);
+  const r = v && (v.rows || []).find(x => String(x.preco_micros) === p_str);
+  if (!r) return;
+  foot_sel = { p: p_str, i: i_str };
+  document.querySelectorAll("td.cell.sel").forEach(td => td.classList.remove("sel"));
+  const td = document.querySelector(
+    `td.cell[data-p="${p_str}"][data-i="${i_str}"]`);
+  if (td) td.classList.add("sel");
+  $("foot-det").textContent =
+    `vela ${fmtH(v.ini_ms)} ms (período ${(fp.periodo_ms || 1000) / 1000} s) × preço ${ (p_str / 1e6).toFixed(2) } USDT\n` +
+    `C (compra)  ${btcSats(r.buy)} BTC  (${r.buy} sats)\n` +
+    `V (venda)   ${btcSats(r.sell)} BTC  (${r.sell} sats)\n` +
+    `? (desconhecido) ${btcSats(r.unk)} BTC  (${r.unk} sats)\n` +
+    `Δ saldo da célula ${btcSigned(r.liq_sats)} BTC  (${r.liq_sats} sats)`;
 }
 $("foot-grid").addEventListener("click", (ev) => {
   const td = ev.target.closest("td.cell");
   if (!td) return;
-  const fp = (e_ultimo || {}).footprint || {};
-  const v = (fp.velas || []).find(x => String(x.ini_ms) === td.dataset.i);
-  const r = v && (v.rows || []).find(x => String(x.preco_micros) === td.dataset.p);
-  if (!r) return;
-  $("foot-det").textContent =
-    `vela ${fmtH(v.ini_ms)} ms (período ${(fp.periodo_ms || 1000) / 1000} s) × preço ${ (td.dataset.p / 1e6).toFixed(2) } USDT\n` +
-    `compra ${btcSats(r.buy)} BTC (${r.buy} sats)\n` +
-    `venda ${btcSats(r.sell)} BTC (${r.sell} sats)\n` +
-    `desconhecido ${btcSats(r.unk)} BTC (${r.unk} sats)\n` +
-    `saldo da célula ${btcSats(r.liq_sats)} BTC (${r.liq_sats} sats)`;
+  mostrarDetalheCelula(td.dataset.p, td.dataset.i);
 });
 
 // Caminho real do botão “carregar sessão” (a troca automática da janela
@@ -692,7 +754,7 @@ setInterval(atualizar, 150);
     $("btn-vivo").style.display = "";
     $("btn-vivo").onclick = async () => {
       const e = e_ultimo;
-      if (e && e.ao_vivo && !e.vivo_parado) {
+      if (e && e.ao_vivo && !e.vivo_parado && !e.vivo_terminal) {
         await invoke("mesa_ao_vivo_parar");
       } else {
         try { await invoke("mesa_ao_vivo_iniciar", { duracao: 90 }); }

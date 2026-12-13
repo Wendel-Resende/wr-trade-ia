@@ -139,6 +139,49 @@ def comparar_pontos(vivo: dict, ver: dict) -> str | None:
     return None
 
 
+def _rel_module():
+    import importlib.util
+    p = Path(__file__).resolve().parent / "binance_ao_vivo_relatorio.py"
+    spec = importlib.util.spec_from_file_location("binance_ao_vivo_relatorio", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def caso_validar_observacoes_negativos():
+    """Negativos do validador de observações (fases, ordem, instantes, fim)."""
+    mod = _rel_module()
+    base = dict(origem="Binance Spot ao vivo", instante_ms=10, fila=0, uid="5")
+    ok = [dict(base, wall_ms=10, linha=1, ciclo="ativo"),
+          dict(base, wall_ms=20, linha=1, ciclo="ativo"),
+          dict(base, wall_ms=30, linha=1, ciclo="encerrado")]
+    if mod.validar_observacoes(ok, 25)[0]:
+        return False, "caso válido rejeitado"
+    if not mod.validar_observacoes(ok[:2], 25)[0]:
+        return False, "falta de terminal não rejeitada"
+    meio = [dict(base, wall_ms=10, linha=1, ciclo="ativo"),
+            dict(base, wall_ms=15, linha=1, ciclo="encerrado"),
+            dict(base, wall_ms=20, linha=1, ciclo="ativo"),
+            dict(base, wall_ms=30, linha=1, ciclo="encerrado")]
+    if not mod.validar_observacoes(meio, 25)[0]:
+        return False, "terminal antes do fim não rejeitado"
+    ordem = [dict(base, wall_ms=10, linha=2, ciclo="ativo"),
+             dict(base, wall_ms=20, linha=1, ciclo="ativo"),
+             dict(base, wall_ms=30, linha=1, ciclo="encerrado")]
+    if not mod.validar_observacoes(ordem, 25)[0]:
+        return False, "ordem de linha quebrada sem sinal não rejeitada"
+    inst = [dict(base, wall_ms=10, linha=1, ciclo="ativo", instante_ms=99),
+            dict(base, wall_ms=20, linha=1, ciclo="ativo"),
+            dict(base, wall_ms=30, linha=1, ciclo="encerrado")]
+    if not mod.validar_observacoes(inst, 25)[0]:
+        return False, "instante após wall não rejeitado"
+    pos = ok + [dict(base, wall_ms=35, linha=2, ciclo="encerrado")]
+    if not mod.validar_observacoes(pos, 25)[0]:
+        return False, "linha nova pós-fim sem sinal não rejeitada"
+    return True, ("negativos do validador: terminal ausente/antecipado, "
+                  "ordem, instante e pós-fim rejeitados")
+
+
 def caso_comparar_negativos():
     """Negativos da comparação: listas vazias e desalinhadas não passam."""
     if comparar_pontos({"pontos": []}, {"pontos": []}) is None:
@@ -350,7 +393,8 @@ def main() -> int:
              caso_vivo_reconcilia_controlado,
              caso_leitura_incremental_pedacos,
              caso_trades_sem_profundidade_defasado,
-             caso_conflito_recuperacao, caso_comparar_negativos]
+             caso_conflito_recuperacao, caso_comparar_negativos,
+             caso_validar_observacoes_negativos]
     if args.publico:
         casos.append(caso_publico)
     falhas = 0

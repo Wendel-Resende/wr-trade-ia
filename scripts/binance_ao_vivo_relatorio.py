@@ -54,90 +54,177 @@ CICLOS_OK = {"aguardando", "ativo", "pausado", "interrompido", "encerrado",
 TERMINAIS = {"interrompido", "encerrado", "falha"}
 
 
-def modo_durante(pasta: str) -> int:
-    """Compara os registros de observação DURANTE a coleta (gravados na
-    instância que alimenta a janela, antes do fim) com o replay nas MESMAS
-    linhas registradas. Valida ordem original, ciclos e idades, fila,
-    repetições legítimas e registro de fim; a série completa entra UMA vez
-    no JSON, o MD leva o resumo."""
-    obs_arq = Path(pasta) / "observacoes.jsonl"
-    if not obs_arq.exists():
-        print(f"sem observacoes.jsonl em {pasta} (coleta sem janela?)")
-        return 1
-    obs = [json.loads(l) for l in
-           obs_arq.read_text(encoding="utf-8").splitlines() if l.strip()]
+CICLOS_OK = {"aguardando", "ativo", "pausado", "interrompido", "encerrado",
+             "falha"}
+TERMINAIS = {"interrompido", "encerrado", "falha"}
+
+
+def validar_observacoes(obs, fim_ms):
+    """Critérios da série de observações, com fases separadas por wall_ms
+    e metadados: DURANTE (wall < fim_coleta_ms), FECHAMENTO (fim_ms ≤ wall
+    < primeiro ciclo terminal) e PÓS (≥ primeiro terminal). Valida ordem
+    temporal, repetições legítimas, bloqueios, origem, instantes de recepção
+    e uid do livro, fila e registro de fim. Devolve (diffs, info)."""
+    diffs: list[str] = []
     if not obs:
-        print("observações vazias: nada observado durante a coleta")
-        return 1
-
-    def falha(msg: str) -> int:
-        print("FALHOU:", msg)
-        return 1
-
-    # 1) ciclos conhecidos, recepção nunca antes do instante observado,
-    # fila não negativa e terminal só no fim.
+        return ["sem observações"], {}
     for i, o in enumerate(obs):
         if o.get("ciclo") not in CICLOS_OK:
-            return falha(f"obs {i}: ciclo desconhecido {o.get('ciclo')!r}")
+            diffs.append(f"obs {i}: ciclo desconhecido {o.get('ciclo')!r}")
         inst, wall = o.get("instante_ms"), o.get("wall_ms")
         if inst is not None and wall is not None and inst > wall:
-            return falha(f"obs {i}: instante de recepção {inst} após wall {wall}")
+            diffs.append(f"obs {i}: instante de recepção {inst} após wall {wall}")
         if (o.get("fila") or 0) < 0:
-            return falha(f"obs {i}: fila negativa")
+            diffs.append(f"obs {i}: fila negativa")
+        if not o.get("origem"):
+            diffs.append(f"obs {i}: sem origem")
+    for i, o in enumerate(obs):
         if o["ciclo"] in TERMINAIS and i != len(obs) - 1:
-            return falha(f"obs {i}: ciclo terminal {o['ciclo']} antes do fim")
+            diffs.append(f"obs {i}: ciclo terminal {o['ciclo']} antes do fim")
     if obs[-1]["ciclo"] not in TERMINAIS:
-        return falha("sem registro de fim (captura não terminou na janela?)")
-
-    # 2) ordem das linhas na ORDEM ORIGINAL do arquivo; repetição na mesma
-    # linha é legítima; recuo de linha só com sinalização de integridade.
+        diffs.append("sem registro de fim (captura não terminou na janela?)")
+    # parede monotônica (relógio de recepção não volta atrás)
+    for i in range(1, len(obs)):
+        if obs[i]["wall_ms"] < obs[i - 1]["wall_ms"]:
+            diffs.append(f"obs {i}: wall_ms recuou "
+                         f"({obs[i]['wall_ms']} < {obs[i - 1]['wall_ms']})")
+    idx_term = next((i for i, o in enumerate(obs)
+                     if o["ciclo"] in TERMINAIS), None)
+    pre = obs[:idx_term] if idx_term is not None else obs
+    pos = obs[idx_term:] if idx_term is not None else []
+    dur = [o for o in pre if fim_ms is None or o["wall_ms"] < fim_ms]
+    fech = [o for o in pre if fim_ms is not None and o["wall_ms"] >= fim_ms]
+    # ordem das linhas em during+fechamento (repetição legítima; recuo só
+    # com sinal). Ex.: 1797117761538: a linha 3113 chega no fechamento.
     ordem: list[int] = []
-    recuos: list[int] = []
-    for o in obs:
+    for o in pre:
         l = o["linha"]
         if l <= 0:
             continue
         if not ordem or l > ordem[-1]:
             ordem.append(l)
         elif l == ordem[-1]:
-            pass  # repetição legítima (mesma linha, vários ticks)
+            pass
         elif o.get("bloqueios"):
-            recuos.append(l)  # truncamento sinalizado: segmento recomeça
+            pass
         else:
-            return falha(f"ordem de linha quebrada sem sinal: {l} após {ordem[-1]}")
-    if not ordem:
-        return falha("nenhuma linha observada")
+            diffs.append(f"ordem de linha quebrada sem sinal: {l} após "
+                         f"{ordem[-1]}")
+    # uid do livro monotônico em pre (ressinc com sinal é exceção)
+    ant = None
+    for o in pre:
+        u = o.get("uid")
+        if u is None or o.get("bloqueios"):
+            continue
+        try:
+            ui = int(u)
+        except (TypeError, ValueError):
+            continue
+        if ant is not None and ui < ant:
+            diffs.append(f"uid do livro regressivo: {ui} após {ant}")
+        ant = ui
+    # idades por fonte, quando presentes, não podem ser negativas
+    for i, o in enumerate(obs):
+        for k in ("idade_prof_ms", "idade_neg_ms", "idade_bolsa_ms"):
+            v = o.get(k)
+            if v is not None and int(v) < 0:
+                diffs.append(f"obs {i}: {k} negativo ({v})")
+    # pós-fim: compara com o ÚLTIMO PONTO EFETIVO da fita (during+fechamento):
+    # linha nova sem sinal é divergência; repetição é legítima.
+    pos_novas: list[int] = []
+    ultima = ordem[-1] if ordem else None
+    for o in pos:
+        if o["linha"] != ultima and not o.get("bloqueios"):
+            pos_novas.append(o["linha"])
+    if pos_novas:
+        diffs.append(f"pós-fim com linha nova sem sinal: {pos_novas[:5]}")
+    info = {"durante": len(dur), "fechamento": len(fech), "pos": len(pos),
+            "linhas_distintas": len(ordem),
+            "ultima_linha_efetiva": ultima,
+            "pos_repeticoes": max(0, len(pos) - len(pos_novas))}
+    return diffs, info
 
-    # 3) replay nos pontos presentes, ordenados e correspondentes.
-    ver = rodar("verificar", "--pasta", pasta, "--pontos",
-                ",".join(map(str, ordem)))
-    pontos_ver = {p["ponto"]: p for p in ver.get("pontos") or []}
-    faltam = [l for l in ordem if l not in pontos_ver]
-    if faltam:
-        return falha(f"pontos presentes: faltam no replay: {faltam[:10]}")
 
-    # 4) igualdade campo a campo na PRIMEIRA observação de cada linha.
+def modo_durante(pasta: str) -> int:
+    """Compara as observações DURANTE a coleta (instância da janela) com o
+    replay nas mesmas linhas registradas, com fases durante/fechamento/pós
+    separadas por wall_ms e metadados. Série completa uma única vez no JSON;
+    MD com resumo."""
+    obs_arq = Path(pasta) / "observacoes.jsonl"
+    if not obs_arq.exists():
+        print(f"sem observacoes.jsonl em {pasta} (coleta sem janela?)")
+        return 1
+    obs = [json.loads(l) for l in
+           obs_arq.read_text(encoding="utf-8").splitlines() if l.strip()]
+    meta = {}
+    cap = Path(pasta) / "captura.json"
+    if cap.exists():
+        try:
+            meta = json.loads(cap.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+    fim_ms = meta.get("fim_coleta_ms")
+
+    def falha(msg: str) -> int:
+        print("FALHOU:", msg)
+        return 1
+
+    diffs, info = validar_observacoes(obs, fim_ms)
+
+    # replay nos pontos presentes, ordenados e correspondentes: linhas
+    # EFETIVAS da fita em during+fechamento (o último ponto efetivo também
+    # entra — ex.: 3113 em 1797117761538 chega no fechamento).
+    idx_term = next((i for i, o in enumerate(obs)
+                     if o["ciclo"] in TERMINAIS), None)
+    pre = obs[:idx_term] if idx_term is not None else obs
+    dur_linhas: list[int] = []
+    for o in pre:
+        if o["linha"] > 0 and (not dur_linhas or o["linha"] != dur_linhas[-1]):
+            dur_linhas.append(o["linha"])
+    ver = None
+    pontos_ver: dict[int, dict] = {}
+    if dur_linhas:
+        ver = rodar("verificar", "--pasta", pasta, "--pontos",
+                    ",".join(map(str, dur_linhas)))
+        pontos_ver = {p["ponto"]: p for p in ver.get("pontos") or []}
+        faltam = [l for l in dur_linhas if l not in pontos_ver]
+        if faltam:
+            return falha(f"pontos presentes: faltam no replay: {faltam[:10]}")
+
     campos = ["uid", "ultimo_update_id", "melhor_compra", "melhor_venda",
               "ultimo_negocio", "saldo_compra_sats", "saldo_venda_sats",
               "vwap_micros", "n_contados", "negocios_vistos", "instante_ms"]
-    diffs: list[str] = []
+
+    def int_ou(x):
+        return None if x is None else int(x)
+
     primeiro: dict[int, dict] = {}
-    for o in obs:
+    for o in pre:
         if o["linha"] > 0:
             primeiro.setdefault(o["linha"], o)
-    for l in ordem:
+    for l in dur_linhas:
         o, pv = primeiro[l], pontos_ver[l]
         for c in campos:
-            if o.get(c) != pv.get(c):
-                diffs.append(f"linha {l}: {c} difere: observado "
-                             f"{o.get(c)!r} vs replay {pv.get(c)!r}")
+            va, vb = o.get(c), pv.get(c)
+            if c in ("n_contados", "negocios_vistos"):
+                va, vb = int(va or 0), int(vb or 0)
+            if c in ("saldo_compra_sats", "saldo_venda_sats"):
+                va, vb = int_ou(va), int_ou(vb)
+            if c == "vwap_micros":
+                va = None if va is None else int(va)
+                vb = None if vb is None else int(vb)
+            if c == "ultimo_update_id":
+                va = int(va) if va is not None else None
+                vb = int(vb) if vb is not None else None
+            if va != vb:
+                diffs.append(f"linha {l}: {c} difere: observado {o.get(c)!r} "
+                             f"vs replay {pv.get(c)!r}")
         if o.get("bloqueios"):
             diffs.append(f"linha {l}: observação com bloqueios "
                          f"{o['bloqueios']}")
         if pv.get("bloqueios"):
             diffs.append(f"linha {l}: replay com bloqueios {pv['bloqueios']}")
 
-    # 5) transições de ciclo registradas mesmo sem linha nova.
     trans = []
     ant = None
     for o in obs:
@@ -148,19 +235,25 @@ def modo_durante(pasta: str) -> int:
 
     EVID.mkdir(parents=True, exist_ok=True)
     base = f"relatorio-durante-{Path(pasta).name}"
+    # no JSON do relatório: só os campos comparados por ponto + UMA série
+    # (o formato completo do verificar fica no headless, não aqui)
+    pontos_slim = [
+        {"ponto": pv["ponto"], **{c: pv.get(c) for c in campos}}
+        for pv in ver.get("pontos") or []
+    ]
     registro = {
         "tipo": "durante (observado na instância da janela, antes do fim)",
         "gerado_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "pasta": pasta,
         "origem": "Binance Spot BTCUSDT ao vivo (dados públicos; sem conta, "
                   "sem sinal, sem credencial)",
+        "fim_coleta_ms": fim_ms,
+        "fases": info,
         "observacoes_total": len(obs),
-        "linhas_distintas": len(ordem),
-        "linhas_em_ordem_original": ordem,
-        "recuos_sinalizados": recuos,
         "transicoes_de_ciclo": trans,
         "observacoes": obs,
-        "replay_pontos": ver.get("pontos"),
+        "replay_pontos": pontos_slim,
+        "vwap_serie": ver.get("vwap_serie") if ver else [],
         "igualdade": not diffs,
         "divergencias": diffs,
         "notas": [
@@ -175,10 +268,10 @@ def modo_durante(pasta: str) -> int:
     md = [f"# Relatório DURANTE × replay — {Path(pasta).name}", "",
           f"- Tipo: {registro['tipo']}",
           f"- Gerado: {registro['gerado_utc']}",
-          f"- Observações: {len(obs)} em {len(ordem)} linhas distintas",
-          f"- Transições de ciclo: "
-          f"{' → '.join(t['ciclo'] for t in trans)}",
-          f"- Recuos sinalizados (truncamento): {len(recuos)}",
+          f"- Fases: durante {info['durante']} · fechamento {info['fechamento']}"
+          f" · pós {info['pos']} (repetições pós {info['pos_repeticoes']})",
+          f"- Linhas distintas durante: {info['linhas_distintas']}",
+          f"- Transições: {' → '.join(t['ciclo'] for t in trans)}",
           f"- Igualdade observação × replay: {'SIM' if not diffs else 'NÃO'}",
           ""]
     if diffs:
@@ -189,8 +282,8 @@ def modo_durante(pasta: str) -> int:
         for d in diffs[:10]:
             print("DIVERGÊNCIA:", d)
         return 1
-    print(f"observação durante × replay idênticos nas {len(ordem)} linhas "
-          "registradas; ordem, ciclos e fim validados")
+    print(f"observação durante × replay idênticos nas {len(dur_linhas)} linhas;"
+          f" fases, ordem, ciclos e fim validados")
     return 0
 
 def main() -> int:

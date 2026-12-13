@@ -429,9 +429,12 @@ agressor, horários e ids vêm da fita.
   recompute o footprint em Python puro a partir da fita (agressor pela
   marca, tick 0,01, satoshi exatos, bucket pela recepção, dedupe por `t`)
   e compara com o motor por **preço, vela e sessão**: sessões gravada
-  `livro-20261212T151902Z` (2027 negócios; compra 217,555 − venda 767,787
-  = −5,50232 BTC, fecha com o saldo conhecido) e pública
+  `livro-20261212T151902Z` (2027 negócios; compra 2,17555 BTC − venda
+  7,67787 BTC = −5,50232 BTC, fecha com o saldo conhecido) e pública
   `ao-vivo-1797117761538` (2464 negócios): idênticos.
+  **Unidades (registro corrigido):** 217555000 sats = 2,17555 BTC e
+  767787000 sats = 7,67787 BTC (1 BTC = 100000000 sats; dividir por 1e8,
+  não por 1e7).
 - **Pausa/retomada e troca de sessão**: teste unit
   `footprint_executado_pausa_retomada_troca_sessao` (pausa no meio não
   duplica nem perde; carregar outra pasta zera o footprint, nada da sessão
@@ -439,6 +442,59 @@ agressor, horários e ids vêm da fita.
 - Evidência: `r9-footprint.png` (área cliente da janela). Testes: unit 25/25;
   regressões wt-core 59, livro 31/31, negócios 16/16, mesa 11/11, ao vivo
   7/7.
+
+## Rodada r10 — encerramento/reporte estabilizados e footprint legível — sobre d0e3d21
+
+- **Pacote 1 (encerramento e relatório)**:
+  - `verificar --pontos` mantém o formato COMPLETO padrão (bloco
+    `metricas` com vwap num/den, velas OHLC/volume, vol_preco e série);
+    a saída compacta fica só no relatório `--durante` (campos comparados
+    por ponto + UMA série): o JSON da sessão 1797117761538 caiu de
+    ~78 MB para ~1 MB.
+  - `vivo_observar` grava idades por fonte (`idade_prof_ms`,
+    `idade_neg_ms`, `idade_bolsa_ms`) pela recepção real da linha.
+  - Validador de observações com fases separadas por `wall_ms` e
+    metadados: DURANTE (antes de `fim_coleta_ms`), FECHAMENTO (entre o
+    fim e o primeiro ciclo terminal) e PÓS. Ordem/uid checam em
+    durante+fechamento; o PÓS compara com o último ponto EFETIVO da fita
+    (repetição legítima; linha nova sem sinal é divergência). Na sessão
+    1797117761538 a linha 3113 chega no fechamento e se repete no
+    terminal: aceita. Negativos na suíte
+    (`caso_validar_observacoes_negativos`): terminal ausente/antecipado,
+    ordem quebrada sem sinal, instante após wall e linha nova pós-fim.
+  - Estado terminal: painel final só depois da última leitura + dreno da
+    fila pendente (inclusive pausado); sem alerta velho nem cotação obsoleta;
+    `vivo_terminal` presente também sem sessão; controles
+    (carregar/reiniciar) atualizados em falha/espera/bloqueio. Teste unit
+    `reentrada_pos_terminal_e_dreno_da_fila_final` (falha sem sessão drena
+    a fila; terminal persiste; carregar sessão nova limpa o estado vivo).
+- **Pacote 2 (footprint)**:
+  - CSS fora do `@media` estreito: largura toda (`grid-column: 1/-1`),
+    cabeçalho e coluna de preço fixos na rolagem (sticky), seleção com
+    contorno (não só cor), C/V/? rotulados sem depender de cor, Δ com
+    sinal e sats exatos (1 sat = 0,00000001 BTC) no detalhe.
+  - Sem truncamento silencioso: `rows_lim 0` no estado da janela e na UI;
+    cobertura explícita no título (“N preços × 12 velas, sem truncamento”)
+    e janela (últimas 12 velas de 1 s) distinguível dos totais da sessão.
+    Teste unit `footprint_sem_truncamento_pausa_parcial_reenvio` valida
+    72 níveis pelo preço (90000.80 desconhecido/saldo zero; 90000.70
+    vendedor; 90000.00 comprador com reenvio contado uma vez), pausa que
+    suspende mesmo, parcial sem futuro e estado da janela sem corte.
+  - Limpeza: bloqueio/espera trocam grade, detalhe, seleção e gráficos;
+    seleção estável entre atualizações (`foot_sel` reaplicada no render).
+  - **Método do detalhe**: listener de clique em `#foot-grid` chama o
+    handler nomeado `mostrarDetalheCelula(preco, ini)`; sem Computer Use
+    nesta rodada não há clique de ponteiro em janela nativa, então o
+    gancho CLI `--gancho-foot-det S,preco,ini` aciona o MESMO handler via
+    eval da janela (identificado no código e na evidência). A janela
+    mostra as últimas 12 velas de 1 s: célula fora da janela não aparece.
+  - Evidências (área cliente): `r10-foot-detalhe.png` (larga: título com
+    sessão+janela+ cobertura, detalhe C/V/?/Δ, célula selecionada),
+    `r10-foot-estreito.png` (1000 px: seção com altura própria — antes a
+    trilha auto do grid colapsava a 0) e `r10-encerrado.png` (terminal:
+    botão “reiniciar ao vivo”, controles de replay liberados, sem alerta
+    velho). Testes: unit 27/27; mesa 11/11; ao vivo 8/8; livro 31/31;
+    negativos 16/16.
 
 ## Limitações desta fatia
 
@@ -455,8 +511,12 @@ agressor, horários e ids vêm da fita.
   existente (app NSIS preservado).
 - Relatório de processamento da mesa não inclui latência de rede (não há
   rede nesta fatia).
+- Janela estreita: o footprint precisa de `min-height` próprio porque a
+  trilha auto do grid de `main` colapsa quando as trilhas fixas consomem
+  a altura; resolvido, mas a rolagem da seção ainda depende do container.
 
 ## Próximo passo
 
-Revisão do PIT da rodada r8; depois, se aprovado, as próximas fatias de
-produto (zoom/pan nos gráficos, footprint, outros períodos, dashboard).
+Seletor de período 1 s / 5 s / 15 s / 1 min (candles, saldo, volume e
+footprint sincronizados dos eventos executados até o ponto atual; VWAP e
+replay preservados na troca) — marco seguinte da WR Trade IA.
