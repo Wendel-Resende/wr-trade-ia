@@ -9,12 +9,16 @@
 //!   cotado pela fonte; allowlist é opcional e explícita).
 
 pub mod killswitch;
+pub mod limits;
+pub mod operator;
 pub mod policy;
 pub mod store;
 pub mod types;
 pub mod workflow;
 
+pub use limits::ExecutionLimits;
+pub use operator::OperatorDesk;
 pub use policy::RiskPolicy;
-pub use store::GovernanceStore;
+pub use store::{GovernanceStore, Role};
 pub use types::*;
 pub use workflow::GovernedWorkflow;

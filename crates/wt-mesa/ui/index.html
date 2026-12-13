@@ -1,0 +1,1242 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<title>WR Trade IA — Mesa de Replay</title>
+<style>
+  :root {
+    --bg: #0a0e14; --panel: #10151d; --panel2: #0d1219; --line: #1d2733;
+    --txt: #d7e0ea; --dim: #7a8699; --green: #2ecc71; --red: #e74c3c;
+    --amber: #d29922; --blue: #58a6ff; --bid: #16321f; --ask: #321616;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body { background: var(--bg); color: var(--txt);
+         font: 13px/1.4 Consolas, "Cascadia Mono", "Segoe UI", monospace;
+         display: flex; flex-direction: column; overflow: hidden; }
+  header { padding: 8px 14px; border-bottom: 1px solid var(--line);
+           display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+           background: var(--panel); }
+  header h1 { font-size: 14px; letter-spacing: .4px; color: var(--txt); }
+  .chip { color: var(--dim); font-size: 12px; }
+  .chip b { color: var(--txt); font-weight: 600; }
+  .badge { padding: 2px 10px; border-radius: 4px; font-weight: 700; font-size: 12px; }
+  .badge.valido { background: #12351f; color: var(--green); border: 1px solid var(--green); }
+  .badge.defasado { background: #33270d; color: var(--amber); border: 1px solid var(--amber); }
+  .badge.ressinc { background: #331212; color: var(--red); border: 1px solid var(--red); }
+  .badge.final { background: var(--panel); color: var(--dim); border: 1px solid var(--line); }
+  .foot th.aberta { color: var(--amber); }
+  #tooltip-celula { position: fixed; z-index: 40; display: none; pointer-events: none;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+    padding: 6px 10px; font-size: 12px; color: var(--txt); white-space: pre;
+    box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+  .toolbar { padding: 6px 14px; border-bottom: 1px solid var(--line);
+             display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+             background: var(--panel2); }
+  .toolbar select { background: var(--panel); color: var(--txt);
+             border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
+  input[type=text] { flex: 1; background: var(--panel); color: var(--txt);
+                     border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px;
+                     font: inherit; }
+  button, select { background: var(--panel); color: var(--txt); border: 1px solid var(--line);
+                   border-radius: 4px; padding: 4px 12px; cursor: pointer; font: inherit; }
+  button:hover { border-color: var(--blue); }
+  button.primary { border-color: var(--green); color: var(--green); }
+  button.warn { border-color: var(--amber); color: var(--amber); }
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.1fr 1fr;
+         grid-template-rows: minmax(0, 1fr) minmax(0, 360px);
+         gap: 1px; background: var(--line); overflow: auto; }
+  .linha2 { grid-column: 1 / -1; display: grid; grid-template-columns: 1.2fr 1fr;
+            gap: 1px; background: var(--line); overflow: hidden; min-height: 0; }
+  .linha2.graficos { grid-template-columns: 1.5fr 1fr 1fr; }
+  .linha2 > section { background: var(--panel2); overflow: auto; padding: 6px 10px;
+                      min-height: 0; }
+  .chart { width: 100%; height: calc(100% - 24px); min-height: 240px; }
+  .chart svg { display: block; width: 100%; height: 100%; }
+  .empty { display: grid; place-content: center; height: 100%; color: var(--dim);
+           text-align: center; padding: 10px; }
+  @media (max-width: 1100px) {
+    /* janela estreita: controles fixos fora do main; o conteúdo rola
+       para os gráficos manterem altura legível (nada cortado) */
+    main { grid-template-columns: 1fr; overflow: auto;
+           grid-template-rows: minmax(240px, 320px) minmax(200px, 260px) auto; }
+    /* empilhamento com ALTURA FIXA por painel: o grid de main não
+       garante a altura da linha dos gráficos em janela estreita */
+    .linha2 { display: block; }
+    .linha2 > section { height: 300px; margin-bottom: 1px; }
+    /* trilha auto de main colapsa a 0 quando as outras trilhas já
+       consomem a altura; o mínimo força a linha a existir e rolar */
+    #linha2-graficos { min-height: 902px; }
+    /* visão estreita: rótulos legíveis e títulos sem corte — o título
+       da fita flui (não fica preso em 24 px de altura) e o cabeçalho
+       da tabela gruda no topo da seção ao rolar */
+    .chip { font-size: 13px; }
+    .badge { font-size: 13px; }
+    #sec-fita h2 { position: relative; height: auto; min-height: 0;
+                   line-height: 1.3; padding: 4px 0; }
+    #sec-fita thead th { top: 0; }
+  }
+  /* footprint: estilo GLOBAL (fora do @media estreito): largura toda,
+     preço e tempo fixos na rolagem, C/V distinguíveis sem cor */
+  #sec-foot { grid-column: 1 / -1; min-height: 340px; padding: 8px 12px; }
+  #sec-foot h2 { font-size: 13px; color: var(--dim); margin: 4px 0 8px; }
+  .foot-grid { overflow: auto; max-height: 56vh; }
+  table.foot { border-collapse: separate; border-spacing: 0; font-size: 12px; }
+  table.foot th, table.foot td { border: 1px solid var(--line); padding: 3px 8px;
+    text-align: right; white-space: nowrap; }
+  table.foot thead th { position: sticky; top: 0; z-index: 2;
+    background: var(--panel2); }
+  table.foot th.txt, table.foot td.txt { text-align: left;
+    position: sticky; left: 0; z-index: 1; background: var(--panel2); }
+  table.foot td.cell { cursor: pointer; }
+  table.foot td.cell:hover, table.foot td.cell.sel { background: var(--panel); }
+  .fb { color: var(--green); display: block; }
+  .fs { color: var(--red); display: block; }
+  .fu { color: var(--dim); display: block; font-size: 10px; }
+  .fd { color: var(--txt); display: block; font-size: 10px; }
+  .foot-det { margin-top: 8px; padding: 8px 10px; background: var(--panel);
+    border: 1px solid var(--line); font-size: 12px; color: var(--txt);
+    white-space: pre-wrap; }
+  section { background: var(--panel2); overflow: auto; padding: 8px 12px; }
+  h2 { font-size: 12px; color: var(--dim); text-transform: uppercase;
+       letter-spacing: .6px; margin: 6px 0; line-height: 1.3;
+       white-space: normal; overflow-wrap: anywhere; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding: 1px 6px; text-align: right; white-space: nowrap; }
+  th { color: var(--dim); font-size: 12px; font-weight: 600; }
+  td.txt, th.txt { text-align: left; }
+  .bid td { background: var(--bid); }
+  .ask td { background: var(--ask); }
+  .bid.topo td { background: #1d4a2c; font-weight: 700; }
+  .ask.topo td { background: #4a1d1d; font-weight: 700; }
+  .parcial { color: var(--amber); font-weight: 700; }
+  /* títulos da fita visíveis ao rolar, sem recorte de linhas atrás:
+     bloco contínuo e opaco (h2 fixo + cabeçalho da tabela fixo) */
+  /* sem padding-top na seção: linhas não espiam atrás do título fixo */
+  #sec-fita { padding: 0 12px 8px; }
+  #sec-fita h2 { position: sticky; top: 0; z-index: 3; background: var(--panel2);
+                 margin: 0; height: 24px; line-height: 24px; padding: 0;
+                 box-shadow: 0 1px 0 var(--line); }
+  #sec-fita thead th { position: sticky; top: 24px; z-index: 2; background: var(--panel2);
+                       box-shadow: 0 1px 0 var(--line); }
+  .spread-row td { background: var(--panel); color: var(--amber); font-weight: 700;
+                   text-align: center; border-top: 1px solid var(--line);
+                   border-bottom: 1px solid var(--line); }
+  .bar { display: inline-block; height: 9px; background: #2c4a33; vertical-align: middle; }
+  .ask .bar { background: #4a2c2c; }
+  .ag-compra { color: var(--green); font-weight: 700; }
+  .ag-venda { color: var(--red); font-weight: 700; }
+  .ag-desc { color: var(--dim); }
+  .pos { color: var(--green); } .neg { color: var(--red); }
+  #bloqueio { padding: 26px; display: none; }
+  #bloqueio h1 { color: var(--red); font-size: 17px; margin-bottom: 12px; }
+  #bloqueio li { margin: 6px 0 6px 18px; color: var(--txt); }
+  .aviso { color: var(--dim); font-size: 11px; padding: 4px 14px;
+           border-top: 1px solid var(--line); background: var(--panel); }
+</style>
+</head>
+<body>
+<header>
+  <h1>WR Trade IA · Mesa <span class="chip" id="chip-modo">(somente replay, offline — sem conta, sem sinal)</span></h1>
+  <span class="chip">sessão <b id="pasta">—</b></span>
+  <span class="chip">origem <b id="origem">—</b></span>
+  <span class="chip">símbolo <b id="simbolo">—</b></span>
+  <span class="chip" title="relógio de parede da instância da mesa (recepção local); não é hora de bolsa">relógio recep. local <b id="relogio">—</b></span>
+  <span class="chip">ref <b id="ref-rel">—</b></span>
+  <span class="chip">ciclo <b id="ciclo">—</b></span>
+  <span class="chip" title="progresso da fila; fila drenada não é fim: o fim real vem do ref/ciclo">progresso <b id="progresso">—</b></span>
+  <span id="estado" class="badge ressinc">sem sessão</span>
+  <span class="chip" title="idade da última atualização de profundidade, medida pelo relógio de recepção local">idade prof. <b id="idade">—</b></span>
+  <span class="chip" title="idade do último negócio (marca m), pelo relógio de recepção local">negócios <b id="ultneg">—</b></span>
+  <span class="chip" title="idade do último evento de bolsa (snapshot/depth/trade) pela recepção local; a hora de bolsa (UTC) de cada evento aparece nas tabelas">bolsa <b id="bolsa">—</b></span>
+  <span class="chip">saldo líquido <b id="saldo">—</b></span>
+  <span class="chip" id="chip-aviso" style="display:none"></span>
+</header>
+<div class="toolbar">
+  <input type="text" id="inp-pasta" value="data/binance/livro-20261212T151902Z"
+         title="pasta da sessão (fita-raw.jsonl + captura.json)" />
+  <button id="btn-carregar" class="primary">carregar sessão</button>
+  <button id="btn-pausar" class="warn">pausar</button>
+  <button id="btn-retomar">retomar</button>
+  <button id="btn-passo">passo (1 evento)</button>
+  <select id="sel-vel">
+    <option value="100">1× tempo real</option>
+    <option value="500">5×</option>
+    <option value="1000" selected>10×</option>
+    <option value="5000">50×</option>
+    <option value="10000">100×</option>
+  </select>
+  <select id="sel-periodo" title="período dos candles, volume, saldo por intervalo e footprint, pela recepção dos executados; VWAP e totais da sessão não mudam">
+    <option value="1000" selected>1 s</option>
+    <option value="5000">5 s</option>
+    <option value="15000">15 s</option>
+    <option value="60000">1 min</option>
+  </select>
+  <button id="btn-vivo" class="warn" style="display:none" 
+          title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
+  <button id="btn-tab" class="primary">tabelas</button>
+  <button id="btn-graf">gráficos</button>
+  <button id="btn-foot" title="volume executado por preço dentro da vela; lado desconhecido separado; com zoom/arrasto, a grade sincroniza com o recorte dos gráficos">footprint</button>
+  <button id="btn-repouso" title="ordens em repouso no livro por vela (estado na última atualização aplicada); clique num nível para drill-down da série do tempo">repouso</button>
+  <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
+  <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores">+</button>
+  <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações">voltar ao mais recente</button>
+  <span class="chip" id="zoom-chip" title="janela temporal exibida nos gráficos; o motor não é afetado por zoom/pan"></span>
+</div>
+<div id="bloqueio">
+  <h1>SESSÃO BLOQUEADA — cotações não exibidas</h1>
+  <ul id="motivos"></ul>
+</div>
+<main id="painel" style="display:none">
+  <section>
+    <h2>livro de ofertas — BTCUSDT spot (preço USDT · qty BTC)</h2>
+    <table id="livro"></table>
+  </section>
+  <section id="sec-fita">
+    <h2>fita de negócios — agressor oficial (marca m) e saldo acumulado (mais recente visível)</h2>
+    <table id="fita">
+      <thead><tr>
+        <th class="txt">hora recep.</th><th>preço</th><th>qty BTC</th>
+        <th class="txt">agressor</th><th>saldo líquido BTC</th><th>t</th>
+      </tr></thead>
+      <tbody id="fita-corpo"></tbody>
+    </table>
+  </section>
+  <div id="linha2-tabelas" class="linha2">
+  <section id="sec-velas">
+    <h2 id="h2-velas">candles temporais OHLCV + saldo por intervalo (1 s) — fonte de horário: recepção local; vela parcial marcada</h2>
+    <table id="velas">
+      <thead><tr>
+        <th class="txt">ini</th><th>O</th><th>H</th><th>L</th><th>C</th>
+        <th>vol BTC</th><th class="txt">compra</th><th class="txt">venda</th>
+        <th>saldo int. BTC</th><th>n</th><th class="txt">estado</th>
+      </tr></thead>
+      <tbody id="velas-corpo"></tbody>
+    </table>
+  </section>
+  <section>
+    <h2>volume negociado por preço (top 10 ticks de 0,01 USDT) · VWAP da sessão</h2>
+    <div class="chip">VWAP <b id="vwap">—</b> USDT · negócios contados <b id="vwap-n">—</b>
+      · só negócios processados, cada um uma vez; desconhecido entra no volume/VWAP</div>
+    <table id="volpreco">
+      <thead><tr>
+        <th>preço</th><th>vol BTC</th><th>compra</th><th>venda</th>
+      </tr></thead>
+      <tbody id="volpreco-corpo"></tbody>
+    </table>
+  </section>
+  </div>
+  <div id="linha2-graficos" class="linha2 graficos" style="display:none">
+    <section id="sec-candles">
+      <h2 id="h2-candles">candles 1 s + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)</h2>
+      <div class="chart" id="ch-candles"></div>
+    </section>
+    <section id="sec-volliq">
+      <h2 id="h2-volliq">volume e saldo por intervalo (1 s)</h2>
+      <div class="chart" id="ch-volliq"></div>
+    </section>
+    <section id="sec-perfil">
+      <h2>perfil de volume por preço (ticks de 0,01 USDT)</h2>
+      <div class="chart" id="ch-perfil"></div>
+    </section>
+  </div>
+  <section id="sec-foot" style="display:none">
+    <h2 id="foot-titulo">footprint — volume executado por preço dentro da vela</h2>
+    <div id="foot-det" class="foot-det">clique numa célula para ver o detalhe exato (sats) da vela × preço</div>
+    <div id="foot-grid" class="foot-grid"></div>
+  </section>
+  <section id="sec-repouso" style="display:none">
+    <h2 id="repouso-titulo">repouso — ordens em repouso no livro por vela</h2>
+    <div id="repouso-det" class="foot-det">clique num nível (DOM atual ou célula da grade) para ver a série do tempo naquele preço</div>
+    <div id="repouso-grid" class="foot-grid"></div>
+  </section>
+</main>
+<div id="tooltip-celula"></div>
+<div class="aviso" id="aviso">
+  Dados gravados (replay): processamento sequencial pela gravação, sem evento
+  futuro. Preço em USDT, quantidade em BTC (satoshi na origem). Idade e estado
+  vêm do mesmo motor do replay. Lado desconhecido entra no volume e fica fora
+  do saldo. Nenhum sinal de compra/venda nesta fatia.
+</div>
+<script>
+const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
+const $ = (id) => document.getElementById(id);
+
+// Motivos como TEXTO LITERAL: nunca markup, nunca innerHTML.
+function motivosPara(el, lista) {
+  el.replaceChildren();
+  for (const m of (lista || [])) {
+    const li = document.createElement("li");
+    li.textContent = m;
+    el.appendChild(li);
+  }
+}
+
+function badgeEstado(texto) {
+  const el = $("estado");
+  el.textContent = texto || "—";
+  el.className = "badge " + (texto && texto.startsWith("valido") ? "valido"
+                 : texto && texto.startsWith("final_captura") ? "final"
+                 : texto && (texto.startsWith("defasado")
+                             || texto.startsWith("pausado")) ? "defasado"
+                 : "ressinc");
+}
+
+function renderLivro(q) {
+  const t = $("livro");
+  const profundidade = q.profundidade || {};
+  const asks = (q.asks || []).slice().reverse(); // pior venda em cima, melhor embaixo
+  const bids = q.bids || [];
+  const maxQ = Math.max(1, ...(q.bids || []).map(x => x[1]), ...(q.asks || []).map(x => x[1]));
+  let html = "<tr><th class='txt'>compra</th><th>qty BTC</th><th>venda</th><th>qty BTC</th></tr>";
+  const n = Math.max(asks.length, bids.length);
+  for (let i = 0; i < n; i++) {
+    const a = asks[i], b = bids[i];
+    html += "<tr>";
+    html += b ? `<td class='txt${i === 0 ? " topo" : ""} bid'>${(b[0]/1e6).toFixed(2)}</td><td class='bid'>${(b[1]/1e8).toFixed(5)}</td>`
+              : "<td>—</td><td>—</td>";
+    html += a ? `<td class='ask${i === asks.length - 1 ? " topo" : ""}'>${(a[0]/1e6).toFixed(2)}</td><td class='ask'>${(a[1]/1e8).toFixed(5)}</td>`
+              : "<td>—</td><td>—</td>";
+    html += "</tr>";
+  }
+  if (q.spread_micros !== null && q.spread_micros !== undefined) {
+    html += `<tr class='spread-row'><td colspan='4'>spread ${(q.spread_micros/1e6).toFixed(2)} USDT`
+         + ` · níveis ${profundidade.compra_niveis ?? "?"} compra / ${profundidade.venda_niveis ?? "?"} venda`
+         + ` · uid ${q.ultimo_update_id ?? "n/d"}</td></tr>`;
+  }
+  t.innerHTML = html;
+}
+
+function renderFita(rows) {
+  const corpo = $("fita-corpo");
+  corpo.innerHTML = rows.map(r => {
+    const ag = r.agressor === "buy" ? "<span class='ag-compra'>COMPRA</span>"
+             : r.agressor === "sell" ? "<span class='ag-venda'>VENDA</span>"
+             : "<span class='ag-desc'>DESC</span>";
+    const liq = r.saldo_liquido_btc;
+    const cls = liq.startsWith("-") ? "neg" : "pos";
+    return `<tr><td class='txt'>${r.hora_recep.slice(11)}</td><td>${r.preco}</td>`
+         + `<td>${r.qtd_btc}</td><td class='txt'>${ag}</td>`
+         + `<td class='${cls}'>${liq}</td><td>${r.t}</td></tr>`;
+  }).join("");
+  // negócio mais recente visível (a menos que o usuário tenha subido a fita)
+  if (scroll_fita_ok) {
+    const el = $("sec-fita");
+    el.scrollTop = el.scrollHeight;
+  }
+}
+let scroll_fita_ok = true;
+document.addEventListener("DOMContentLoaded", () => {
+  const el = $("sec-fita");
+  if (!el) return;
+  el.addEventListener("scroll", () => {
+    scroll_fita_ok = el.scrollTop + el.clientHeight >= el.scrollHeight - 40;
+  });
+});
+
+// controles de modo atualizados em TODAS as ramificações (falha, espera,
+// bloqueio e sessão normal): terminal libera reiniciar/carregar direto
+function controles_vivo(e) {
+  const vivo_ativo = e.ao_vivo && !e.vivo_parado && !e.vivo_terminal;
+  $("btn-carregar").style.display = vivo_ativo ? "none" : "";
+  $("inp-pasta").style.display = vivo_ativo ? "none" : "";
+  $("sel-vel").style.display = vivo_ativo ? "none" : "";
+  const bv = $("btn-vivo");
+  bv.style.display = "";
+  bv.textContent = !e.ao_vivo ? "iniciar ao vivo"
+    : (e.vivo_parado || e.vivo_terminal ? "reiniciar ao vivo" : "parar ao vivo");
+}
+
+async function atualizar() {
+  try {
+    // r14 (C6): na visão footprint com recorte EXPLÍCITO (zoom/arrasto),
+    // o estado é pedido já recortado no mesmo [t0, t1] dos gráficos
+    // (critério único de interseção); sem recorte, janela padrão
+    // (últimas 12 velas, rotulada). Payload só quando a grade é exibida.
+    let args = {};
+    if (visao === "footprint" && view != null && e_ultimo) {
+      const tr = trechoAtual(e_ultimo);
+      // arrasto/zoom produzem ms fracionados; o IPC exige inteiro (i64)
+      if (tr) args.recorte = [Math.round(tr[0]), Math.round(tr[1])];
+    }
+    const e = await invoke("mesa_estado", args);
+    // r14 (C4): sessão NOVA (carregar, iniciar ao vivo, reinício por
+    // truncamento) avança carga_seq: recorte e seleção não atravessam
+    // segmentos (nenhum intervalo antigo se mistura com o novo)
+    if (e.carga_seq !== undefined && e.carga_seq !== ultima_carga_seq) {
+      ultima_carga_seq = e.carga_seq;
+      view = null;
+      foot_sel = null;
+      esconderTooltip();
+      $("foot-det").textContent =
+        "clique numa célula para ver o detalhe exato (sats) da vela × preço";
+    }
+    if (e.bloqueado || (e.motivos && e.motivos.length)) {
+      $("painel").style.display = "none";
+      $("bloqueio").style.display = "block";
+      motivosPara($("motivos"), e.motivos);
+      // cabeçalho sem dados antigos: tudo volta a "—"
+      for (const id of ["pasta", "origem", "simbolo", "relogio", "progresso",
+                        "idade", "ultneg", "bolsa", "saldo", "ref-rel"]) {
+        $(id).textContent = "—";
+      }
+      // painéis limpos imediatamente na troca inválida
+      $("fita-corpo").replaceChildren();
+      $("velas-corpo").replaceChildren();
+      $("volpreco-corpo").replaceChildren();
+      $("livro").replaceChildren();
+      $("vwap").textContent = "—";
+      $("vwap-n").textContent = "—";
+      // nada obsoleto em nenhum painel na troca/bloqueio/espera
+      $("foot-grid").replaceChildren();
+      $("foot-det").textContent =
+        "clique numa célula para ver o detalhe exato (sats) da vela × preço";
+      foot_sel = null;
+      $("ch-perfil") && $("ch-perfil").replaceChildren();
+      e_ultimo = null;
+      badgeEstado("bloqueada");
+      controles_vivo(e);
+      return;
+    }
+    if (!e.sessao) {
+      // sem sessão (espera da captura nova): nada da sessão passada visível
+      for (const id of ["pasta", "origem", "simbolo", "relogio", "progresso",
+                        "idade", "ultneg", "bolsa", "saldo", "ref-rel"]) {
+        $(id).textContent = "—";
+      }
+      $("fita-corpo").replaceChildren();
+      $("velas-corpo").replaceChildren();
+      $("volpreco-corpo").replaceChildren();
+      $("livro").replaceChildren();
+      $("vwap").textContent = "—";
+      $("vwap-n").textContent = "—";
+      $("foot-grid").replaceChildren();
+      $("foot-det").textContent =
+        "clique numa célula para ver o detalhe exato (sats) da vela × preço";
+      foot_sel = null;
+      $("ch-perfil") && $("ch-perfil").replaceChildren();
+      e_ultimo = null;
+      const cico0 = $("ciclo");
+      if (cico0) cico0.textContent = e.ciclo_vivo || "—";
+      $("ref-rel").textContent = e.relogio_ref || "—";
+      $("chip-modo").textContent = e.ao_vivo
+        ? "AO VIVO — dados públicos (sem conta, sem sinal)"
+        : "(somente replay, offline — sem conta, sem sinal)";
+      badgeEstado(e.ciclo_vivo === "aguardando"
+        ? "aguardando_leitura (sem dados da captura)" : "sem sessão");
+      controles_vivo(e);
+      return;
+    }
+    $("bloqueio").style.display = "none";
+    $("painel").style.display = "grid";
+    $("pasta").textContent = e.sessao.pasta.split(/[\\/]/).slice(-1)[0];
+    $("origem").textContent = e.sessao.origem;
+    $("simbolo").textContent = e.sessao.simbolo;
+    $("relogio").textContent = e.relogio_utc || "—";
+    $("ref-rel").textContent = e.relogio_ref || "—";
+    // ao vivo: fila vazia NÃO é fim; o fim é o fim da gravação (replay)
+    $("progresso").textContent = `${e.progresso.processado}/${e.progresso.total} (${e.progresso.pct}%)`
+      + (e.progresso.terminou && !e.ao_vivo ? " · fim"
+         : e.pausado ? " · PAUSADO"
+         : e.ao_vivo ? ` · fila ${e.fila} · ciclo ${e.ciclo_vivo || "—"}` : "");
+    const cico = $("ciclo");
+    if (cico) cico.textContent = e.ciclo_vivo || "—";
+    const q = e.quadro || {};
+    badgeEstado(q.estado_exibido);
+    $("idade").textContent = q.idade_recepcao_ms === null || q.idade_recepcao_ms === undefined
+      ? `sem evidência (${q.idade_fonte})` : `${q.idade_recepcao_ms} ms (${q.idade_fonte})`;
+    $("ultneg").textContent = q.ultimos_negocios_ms === null || q.ultimos_negocios_ms === undefined
+      ? "—" : `${q.ultimos_negocios_ms} ms`;
+    $("bolsa").textContent = q.idade_bolsa_ms === null || q.idade_bolsa_ms === undefined
+      ? "—" : `${q.idade_bolsa_ms} ms`;
+    // Modo explícito: replay (padrão) ou leitura pública ao vivo.
+    $("chip-modo").textContent = e.ao_vivo
+      ? "AO VIVO — dados públicos (sem conta, sem sinal)"
+      : "(somente replay, offline — sem conta, sem sinal)";
+    const av = $("chip-aviso");
+    if (av) {
+      av.style.display = e.aviso_ao_vivo ? "" : "none";
+      av.textContent = e.aviso_ao_vivo || "";
+    }
+    const sal = e.saldo || {};
+    const sb = $("saldo");
+    sb.textContent = sal.liquido_btc === undefined ? "—"
+      : `${sal.liquido_btc} BTC (${sal.negocios_vistos} negócios)`;
+    sb.className = (sal.liquido_sats !== undefined && sal.liquido_sats < 0) ? "neg" : "pos";
+    const sv = $("sel-vel"); // seletor espelha a velocidade efetiva (CLI incluída)
+    if (e.velocidade_pct && sv.value !== String(e.velocidade_pct)) {
+      sv.value = String(e.velocidade_pct);
+    }
+    const sp = $("sel-periodo"); // espelha o período exibido (CLI --periodo incluído)
+    if (e.periodo_exibido_ms && sp.value !== String(e.periodo_exibido_ms)) {
+      sp.value = String(e.periodo_exibido_ms);
+    }
+    // ao vivo ativo: controles de replay fora da barra (não se sobrepõe
+    // fitas); o botão vivo vira iniciar/parar/reiniciar
+    // estados terminais (encerrado/falha/interrompido) liberam reiniciar
+    // e carregar replay direto, sem alterar o fim normal
+    controles_vivo(e);
+    // rodapé distingue real de simulado por modo (muda só na troca)
+    const rodape = e.ao_vivo ? "vivo" : "replay";
+    if (rodape_modo !== rodape) {
+      rodape_modo = rodape;
+      $("aviso").textContent = e.ao_vivo
+        ? "Leitura pública ao vivo (Binance Spot BTCUSDT, dados públicos; sem conta, sem sinal): a mesa lê a fita gravada pelo procedimento oficial de captura com o mesmo motor do replay. Parada manual encerra a captura com segurança e preserva a fita; sem fim_coleta a captura é INCOMPLETA. Idade e estado vêm de relógio real por fonte (profundidade, negócios, bolsa)."
+        : "Dados gravados (replay): processamento sequencial pela gravação, sem evento futuro. Preço em USDT, quantidade em BTC (satoshi na origem). Idade e estado vêm do mesmo motor do replay. Lado desconhecido entra no volume e fica fora do saldo. Nenhum sinal de compra/venda nesta fatia.";
+    }
+    renderLivro(q);
+    renderFita(e.negocios || []);
+    const m = e.metricas || {};
+    const ps = (m.periodo_ms || 1000) / 1000;
+    $("h2-velas").textContent =
+      `candles temporais OHLCV + saldo por intervalo (${ps} s) — fonte de horário: recepção local; vela parcial marcada`;
+    $("h2-candles").textContent =
+      `candles de ${ps} s + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)`;
+    $("h2-volliq").textContent =
+      `volume e saldo por intervalo de ${ps} s`;
+    atualizaZoomChip();
+    $("vwap").textContent = m.vwap || "—";
+    $("vwap-n").textContent = m.n_contados === undefined ? "—" : m.n_contados;
+    $("velas-corpo").innerHTML = (m.velas || []).slice(-12).map(v => {
+      const liqcls = v.liq_sats < 0 ? "neg" : "pos";
+      return `<tr><td class='txt'>${new Date(v.ini_ms).toISOString().slice(11, 23)}</td>`
+        + `<td>${v.o}</td><td>${v.h}</td><td>${v.l}</td><td>${v.c}</td>`
+        + `<td>${v.vol_btc}</td><td class='txt'>${v.vol_compra_btc}</td><td class='txt'>${v.vol_venda_btc}</td>`
+        + `<td class='${liqcls}'>${v.liq_btc}</td><td>${v.n}</td>`
+        + `<td class='txt'>${v.parcial ? "<span class='parcial'>parcial</span>" : "fechada"}</td></tr>`;
+    }).join("");
+    $("volpreco-corpo").innerHTML = [...(m.volume_preco || [])]
+      .sort((a, b) => b.tot_sats - a.tot_sats).slice(0, 10)
+      .map(p => `<tr><td>${p.preco}</td><td>${p.vol_btc}</td><td>${p.compra_btc}</td><td>${p.venda_btc}</td></tr>`).join("");
+    e_ultimo = e;
+    if (visao === "graficos") renderGraficos(e);
+    if (visao === "footprint") renderFoot(e);
+    if (visao === "repouso") renderRepouso(e);
+    reconciliaTooltip(e);
+  } catch (err) { /* janela fechando */ }
+}
+
+// ---- gráficos (SVG inline; mesmo motor, só dados já processados) ----
+let visao = "tabelas";
+let e_ultimo = null;
+let rodape_modo = "";
+
+const fmtH = (ms) => new Date(ms).toISOString().slice(11, 19);
+
+function vazio(box, txt) {
+  box.innerHTML = `<div class='empty'>${txt}</div>`;
+}
+
+function renderGraficos(e) {
+  const m = e.metricas || {};
+  const tr = trechoAtual(e); // MESMA janela nos dois painéis (sincronia)
+  const seguro = (fn, id) => {
+    try { fn(m, tr); } catch (err) { vazio($(id), "erro ao desenhar: " + err); }
+  };
+  seguro(renderCandles, "ch-candles");
+  seguro(renderVolLiq, "ch-volliq");
+  seguro(renderPerfil, "ch-perfil");
+}
+
+// ---- navegação temporal: zoom/deslocamento SINCRONIZADOS entre candles
+// e volume/saldo (e com a grade do footprint na visão footprint). Vista
+// de recorte `view` (ms); null = acompanhar o fim.
+// Puro: não toca relógio, pausa, acumulados nem consome eventos futuros;
+// o limite direito para no ponto processado (sem período futuro executado).
+let view = null;
+// identidade da última carga vista (r14 C4): troca de sessão/reinício
+let ultima_carga_seq = null;
+// critério ÚNICO de interseção com o recorte (bordas incluídas): a vela
+// aparece se [ini, ini+período) cruza [t0, t1). Contagem e desenho usam o
+// mesmo critério, então o chip e as barras nunca divergem.
+function interseca(v, tr, per) {
+  return v.ini_ms < tr[1] && v.ini_ms + per > tr[0];
+}
+function limitesGraficos(e) {
+  const m = (e || {}).metricas || {};
+  const vel = m.velas || [];
+  const per = m.periodo_ms || 1000;
+  if (!vel.length) return null;
+  return { t0: vel[0].ini_ms, t1: vel[vel.length - 1].ini_ms + per, per, vel };
+}
+function clampView(L) {
+  // sanitização: vista não finita (evento sobre painel oculto, rect zero)
+  // nunca contamina o recorte; volta a acompanhar o fim
+  if (!Array.isArray(view) || !Number.isFinite(view[0])
+      || !Number.isFinite(view[1])) { view = null; return; }
+  const span = Math.min(Math.max(view[1] - view[0], L.per), L.t1 - L.t0);
+  let a = Math.min(Math.max(view[0], L.t0), L.t1 - span);
+  view = [a, a + span];
+}
+function trechoAtual(e) {
+  const L = limitesGraficos(e);
+  if (!L) return null;
+  if (view == null) return [L.t0, L.t1];
+  clampView(L);
+  return view;
+}
+function zoomPor(f) {
+  const e = e_ultimo, L = limitesGraficos(e), tr = trechoAtual(e);
+  if (!L || !tr) return;
+  const c = (tr[0] + tr[1]) / 2, half = (tr[1] - tr[0]) / 2 * f;
+  const span = Math.min(Math.max(half * 2, L.per), L.t1 - L.t0);
+  view = [c - span / 2, c + span / 2];
+  clampView(L);
+  esconderTooltip();
+  if (visao === "graficos") renderGraficos(e);
+  atualizaZoomChip();
+}
+function deslocarPor(ms) {
+  const e = e_ultimo, L = limitesGraficos(e), tr = trechoAtual(e);
+  if (!L || !tr) return;
+  const span = tr[1] - tr[0];
+  view = [tr[0] + ms, tr[1] + ms];
+  clampView(L);
+  esconderTooltip();
+  if (visao === "graficos") renderGraficos(e);
+  atualizaZoomChip();
+}
+function irAoFim() {
+  view = null;
+  esconderTooltip();
+  if (visao === "graficos" && e_ultimo) renderGraficos(e_ultimo);
+  atualizaZoomChip();
+}
+function atualizaZoomChip() {
+  const chip = $("zoom-chip");
+  if (!chip) return;
+  const e = e_ultimo, L = limitesGraficos(e);
+  if (!L) { chip.textContent = "recorte: —"; return; }
+  const tr = trechoAtual(e);
+  const nv = tr ? L.vel.filter(v => interseca(v, tr, L.per)).length : 0;
+  chip.textContent = view == null
+    ? `recorte: janela completa ${fmtH(tr[0])}–${fmtH(tr[1])} · ${nv} velas · seguindo o fim`
+    : `recorte histórico ${fmtH(tr[0])}–${fmtH(tr[1])} · ${nv} velas · botão “voltar ao mais recente” para acompanhar de novo`;
+}
+// tooltip: horário/valores da vela sob o cursor (mesmo caminho do mousemove)
+let mouse_xy = null;
+let tooltip_t = null; // instante da vela sob a dica (limpeza ao navegar)
+function tooltipEm(t, xy) {
+  const e = e_ultimo, L = limitesGraficos(e);
+  const el = $("tooltip-celula");
+  if (!L || !el) return;
+  // dica limitada à área e às velas VISÍVEIS: fora do recorte, some
+  const tr = trechoAtual(e);
+  const v = tr ? L.vel.find(x => t >= x.ini_ms && t < x.ini_ms + L.per
+                           && interseca(x, tr, L.per)) : null;
+  if (!v) { el.style.display = "none"; tooltip_t = null; return; }
+  tooltip_t = t;
+  el.textContent =
+    `vela ${fmtH(v.ini_ms)}–${fmtH(v.ini_ms + L.per)}${v.parcial ? " (aberta)" : ""}\n` +
+    `O ${v.o}  H ${v.h}  L ${v.l}  C ${v.c}\n` +
+    `vol ${v.vol_btc} BTC · n ${v.n}`;
+  el.style.display = "block";
+  const p = xy || mouse_xy || { x: innerWidth / 2, y: 120 };
+  el.style.left = Math.min(p.x + 14, innerWidth - 260) + "px";
+  el.style.top = Math.min(p.y + 12, innerHeight - 120) + "px";
+}
+function esconderTooltip() {
+  const el = $("tooltip-celula");
+  if (el) el.style.display = "none";
+  tooltip_t = null;
+}
+// ao receber eventos novos, a dica some se a vela sob o cursor saiu do
+// recorte ou da grade
+function reconciliaTooltip(e) {
+  const el = $("tooltip-celula");
+  if (!el || el.style.display !== "block" || tooltip_t == null) return;
+  const L = limitesGraficos(e);
+  const tr = trechoAtual(e);
+  const v = L && tr ? L.vel.find(x => tooltip_t >= x.ini_ms
+                              && tooltip_t < x.ini_ms + L.per) : null;
+  if (!v || !interseca(v, tr, L.per)) esconderTooltip();
+}
+
+function renderCandles(m, tr) {
+  const box = $("ch-candles");
+  const vel = m.velas || [];
+  const serie = m.vwap_serie || [];
+  if (!vel.length) return vazio(box, "sem velas processadas ainda");
+  // escala temporal do PERÍODO EXIBIDO e da janela de navegação: largura
+  // real das velas, lacunas de tempo vazias, sem futuro executado
+  const per = m.periodo_ms || 1000;
+  const W = 1000, H = 430, PL = 74, PR = 12, PT = 14, PB = 30;
+  const t0 = tr ? tr[0] : vel[0].ini_ms;
+  const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
+  let lo = Infinity, hi = -Infinity;
+  for (const v of vel) { lo = Math.min(lo, v.l_micros); hi = Math.max(hi, v.h_micros); }
+  for (const s of serie) { lo = Math.min(lo, s[1]); hi = Math.max(hi, s[1]); }
+  const pad = (hi - lo) * 0.08 || 100000;
+  lo -= pad; hi += pad;
+  const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
+  const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
+  let s = "";
+  for (let i = 0; i <= 4; i++) {
+    const p = lo + (hi - lo) * i / 4;
+    s += `<line x1='${PL}' y1='${Y(p).toFixed(1)}' x2='${W - PR}' y2='${Y(p).toFixed(1)}' stroke='#1d2733'/>`;
+    s += `<text x='${PL - 6}' y='${(Y(p) + 4).toFixed(1)}' fill='#7a8699' font-size='12' text-anchor='end'>${(p / 1e6).toFixed(2)}</text>`;
+  }
+  const passo = Math.max(10000, Math.ceil((t1 - t0) / 6 / 10000) * 10000);
+  for (let t = Math.ceil(t0 / passo) * passo; t <= t1; t += passo) {
+    s += `<text x='${X(t).toFixed(1)}' y='${H - 8}' fill='#7a8699' font-size='11' text-anchor='middle'>${fmtH(t)}</text>`;
+  }
+  // Largura pelo DURADOR REAL do eixo: lacunas de tempo ficam vazias.
+  // Recorte do desenho na área útil (clip): a barra não invade os eixos.
+  const cw = Math.max(1.5, per / (t1 - t0) * (W - PL - PR) * 0.6);
+  let plot = `<clipPath id='clip-c'><rect x='${PL}' y='${PT - 6}' ` +
+    `width='${W - PL - PR}' height='${H - PT - PB + 6}'/></clipPath><g clip-path='url(#clip-c)'>`;
+  for (const v of vel) {
+    if (tr && !interseca(v, tr, per)) continue; // critério único de interseção
+    const x = X(v.ini_ms + per / 2);
+    const cor = v.c_micros >= v.o_micros ? "#2ecc71" : "#e74c3c";
+    s += `<line x1='${x.toFixed(1)}' y1='${Y(v.h_micros).toFixed(1)}' x2='${x.toFixed(1)}' y2='${Y(v.l_micros).toFixed(1)}' stroke='${cor}'/>`;
+    const yO = Y(v.o_micros), yC = Y(v.c_micros);
+    const top = Math.min(yO, yC), hgt = Math.max(1, Math.abs(yO - yC));
+    plot += `<rect x='${(x - cw / 2).toFixed(1)}' y='${top.toFixed(1)}' width='${cw.toFixed(1)}' height='${hgt.toFixed(1)}' fill='${cor}'` +
+         (v.parcial ? ` stroke='#d29922' stroke-dasharray='3 2'` : "") + `/>`;
+  }
+  if (serie.length > 1) {
+    const pts = serie.filter(p => p[0] >= t0 - per && p[0] <= t1 + per)
+      .map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
+    plot += `<polyline points='${pts}' fill='none' stroke='#58a6ff' stroke-width='1.6'/>`;
+  }
+  s += plot + `</g>`;
+  s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
+       `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial</text>`;
+  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles de ${per / 1000} s e VWAP cumulativo'>${s}</svg>`;
+}
+
+function renderVolLiq(m, tr) {
+  const box = $("ch-volliq");
+  const vel = m.velas || [];
+  if (!vel.length) return vazio(box, "sem intervalos processados ainda");
+  const per = m.periodo_ms || 1000;
+  const W = 620, H = 430, PL = 64, PR = 10, PT = 12, PB = 26;
+  const t0 = tr ? tr[0] : vel[0].ini_ms;
+  const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
+  const vmax = Math.max(1, ...vel.map(v => v.vol_sats));
+  const lmax = Math.max(1, ...vel.map(v => Math.abs(v.liq_sats)));
+  const volTop = PT, volBase = PT + (H - PT - PB) * 0.55;
+  const zeroLiq = (volBase + H - PB) / 2;
+  const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
+  // barras pela largura REAL do período no eixo (lacunas ficam vazias);
+  // clip na área útil: sem invadir os eixos
+  const bw = Math.max(2, per / (t1 - t0) * (W - PL - PR) * 0.7);
+  let s = `<clipPath id='clip-v'><rect x='${PL}' y='${PT - 6}' ` +
+    `width='${W - PL - PR}' height='${H - PT - PB + 6}'/></clipPath><g clip-path='url(#clip-v)'>`;
+  s += `<text x='${PL - 6}' y='${volTop + 10}' fill='#7a8699' font-size='11' text-anchor='end'>${(vmax / 1e8).toFixed(3)}</text>`;
+  s += `<line x1='${PL}' y1='${volBase}' x2='${W - PR}' y2='${volBase}' stroke='#1d2733'/>`;
+  s += `<line x1='${PL}' y1='${zeroLiq}' x2='${W - PR}' y2='${zeroLiq}' stroke='#1d2733'/>`;
+  for (const v of vel) {
+    if (tr && !interseca(v, tr, per)) continue; // critério único
+    const x = X(v.ini_ms + per / 2);
+    const hvol = v.vol_sats / vmax * (volBase - volTop - 6);
+    s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${(volBase - hvol).toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hvol).toFixed(1)}' fill='#2c4a33'/>`;
+    // zero de saldo não vira barra positiva
+    if (v.liq_sats !== 0) {
+      const hliq = Math.abs(v.liq_sats) / lmax * ((H - PB - zeroLiq) - 4);
+      const cor = v.liq_sats > 0 ? "#2ecc71" : "#e74c3c";
+      const y = v.liq_sats > 0 ? zeroLiq - hliq : zeroLiq;
+      s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${y.toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hliq).toFixed(1)}' fill='${cor}'/>`;
+    }
+  }
+  s += `</g>`;
+  s += `<text x='${PL}' y='${PT - 0}' fill='#7a8699' font-size='11'>` +
+       `volume do intervalo (bar) · saldo verde/vermelho; zero sem barra</text>`;
+  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='volume e saldo por intervalo de ${per / 1000} s'>${s}</svg>`;
+}
+
+function renderPerfil(m) {
+  const box = $("ch-perfil");
+  let vp = m.volume_preco || [];
+  if (!vp.length) return vazio(box, "sem volume processado ainda");
+  // Bandas de LARGURA MONETÁRIA constante (0,05 USDT = 5 ticks de 0,01):
+  // posição pelo preço (lacunas de preço ficam vazias), rótulo e unidade
+  // identificados, e soma de volume/lados conferida antes de desenhar.
+  const TICK = 10000;          // 0,01 USDT
+  const BANDA = TICK * 5;      // 0,05 USDT
+  const mapa = new Map();
+  let soma_tot = 0, soma_buy = 0, soma_sell = 0;
+  for (const p of vp) {
+    const k = Math.floor(p.preco_micros / BANDA);
+    const e = mapa.get(k) || { k, tot_sats: 0, buy_sats: 0, sell_sats: 0 };
+    e.tot_sats += p.tot_sats;
+    e.buy_sats += p.buy_sats;
+    e.sell_sats += p.sell_sats;
+    mapa.set(k, e);
+    soma_tot += p.tot_sats;
+    soma_buy += p.buy_sats;
+    soma_sell += p.sell_sats;
+  }
+  const bandas = [...mapa.values()].sort((a, b) => a.k - b.k);
+  const stot = bandas.reduce((a, b) => a + b.tot_sats, 0);
+  const sbuy = bandas.reduce((a, b) => a + b.buy_sats, 0);
+  const ssell = bandas.reduce((a, b) => a + b.sell_sats, 0);
+  if (stot !== soma_tot || sbuy !== soma_buy || ssell !== soma_sell) {
+    return vazio(box, "perfil: soma das faixas divergente — dados não exibidos");
+  }
+  const W = 620, H = 430, PL = 84, PR = 14, PT = 26, PB = 26;
+  const lo = bandas[0].k * BANDA;
+  const hi = bandas[bandas.length - 1].k * BANDA + BANDA;
+  const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
+  const rowH = BANDA / (hi - lo) * (H - PT - PB);
+  const vmax = Math.max(1, ...bandas.map(p => p.tot_sats));
+  let s = "";
+  s += `<text x='${PL}' y='${PT - 12}' fill='#7a8699' font-size='11'>` +
+       `faixa de ${(BANDA / 1e6).toFixed(2)} USDT (5 ticks) · vol BTC · ` +
+       `■ compra ■ venda · máx ${(vmax / 1e8).toFixed(4)} BTC</text>`;
+  const passo = Math.max(1, Math.ceil(bandas.length / 8));
+  for (let i = 0; i < bandas.length; i += passo) {
+    const p = bandas[i];
+    s += `<text x='${PL - 6}' y='${(Y(p.k * BANDA) + rowH / 2 + 4).toFixed(1)}' ` +
+         `fill='#7a8699' font-size='11' text-anchor='end'>${(p.k * BANDA / 1e6).toFixed(2)}</text>`;
+  }
+  for (const p of bandas) {
+    const y = Y(p.k * BANDA);
+    const h = Math.max(1, rowH - 1);
+    const wTot = p.tot_sats / vmax * (W - PL - PR);
+    const wBuy = p.buy_sats / vmax * (W - PL - PR);
+    const wSell = p.sell_sats / vmax * (W - PL - PR);
+    s += `<rect x='${PL}' y='${y.toFixed(1)}' width='${wTot.toFixed(1)}' height='${h.toFixed(1)}' fill='#233041'/>`;
+    s += `<rect x='${PL}' y='${y.toFixed(1)}' width='${wBuy.toFixed(1)}' height='${h.toFixed(1)}' fill='#2ecc71'/>`;
+    s += `<rect x='${(PL + wBuy).toFixed(1)}' y='${y.toFixed(1)}' width='${wSell.toFixed(1)}' height='${h.toFixed(1)}' fill='#e74c3c'/>`;
+  }
+  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='perfil de volume por preço'>${s}</svg>`;
+}
+
+function setVisao(v) {
+  visao = v;
+  esconderTooltip(); // troca de modo: a dica não sobrevive ao modo
+  $("linha2-tabelas").style.display = v === "tabelas" ? "grid" : "none";
+  $("linha2-graficos").style.display = v === "graficos" ? "grid" : "none";
+  $("sec-foot").style.display = v === "footprint" ? "block" : "none";
+  $("sec-repouso").style.display = v === "repouso" ? "block" : "none";
+  $("btn-tab").className = v === "tabelas" ? "primary" : "";
+  $("btn-graf").className = v === "graficos" ? "primary" : "";
+  $("btn-foot").className = v === "footprint" ? "primary" : "";
+  $("btn-repouso").className = v === "repouso" ? "primary" : "";
+  if (e_ultimo) {
+    if (visao === "graficos") { renderGraficos(e_ultimo); atualizaZoomChip(); }
+    if (visao === "footprint") {
+      // primeiro pinta com o último estado; em seguida pede o estado já
+      // recortado (mesma rotina de polling, sem caminho paralelo)
+      renderFoot(e_ultimo); atualizaZoomChip();
+      atualizar();
+    }
+    if (visao === "repouso") { renderRepouso(e_ultimo); atualizar(); }
+  }
+}
+$("sel-periodo").onchange = async () => {
+  // trocar período limpa seleção/detalhe (a célula selecionada pode não
+  // existir no novo agregado); VWAP, totais, relógio, pausa e posição ficam
+  const p = Number($("sel-periodo").value);
+  try { await invoke("mesa_set_periodo", { periodo: p }); } catch (e) { /* inválido: estado não muda */ }
+  foot_sel = null;
+  $("foot-det").textContent =
+    "clique numa célula para ver o detalhe exato (sats) da vela × preço";
+  await atualizar();
+};
+$("btn-tab").onclick = () => setVisao("tabelas");
+$("btn-graf").onclick = () => setVisao("graficos");
+$("btn-foot").onclick = () => setVisao("footprint");
+$("btn-repouso").onclick = () => setVisao("repouso");
+$("btn-zoom+").onclick = () => zoomPor(0.5); // + aproxima
+$("btn-zoom-").onclick = () => zoomPor(2);    // − afasta
+$("btn-fim").onclick = () => irAoFim();
+
+// roda do mouse = zoom no instante sob o cursor; arrasto = deslocamento
+// horizontal. Ambos chamam as MESMAS funções nomedadas dos botões.
+function ligarNavegacao(id, W, PL, PR) {
+  const box = $(id);
+  // navegação sobre painel OCULTO (visão outra) tem rect zero: o evento
+  // não pode calcular ms fracionado/infinito — ignorado sem efeito
+  const rectOk = (r) => r.width > 0 && r.height > 0;
+  box.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    const r = box.getBoundingClientRect();
+    if (!rectOk(r)) return;
+    const frac = Math.min(Math.max((ev.clientX - r.left - PL / W * r.width)
+      / ((W - PL - PR) / W * r.width), 0), 1);
+    const tr = trechoAtual(e_ultimo);
+    if (!tr) return;
+    const t = tr[0] + frac * (tr[1] - tr[0]);
+    const f = ev.deltaY < 0 ? 0.7 : 1.4;
+    const e = e_ultimo, L = limitesGraficos(e);
+    if (!L) return;
+    const half = (tr[1] - tr[0]) / 2 * f;
+    const span = Math.min(Math.max(half * 2, L.per), L.t1 - L.t0);
+    view = [t - span * frac, t + span * (1 - frac)];
+    clampView(L);
+    if (visao === "graficos") renderGraficos(e);
+    atualizaZoomChip();
+  }, { passive: false });
+  let arrasto = null;
+  box.addEventListener("mousedown", (ev) => {
+    const v = trechoAtual(e_ultimo);
+    if (!v) return; // sem dados: arrasto protegido
+    const r0 = box.getBoundingClientRect();
+    if (!rectOk(r0)) return; // painel oculto: sem arrasto
+    arrasto = { x: ev.clientX, v };
+  });
+  addEventListener("mousemove", (ev) => {
+    mouse_xy = { x: ev.clientX, y: ev.clientY };
+    if (!arrasto || !arrasto.v) return; // arrasto sem dados protegido
+    const r = box.getBoundingClientRect();
+    if (!rectOk(r)) return; // painel oculto: sem deslocamento
+    const span = arrasto.v[1] - arrasto.v[0];
+    const ms = (ev.clientX - arrasto.x) / ((W - PL - PR) / W * r.width) * span;
+    view = [arrasto.v[0] - ms, arrasto.v[1] - ms];
+    const L = limitesGraficos(e_ultimo);
+    if (L) clampView(L);
+    if (visao === "graficos") renderGraficos(e_ultimo);
+    atualizaZoomChip();
+  });
+  addEventListener("mouseup", () => { arrasto = null; });
+  box.addEventListener("mousemove", (ev) => {
+    mouse_xy = { x: ev.clientX, y: ev.clientY };
+    const r = box.getBoundingClientRect();
+    if (!rectOk(r)) return;
+    const tr = trechoAtual(e_ultimo);
+    if (!tr) return;
+    const frac = Math.min(Math.max((ev.clientX - r.left - PL / W * r.width)
+      / ((W - PL - PR) / W * r.width), 0), 1);
+    tooltipEm(tr[0] + frac * (tr[1] - tr[0]));
+  });
+  box.addEventListener("mouseleave", esconderTooltip);
+}
+ligarNavegacao("ch-candles", 1000, 74, 12);
+ligarNavegacao("ch-volliq", 620, 64, 10);
+
+// ---- footprint (executado por preço × vela; sem ordens em repouso) ----
+// método do detalhe: o listener de clique em #foot-grid chama
+// mostrarDetalheCelula(preco_micros, ini_ms) — handler nomeado, mesmo
+// caminho do clique real; sem Computer Use nesta rodada o clique não foi
+// executado em janela nativa (identificado abaixo na rodada).
+const btcSats = (s) => (Number(s) / 1e8).toFixed(8);
+// seleção estável entre atualizações: o grid é re-renderizado a cada
+// estado; a célula escolhida volta a ficar marcada
+let foot_sel = null;
+const btcSigned = (s) => {
+  const n = Number(s);
+  return (n > 0 ? "+" : n < 0 ? "−" : "") + (Math.abs(n) / 1e8).toFixed(8);
+};
+function renderFoot(e) {
+  const fp = e.footprint || {};
+  const per = fp.periodo_ms || 1000;
+  const recorte = fp.recorte_ms || null;
+  // r14 (C6): a grade exibe EXATAMENTE as velas do recorte dos gráficos
+  // (o servidor já cortou; o filtro client-side aplica o MESMO critério
+  // único de interseção, conferência dupla sem divergir)
+  let velas = fp.velas || [];
+  if (recorte) velas = velas.filter(v => interseca(v, recorte, per));
+  const precos = [];
+  const vistos = new Set();
+  for (const v of velas)
+    for (const r of (v.rows || []))
+      if (!vistos.has(r.preco_micros)) { vistos.add(r.preco_micros); precos.push(r.preco_micros); }
+  precos.sort((a, b) => b - a);
+  // sem truncamento silencioso: todos os preços DA JANELA EXIBIDA,
+  // cobertura explícita; totais da sessão sempre à parte (C10)
+  let totC = 0, totV = 0, totU = 0;
+  for (const v of velas) {
+    totC += Number(v.buy); totV += Number(v.sell); totU += Number(v.unk);
+  }
+  // vela aberta (C7): marcada na grade; fora do recorte o título diz
+  const aberta = fp.aberta_ms;
+  let txt_aberta;
+  if (aberta == null) txt_aberta = "nenhuma — todas fechadas";
+  else {
+    const visivel = velas.some(v => v.ini_ms === aberta);
+    txt_aberta = visivel ? fmtH(aberta) : `${fmtH(aberta)} (fora do recorte)`;
+  }
+  const nv = (e.metricas || {}).velas || [];
+  const janela_txt = recorte
+    ? `RECORTE DOS GRÁFICOS (${fmtH(recorte[0])}–${fmtH(recorte[1])}): ${velas.length} velas · compra ${btcSats(totC)} · venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} BTC`
+    : `JANELA PADRÃO DE LEITURA (seguindo o fim): últimas ${velas.length} velas · recorte completo do gráfico: ${nv.length} velas · zoom/arrasto sincroniza a grade com o recorte · compra ${btcSats(totC)} · venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} BTC`;
+  $("foot-titulo").textContent =
+    `footprint — executado por preço dentro da vela (${per / 1000} s, recepção local) · ` +
+    `SESSÃO: compra ${btcSats(fp.total_compra_sats)} · venda ${btcSats(fp.total_venda_sats)} · ` +
+    `desconhecido ${btcSats(fp.total_desconhecido_sats)} BTC · ${fp.negocios} negócios · ` +
+    `${janela_txt} · ` +
+    `lacunas de tempo: ${(e.lacunas || []).length} · ` +
+    `vela aberta (parcial): ${txt_aberta} · ` +
+    `cobertura: ${precos.length} preços × ${velas.length} velas exibidas, sem truncamento · sem ordens em repouso`;
+  let s = `<table class="foot"><thead><tr><th class="txt">preço</th>` +
+    velas.map(v => `<th${v.parcial ? ` class="aberta" title="vela aberta: o intervalo ainda não fechou no instante processado"` : ""}>${fmtH(v.ini_ms)}${v.parcial ? " ◐" : ""}</th>`).join("") +
+    `</tr></thead><tbody>`;
+  for (const p of precos) {
+    s += `<tr><td class="txt">${(p / 1e6).toFixed(2)}</td>`;
+    for (const v of velas) {
+      const r = (v.rows || []).find(x => x.preco_micros === p);
+      if (r) {
+        s += `<td class="cell" data-p="${p}" data-i="${v.ini_ms}" ` +
+          `title="preço ${(p / 1e6).toFixed(2)} · vela ${fmtH(v.ini_ms)} · ` +
+          `C ${btcSats(r.buy)} · V ${btcSats(r.sell)} · ? ${btcSats(r.unk)} · ` +
+          `Δ ${btcSigned(r.liq_sats)} BTC">` +
+          `<span class="fb">C ${btcSats(r.buy)}</span>` +
+          `<span class="fs">V ${btcSats(r.sell)}</span>` +
+          (Number(r.unk) > 0 ? `<span class="fu">? ${btcSats(r.unk)}</span>` : "") +
+          (Number(r.liq_sats) !== 0 ? `<span class="fd">Δ ${btcSigned(r.liq_sats)}</span>` : "") +
+          `</td>`;
+      } else {
+        s += `<td></td>`;
+      }
+    }
+    s += `</tr>`;
+  }
+  s += `</tbody></table>`;
+  $("foot-grid").innerHTML = s;
+  if (foot_sel) {
+    // seleção estável e DETALHE ATUALIZADO: a célula selecionada volta a
+    // ficar marcada e o detalhe é recomputado com os novos valores; se a
+    // célula saiu da grade (período/sessão trocados), a seleção se limpa.
+    const td = document.querySelector(
+      `td.cell[data-p="${foot_sel.p}"][data-i="${foot_sel.i}"]`);
+    if (td) {
+      td.classList.add("sel");
+      const txt = texto_detalhe(foot_sel.p, foot_sel.i);
+      if (txt) $("foot-det").textContent = txt;
+    } else {
+      foot_sel = null;
+      $("foot-det").textContent =
+        "clique numa célula para ver o detalhe exato (sats) da vela × preço";
+    }
+  }
+}
+// ---- repouso (r15): ordens em repouso no livro por vela + drill-down ----
+let repouso_sel = null;
+
+function renderRepouso(e) {
+  const rp = e.repouso || {};
+  const per = rp.periodo_ms || 1000;
+  const velas = rp.velas || [];
+  const precos = [];
+  const vistos = new Set();
+  for (const v of velas)
+    for (const r of (v.rows || []))
+      if (!vistos.has(r.preco_micros)) { vistos.add(r.preco_micros); precos.push(r.preco_micros); }
+  precos.sort((a, b) => b - a);
+  $("repouso-titulo").textContent =
+    `repouso — ordens em repouso na última atualização aplicada da vela ` +
+    `(${per / 1000} s, recepção local) · últimas ${velas.length} velas · ` +
+    `top ${rp.niveis_lim ?? "?"} níveis por lado · velas sem atualização ausentes · ` +
+    `sem futuro · sem duplicidade`;
+  // DOM atual (quadro do motor): escada com clique para drill-down
+  const q = e.quadro || {};
+  const asks = (q.asks || []).slice().reverse();
+  const bids = q.bids || [];
+  let s = `<table class="foot"><thead><tr><th class="txt">DOM atual (agora)</th><th>repouso BTC</th><th class="txt"></th><th>repouso BTC</th></tr></thead><tbody>`;
+  const n = Math.max(asks.length, bids.length);
+  for (let i = 0; i < n; i++) {
+    const b = bids[i], a = asks[i];
+    s += "<tr>";
+    s += b ? `<td class="txt bid cell" data-p="${b[0]}" title="preço ${(b[0] / 1e6).toFixed(2)} — clique: drill-down">C ${(b[0] / 1e6).toFixed(2)}</td><td class="bid">${(b[1] / 1e8).toFixed(5)}</td>`
+              : "<td>—</td><td>—</td>";
+    s += a ? `<td class="txt ask cell" data-p="${a[0]}" title="preço ${(a[0] / 1e6).toFixed(2)} — clique: drill-down">V ${(a[0] / 1e6).toFixed(2)}</td><td class="ask">${(a[1] / 1e8).toFixed(5)}</td>`
+              : "<td>—</td><td>—</td>";
+    s += "</tr>";
+  }
+  s += `</tbody></table>`;
+  // grade por vela: repouso por preço (estado da última atualização aplicada)
+  let t = `<table class="foot"><thead><tr><th class="txt">preço</th>` +
+    velas.map(v => `<th${v.parcial ? ` class="aberta"` : ""} title="as_of ${v.as_of_ms != null ? fmtH(v.as_of_ms) : "n/d"} · uid ${v.update_id ?? "n/d"}">${fmtH(v.ini_ms)}${v.parcial ? " ◐" : ""}</th>`).join("") +
+    `</tr></thead><tbody>`;
+  for (const p of precos) {
+    t += `<tr><td class="txt">${(p / 1e6).toFixed(2)}</td>`;
+    for (const v of velas) {
+      const r = (v.rows || []).find(x => x.preco_micros === p);
+      if (r) {
+        t += `<td class="cell" data-p="${p}" data-i="${v.ini_ms}" ` +
+          `title="preço ${(p / 1e6).toFixed(2)} · vela ${fmtH(v.ini_ms)} · ` +
+          `repouso C ${btcSats(r.bid_sats)} · V ${btcSats(r.ask_sats)} BTC">` +
+          (Number(r.bid_sats) > 0 ? `<span class="fb">C ${btcSats(r.bid_sats)}</span>` : "") +
+          (Number(r.ask_sats) > 0 ? `<span class="fs">V ${btcSats(r.ask_sats)}</span>` : "") +
+          `</td>`;
+      } else {
+        t += `<td></td>`;
+      }
+    }
+    t += `</tr>`;
+  }
+  t += `</tbody></table>`;
+  $("repouso-grid").innerHTML = s + t;
+  document.querySelectorAll("#repouso-grid td.cell").forEach(td => {
+    td.onclick = () => drillRepouso(Number(td.dataset.p));
+  });
+  if (repouso_sel != null) {
+    document.querySelectorAll(`#repouso-grid td.cell[data-p="${repouso_sel}"]`)
+      .forEach(td => td.classList.add("sel"));
+  }
+}
+
+async function drillRepouso(p) {
+  repouso_sel = p;
+  document.querySelectorAll("#repouso-grid td.cell.sel").forEach(td => td.classList.remove("sel"));
+  document.querySelectorAll(`#repouso-grid td.cell[data-p="${p}"]`)
+    .forEach(td => td.classList.add("sel"));
+  let d;
+  try { d = await invoke("repouso_nivel", { precoMicros: p }); } catch (err) { return; }
+  if (d.erro) { $("repouso-det").textContent = d.erro; return; }
+  const pts = (d.serie || []).slice(-40);
+  const linhas = pts.map(([ini, bid, ask]) =>
+    `${fmtH(ini)}  C ${(bid / 1e8).toFixed(5)}  V ${(ask / 1e8).toFixed(5)}`).join("\n");
+  $("repouso-det").textContent =
+    `drill-down nível ${(p / 1e6).toFixed(2)} USDT · ${d.pontos} velas com repouso ` +
+    `(últimas ${pts.length} exibidas) · atual no livro: ` +
+    (d.atual_sats == null ? "ausente" : `${(d.atual_sats / 1e8).toFixed(5)} BTC`) + "\n" +
+    (linhas || "sem velas registradas");
+}
+
+function texto_detalhe(p_str, i_str) {
+  const fp = (e_ultimo || {}).footprint || {};
+  const v = (fp.velas || []).find(x => String(x.ini_ms) === i_str);
+  const r = v && (v.rows || []).find(x => String(x.preco_micros) === p_str);
+  if (!r) return null;
+  return `vela ${fmtH(v.ini_ms)} (período ${(fp.periodo_ms || 1000) / 1000} s) × preço ${ (p_str / 1e6).toFixed(2) } USDT\n` +
+    `C (compra)  ${btcSats(r.buy)} BTC  (${r.buy} sats)\n` +
+    `V (venda)   ${btcSats(r.sell)} BTC  (${r.sell} sats)\n` +
+    `? (desconhecido) ${btcSats(r.unk)} BTC  (${r.unk} sats)\n` +
+    `Δ saldo da célula ${btcSigned(r.liq_sats)} BTC  (${r.liq_sats} sats)`;
+}
+function mostrarDetalheCelula(p_str, i_str) {
+  const txt = texto_detalhe(p_str, i_str);
+  if (!txt) return;
+  foot_sel = { p: p_str, i: i_str };
+  document.querySelectorAll("td.cell.sel").forEach(td => td.classList.remove("sel"));
+  const td = document.querySelector(
+    `td.cell[data-p="${p_str}"][data-i="${i_str}"]`);
+  if (td) {
+    td.classList.add("sel");
+    // só na seleção nova: traz a célula (e o cabeçalho da vela) para a
+    // tela; o re-render não reposiciona, não briga com o scroll do usuário
+    td.scrollIntoView({ block: "nearest", inline: "center" });
+  }
+  $("foot-det").textContent = txt;
+}
+$("foot-grid").addEventListener("click", (ev) => {
+  const td = ev.target.closest("td.cell");
+  if (!td) return;
+  mostrarDetalheCelula(td.dataset.p, td.dataset.i);
+});
+
+// Caminho real do botão “carregar sessão” (a troca automática da janela
+// usa o MESMO handler, com texto literal nos motivos).
+async function carregarPasta(p) {
+  // troca de sessão: recorte temporal e seleção/detalhe do footprint
+  // não sobrevivem à troca (recorte reinicia no fim)
+  view = null;
+  esconderTooltip();
+  foot_sel = null;
+  $("foot-det").textContent =
+    "clique numa célula para ver o detalhe exato (sats) da vela × preço";
+  const r = await invoke("mesa_carregar", { pasta: p });
+  if (r && r.motivos && r.motivos.length) {
+    $("painel").style.display = "none";
+    $("bloqueio").style.display = "block";
+    motivosPara($("motivos"), r.motivos);
+    for (const id of ["pasta", "origem", "simbolo", "relogio", "progresso",
+                      "idade", "ultneg", "bolsa", "saldo", "ref-rel"]) {
+      $(id).textContent = "—";
+    }
+    $("fita-corpo").replaceChildren();
+    $("velas-corpo").replaceChildren();
+    $("volpreco-corpo").replaceChildren();
+    $("livro").replaceChildren();
+    badgeEstado("bloqueada");
+  }
+}
+$("btn-carregar").onclick = () => carregarPasta($("inp-pasta").value);
+$("btn-pausar").onclick = () => invoke("mesa_pausar");
+$("btn-retomar").onclick = () => invoke("mesa_retomar");
+$("btn-passo").onclick = () => invoke("mesa_passo");
+$("sel-vel").onchange = (ev) => invoke("mesa_velocidade", { pct: parseInt(ev.target.value, 10) });
+
+atualizar();
+setInterval(atualizar, 150);
+// Sequência válida→inválida→válida para verificação na janela
+// (--auto-troca): dispara o handler real do botão em cada passo.
+(async () => {
+  try {
+    if (!window.__TAURI__) return;
+    const cfg = await invoke("mesa_config");
+    // iniciar/parar/reiniciar ao vivo: mesmo caminho em qualquer modo
+    $("btn-vivo").style.display = "";
+    $("btn-vivo").onclick = async () => {
+      const e = e_ultimo;
+      if (e && e.ao_vivo && !e.vivo_parado && !e.vivo_terminal) {
+        await invoke("mesa_ao_vivo_parar");
+      } else {
+        try { await invoke("mesa_ao_vivo_iniciar", { duracao: 90 }); }
+        catch (err) { /* já ativa: nada a fazer */ }
+      }
+    };
+    if (cfg && cfg.visao === "repouso") {
+      setVisao("repouso");
+    } else if (cfg && (cfg.visao === "graficos" || cfg.visao === "footprint")) {
+      setVisao(cfg.visao === "footprint" ? "footprint" : "graficos");
+      // janela estreita: leva os gráficos para a visão ao abrir
+      // (main é o container rolável; nada fica cortado fora da tela)
+      // main nasce escondido até a sessão carregar, e a janela pode ser
+      // redimensionada depois do load: a cada volta, confere tamanho
+      // atual e estado visível antes de rolar até os gráficos.
+      for (let i = 0; i < 150; i++) {
+        await new Promise(r => setTimeout(r, 150));
+        const el = document.getElementById("ch-candles");
+        const pn = $("painel");
+        if (window.innerWidth <= 1100
+            && pn.style.display !== "none"
+            && el && el.innerHTML) {
+          el.scrollIntoView({ block: "start" });
+          if (pn.scrollTop < 100) pn.scrollTop = pn.scrollHeight;
+          break;
+        }
+      }
+    }
+    if (!cfg || !cfg.auto_troca) return;
+    const [inv, val] = cfg.auto_troca;
+    const espera = (ms) => new Promise(r => setTimeout(r, ms));
+    // Confirmação de estado VISÍVEL em cada etapa (nada de atrasos
+    // cegos entre passos): bloqueio confirmado antes de esperar a
+    // captura; recuperação confirmada antes do passo final.
+    const poll = async (fn) => {
+      for (let i = 0; i < 100; i++) {
+        if (fn()) return true;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return false;
+    };
+    const marca = (t) => { $("aviso").textContent = "auto-troca: " + t; };
+    marca("iniciou; aguarda sessão válida inicial");
+    await espera(6000); // sessão válida inicial reconhecível (ponto fixo)
+    marca("passo 1: carregando sessão inválida");
+    await carregarPasta(inv);
+    const okInv = await poll(() => $("bloqueio").style.display === "block"
+                               && $("motivos").children.length > 0);
+    marca(`bloqueio confirmado=${okInv}; janela para captura`);
+    await espera(6000); // janela para a captura do bloqueio
+    marca("passo 2: chamando carregarPasta(val)");
+    await carregarPasta(val);
+    marca("passo 2: carregou; chamando mesa_retomar");
+    await invoke("mesa_retomar"); // recuperação corre até o fim: ponto distinto
+    marca("passo 2: retomado; aguardando 3006/3006");
+    const okVal = await poll(() => $("painel").style.display === "grid"
+                               && $("saldo").textContent !== "—"
+                               && $("progresso").textContent.includes("3006/3006"));
+    marca(`recuperação confirmada=${okVal}`);
+    await espera(6000); // janela para a captura da recuperação
+  } catch (err) { /* janela fechando */ }
+})();
+// Auto-carga na abertura: a UI conduz o carregamento (mesmo caminho do
+// botão; o portão vale igual).
+(async () => {
+  try {
+    if (!window.__TAURI__) return;
+    const e = await invoke("mesa_estado");
+    if (!e.sessao && !e.bloqueado && !e.carga_requisitada) {
+      await invoke("mesa_carregar", { pasta: $("inp-pasta").value });
+    }
+  } catch (err) { /* janela fechando */ }
+})();
+</script>
+</body>
+</html>

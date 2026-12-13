@@ -3,6 +3,10 @@
 //! Janela nativa sobre a mesma biblioteca do servidor MCP: intenções,
 //! aprovação humana com código de desafio, kill switch, posições e DOM.
 //! A IA propõe via `wt_mcp`; o humano aprova/executa aqui.
+//!
+//! Esta é a ÚNICA porta de aprovação e do kill switch: o store é aberto
+//! como `Role::Operator` e o código de confirmação vive só na memória deste
+//! processo (`OperatorDesk`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -10,17 +14,21 @@ use serde_json::{json, Value};
 use tauri::State;
 use wt_core::connectors::Mt5McpConnector;
 use wt_core::datasource::{MarketDataSource, TickRequest, CandleRequest, Period};
-use wt_core::executor::{GovernedExecutor, Mt5OrderGateway, OrderGateway};
-use wt_core::governance::killswitch::KillSwitch;
+use wt_core::executor::{trip_kill_switch, GovernedExecutor, Mt5OrderGateway, OrderGateway};
+use wt_core::governance::limits::ExecutionLimits;
+use wt_core::governance::operator::OperatorDesk;
 use wt_core::governance::policy::{PortfolioContext, RiskPolicy};
-use wt_core::governance::store::GovernanceStore;
-use wt_core::governance::types::{IntentStatus, Side, TradeProposal};
+use wt_core::governance::store::{GovernanceStore, Role};
+use wt_core::governance::types::{Side, TradeProposal};
 use wt_core::governance::workflow::{GovernedWorkflow, Submission};
+use wt_core::orders::{GatewayBroker, OrderEngine};
 use wt_core::store::parquet_store::ParquetStore;
 
 struct AppState {
     store: std::sync::Mutex<GovernanceStore>,
     connector: Mt5McpConnector,
+    desk: OperatorDesk,
+    limits: ExecutionLimits,
 }
 
 /// Runtime local para chamadas async do gateway sem atravessar await com
@@ -38,19 +46,25 @@ fn intents(state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!(s.intent_details(50).map_err(|e| e.to_string())?))
 }
 
+/// Gera o código de confirmação (2 min, uso único) para o operador digitar.
+#[tauri::command]
+fn approval_challenge(state: State<'_, AppState>, intent_id: String) -> Result<Value, String> {
+    let s = state.store.lock().unwrap();
+    let code = state.desk.issue_challenge(&s, &intent_id).map_err(|e| e.to_string())?;
+    Ok(json!({ "intent_id": intent_id, "code": code, "expires_seconds": 120 }))
+}
+
 #[tauri::command]
 fn approve(state: State<'_, AppState>, intent_id: String, code: String) -> Result<Value, String> {
     let s = state.store.lock().unwrap();
-    let wf = GovernedWorkflow::new(&s, RiskPolicy::default());
-    let receipt = wf.approve(&intent_id, &code).map_err(|e| e.to_string())?;
+    let receipt = state.desk.approve(&s, &intent_id, &code).map_err(|e| e.to_string())?;
     Ok(json!({ "receipt": { "intent_id": receipt.intent_id, "approved_at": receipt.approved_at } }))
 }
 
 #[tauri::command]
 fn reject(state: State<'_, AppState>, intent_id: String) -> Result<Value, String> {
     let s = state.store.lock().unwrap();
-    s.set_intent_status(&intent_id, IntentStatus::Rejected).map_err(|e| e.to_string())?;
-    s.audit_public("ui-reject", &intent_id).map_err(|e| e.to_string())?;
+    state.desk.reject(&s, &intent_id).map_err(|e| e.to_string())?;
     Ok(json!({ "ok": true }))
 }
 
@@ -58,7 +72,8 @@ fn reject(state: State<'_, AppState>, intent_id: String) -> Result<Value, String
 fn execute(state: State<'_, AppState>, intent_id: String) -> Result<Value, String> {
     let s = state.store.lock().unwrap();
     let gw = Mt5OrderGateway::new(state.connector.clone());
-    let ex = GovernedExecutor::new(&s, &gw);
+    let br = GatewayBroker::new(&gw);
+    let ex = GovernedExecutor::new(&s, &br, state.limits.clone());
     match local_rt()?.block_on(ex.execute(&intent_id)).map_err(|e| e.to_string())? {
         wt_core::governance::types::ExecutionResult::Submitted { intent_id, broker_ref } => {
             Ok(json!({ "status": "Submitted", "intent_id": intent_id, "broker_ref": broker_ref }))
@@ -70,21 +85,61 @@ fn execute(state: State<'_, AppState>, intent_id: String) -> Result<Value, Strin
 #[tauri::command]
 fn killswitch_get(state: State<'_, AppState>) -> Result<Value, String> {
     let s = state.store.lock().unwrap();
-    KillSwitch::new(&s.conn)
-        .is_enabled()
+    s.kill_switch_enabled()
         .map(|e| json!({ "enabled": e }))
         .map_err(|e| e.to_string())
 }
 
+/// Aciona o kill switch: bloqueia a operação e cancela as ordens abertas.
 #[tauri::command]
-fn killswitch_set(state: State<'_, AppState>, enabled: bool) -> Result<Value, String> {
+fn killswitch_trip(state: State<'_, AppState>) -> Result<Value, String> {
     let s = state.store.lock().unwrap();
-    KillSwitch::new(&s.conn)
-        .set_enabled(enabled)
+    let gw = Mt5OrderGateway::new(state.connector.clone());
+    let rep = local_rt()?
+        .block_on(trip_kill_switch(&s, &GatewayBroker::new(&gw), "operador na tela"))
         .map_err(|e| e.to_string())?;
-    s.audit_public("kill-switch-set", &enabled.to_string())
+    Ok(json!(rep))
+}
+
+/// Libera a operação. Só daqui; o servidor MCP não tem esta porta.
+#[tauri::command]
+fn killswitch_release(state: State<'_, AppState>) -> Result<Value, String> {
+    let s = state.store.lock().unwrap();
+    s.kill_switch_release().map_err(|e| e.to_string())?;
+    Ok(json!({ "enabled": true }))
+}
+
+/// Ordens como o núcleo as conhece (estado, executado, preço médio).
+#[tauri::command]
+fn orders(state: State<'_, AppState>) -> Result<Value, String> {
+    let s = state.store.lock().unwrap();
+    Ok(json!(s.orders_recent(50).map_err(|e| e.to_string())?))
+}
+
+/// Pede o cancelamento de uma ordem aberta.
+#[tauri::command]
+fn order_cancel(state: State<'_, AppState>, client_id: String) -> Result<Value, String> {
+    let s = state.store.lock().unwrap();
+    let gw = Mt5OrderGateway::new(state.connector.clone());
+    let br = GatewayBroker::new(&gw);
+    let o = local_rt()?
+        .block_on(OrderEngine::new(&s, &br).cancel(&client_id))
         .map_err(|e| e.to_string())?;
-    Ok(json!({ "enabled": enabled }))
+    Ok(json!(o))
+}
+
+/// Confere ordens, posições e intenções em dúvida contra a corretora.
+#[tauri::command]
+fn orders_reconcile(state: State<'_, AppState>) -> Result<Value, String> {
+    let s = state.store.lock().unwrap();
+    let gw = Mt5OrderGateway::new(state.connector.clone());
+    let br = GatewayBroker::new(&gw);
+    let symbols = state.limits.allowed_symbols.clone();
+    let refs: Vec<&str> = symbols.iter().map(String::as_str).collect();
+    let rep = local_rt()?
+        .block_on(OrderEngine::new(&s, &br).reconcile(&refs))
+        .map_err(|e| e.to_string())?;
+    Ok(json!(rep))
 }
 
 #[tauri::command]
@@ -189,6 +244,7 @@ fn propose(
     });
     let wf = GovernedWorkflow::new(&s, RiskPolicy::default());
     let proposal = TradeProposal {
+        spec: Default::default(),
         id: format!("ui-{}", chrono::Utc::now().timestamp_millis()),
         symbol: symbol.clone(),
         side,
@@ -205,15 +261,13 @@ fn propose(
             "proposal_id": d.proposal_id,
             "reasons": d.reasons,
         })),
-        Submission::PendingApproval { intent, approval_code } => Ok(json!({
+        Submission::PendingApproval { intent } => Ok(json!({
             "status": "pending_approval",
             "intent_id": intent.id,
             "symbol": intent.symbol,
             "side": intent.side,
             "quantity": intent.quantity,
             "notional_micros": intent.notional_micros,
-            "approval_code": approval_code,
-            "expires_minutes": 15,
         })),
     }
 }
@@ -321,21 +375,31 @@ fn main() {
         }
     };
 
-    let store = GovernanceStore::open(&db).expect("wt-ui: abrir governance.db");
+    let store = GovernanceStore::open(&db, Role::Operator).expect("wt-ui: abrir governance.db");
     let connector = Mt5McpConnector::new(&endpoint, &key).expect("wt-ui: conector MT5");
+    let limits_path = std::env::var("WR_LIMITS")
+        .unwrap_or_else(|_| "C:/WR/wr-trade-ia/data/limits.json".into());
+    let limits = ExecutionLimits::load(&limits_path).expect("wt-ui: limites de execução inválidos");
 
     tauri::Builder::default()
         .manage(AppState {
             store: std::sync::Mutex::new(store),
             connector,
+            desk: OperatorDesk::new(),
+            limits,
         })
         .invoke_handler(tauri::generate_handler![
             intents,
+            approval_challenge,
             approve,
             reject,
             execute,
             killswitch_get,
-            killswitch_set,
+            killswitch_trip,
+            killswitch_release,
+            orders,
+            order_cancel,
+            orders_reconcile,
             positions,
             book,
             propose,

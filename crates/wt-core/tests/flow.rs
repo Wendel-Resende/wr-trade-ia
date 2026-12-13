@@ -22,6 +22,9 @@ fn trade(i: u64) -> Trade {
         price_micros: 130_000_000_000,
         quantity: 1,
         aggressor: Buy,
+        buy_agent: None,
+        sell_agent: None,
+        trade_type: None,
     }
 }
 #[test]

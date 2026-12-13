@@ -70,7 +70,7 @@
   <h1>WR Trade IA — Governança</h1>
   <span class="dot" id="ks-dot"></span>
   <span id="ks-label" class="muted">kill switch</span>
-  <button id="ks-toggle">ligar</button>
+  <button id="ks-toggle">liberar operação</button>
   <span id="msg"></span>
 </header>
 
@@ -139,6 +139,15 @@
   <tbody></tbody>
 </table>
 
+<h2>Ordens na corretora <button id="orders-reconcile">conferir com a corretora</button></h2>
+<table id="orders">
+  <thead><tr>
+    <th>id</th><th>símbolo</th><th>lado</th><th>tipo</th><th>preço</th><th>stop</th>
+    <th>qtd</th><th>executado</th><th>médio</th><th>estado</th><th>ação</th>
+  </tr></thead>
+  <tbody></tbody>
+</table>
+
 <script>
 const { invoke } = window.__TAURI__.core;
 const $ = (s) => document.querySelector(s);
@@ -152,31 +161,76 @@ function say(m) { $("#msg").textContent = m; setTimeout(() => ($("#msg").textCon
 async function refreshKill() {
   const k = await invoke("killswitch_get");
   $("#ks-dot").classList.toggle("on", k.enabled);
-  $("#ks-label").textContent = k.enabled ? "kill switch LIGADO" : "kill switch desligado";
-  $("#ks-toggle").textContent = k.enabled ? "desligar" : "ligar";
+  $("#ks-label").textContent = k.enabled ? "operação LIBERADA" : "operação bloqueada (kill switch)";
+  $("#ks-toggle").textContent = k.enabled ? "acionar kill switch" : "liberar operação";
+  $("#ks-toggle").className = k.enabled ? "danger" : "";
 }
 
 async function refreshIntents() {
+  // não apaga um código de confirmação que o operador está digitando
+  if (document.querySelector("span.challenge input")) return;
   const rows = await invoke("intents");
   const tb = $("#intents tbody");
   tb.innerHTML = "";
   for (const r of rows) {
     const tr = document.createElement("tr");
     let action = "";
-    if (r.status === "Draft") {
-      action = `<input class="code" data-id="${esc(r.id)}" placeholder="código" size="6" maxlength="6" />
-                <button class="primary" data-act="approve" data-id="${esc(r.id)}">aprovar</button>
+    const st = String(r.status).toLowerCase();
+    if (st === "draft") {
+      action = `<button class="primary" data-act="challenge" data-id="${esc(r.id)}">aprovar…</button>
+                <span class="challenge" data-id="${esc(r.id)}"></span>
                 <button class="danger" data-act="reject" data-id="${esc(r.id)}">rejeitar</button>`;
-    } else if (r.status === "Approved") {
-      action = `<button class="primary" data-act="execute" data-id="${esc(r.id)}">executar</button>`;
+    } else if (st === "approved") {
+      action = `<button class="primary" data-act="execute" data-id="${esc(r.id)}">executar</button>
+                <button class="danger" data-act="reject" data-id="${esc(r.id)}">rejeitar</button>`;
+    } else if (st === "unknown") {
+      action = '<span class="muted">conferir na corretora (não reenviar)</span>';
     } else action = '<span class="muted">—</span>';
     tr.innerHTML = `<td class="muted">${esc(r.id.slice(0, 14))}…</td><td>${esc(r.symbol)}</td>
-      <td>${esc(r.side)}</td><td>${r.quantity}</td><td>${fmt(r.ref_price_micros)}</td>
+      <td>${esc(r.side)}</td><td>${r.quantity}</td>
+      <td>${r.order_type && r.order_type !== "market"
+            ? esc(r.order_type) + " " + fmt(r.limit_price_micros) + (r.stop_price_micros ? " stop " + fmt(r.stop_price_micros) : "")
+            : fmt(r.ref_price_micros)}</td>
       <td>${fmt(r.notional_micros)}</td><td><span class="chip ${esc(r.status)}">${esc(r.status)}</span></td>
       <td class="muted">${esc(r.created_at)}</td><td>${action}</td>`;
     tb.appendChild(tr);
   }
 }
+
+const OPEN = ["submitted", "accepted", "partially_filled", "pending_replace", "pending_cancel", "unknown"];
+async function refreshOrders() {
+  let rows;
+  try { rows = await invoke("orders"); } catch { return; }
+  const tb = $("#orders tbody");
+  tb.innerHTML = "";
+  if (!rows.length) tb.innerHTML = '<tr><td colspan="11" class="muted">nenhuma ordem</td></tr>';
+  for (const o of rows) {
+    const tr = document.createElement("tr");
+    let action = '<span class="muted">—</span>';
+    if (o.external) action = '<span class="muted">externa</span>';
+    else if (o.status === "unknown") action = '<span class="muted">conferir</span>';
+    else if (["accepted", "partially_filled"].includes(o.status))
+      action = `<button class="danger" data-act="order-cancel" data-id="${esc(o.client_id)}">cancelar</button>`;
+    tr.innerHTML = `<td class="muted">${esc(o.client_id.slice(0, 14))}</td><td>${esc(o.symbol)}</td>
+      <td>${esc(o.side)}</td><td>${esc(o.spec?.order_type ?? o.order_type)}</td>
+      <td>${fmt(o.spec?.limit_price_micros)}</td><td>${fmt(o.spec?.stop_price_micros)}</td>
+      <td>${o.quantity}</td><td>${o.filled_qty}</td><td>${fmt(o.avg_price_micros)}</td>
+      <td><span class="chip ${esc(o.status)}" title="${esc(o.text ?? "")}">${esc(o.status)}</span></td>
+      <td>${action}</td>`;
+    if (OPEN.includes(o.status)) tr.style.fontWeight = "600";
+    tb.appendChild(tr);
+  }
+}
+
+$("#orders-reconcile").addEventListener("click", async () => {
+  try {
+    const r = await invoke("orders_reconcile");
+    const partes = [`${r.updated.length} atualizada(s)`, `${r.external.length} externa(s)`,
+                    `${r.missing.length} sem resposta`, `${r.intents_resolved.length} intenção(ões) resolvida(s)`];
+    say("conferido: " + partes.join(", ") + (r.notes.length ? " · " + r.notes.join(" · ") : ""));
+  } catch (e) { say(String(e)); }
+  refreshOrders(); refreshIntents();
+});
 
 async function refreshPositions() {
   let j;
@@ -386,7 +440,7 @@ async function proposeFromDom(side) {
   try {
     const r = await invoke("propose", { symbol, side, quantity, multiplier: multiplierOf(symbol) });
     if (r.status === "pending_approval") {
-      say(`PENDENTE ${r.intent_id} — código ${r.approval_code} (15 min). Aprovar na tabela de intenções.`);
+      say(`PENDENTE ${r.intent_id}. Aprovar na tabela de intenções.`);
     } else {
       say("risco rejeitou: " + (r.reasons || []).join("; "));
     }
@@ -399,24 +453,48 @@ document.addEventListener("click", async (ev) => {
   if (!b) return;
   const id = b.dataset.id;
   try {
-    if (b.dataset.act === "approve") {
+    if (b.dataset.act === "challenge") {
+      // passo 1: a tela gera o código e mostra; o operador digita de volta
+      const c = await invoke("approval_challenge", { intentId: id });
+      const slot = document.querySelector(`span.challenge[data-id="${id}"]`);
+      if (slot) {
+        slot.innerHTML = `digite <b>${esc(c.code)}</b>:
+          <input class="code" data-id="${esc(id)}" size="6" maxlength="6" />
+          <button class="primary" data-act="approve" data-id="${esc(id)}">confirmar</button>`;
+      }
+      return; // não redesenha a tabela para não apagar o código
+    } else if (b.dataset.act === "approve") {
       const code = document.querySelector(`input.code[data-id="${id}"]`)?.value ?? "";
-      await invoke("approve", { intentId: id, code });
+      const slot = document.querySelector(`span.challenge[data-id="${id}"]`);
+      try { await invoke("approve", { intentId: id, code }); }
+      finally { if (slot) slot.innerHTML = ""; }
       say("aprovada " + id);
     } else if (b.dataset.act === "reject") {
       await invoke("reject", { intentId: id });
       say("rejeitada " + id);
+    } else if (b.dataset.act === "order-cancel") {
+      if (!confirm("Cancelar esta ordem?")) return;
+      await invoke("order_cancel", { clientId: id });
+      say("cancelamento pedido " + id);
     } else if (b.dataset.act === "execute") {
       const r = await invoke("execute", { intentId: id });
       say("executada " + id + " → " + (r.broker_ref ?? ""));
     }
   } catch (e) { say(String(e)); }
-  refreshIntents(); refreshPositions(); refreshDomPending();
+  refreshIntents(); refreshPositions(); refreshDomPending(); refreshOrders();
 });
 
 $("#ks-toggle").addEventListener("click", async () => {
   const k = await invoke("killswitch_get");
-  await invoke("killswitch_set", { enabled: !k.enabled });
+  if (k.enabled) {
+    const r = await invoke("killswitch_trip");
+    say(r.cancel_error ? "operação bloqueada; cancelamento falhou: " + r.cancel_error
+                       : `operação bloqueada; ${r.cancelled} ordem(ns) cancelada(s)`);
+  } else {
+    if (!confirm("Liberar o envio de ordens?")) return;
+    await invoke("killswitch_release");
+    say("operação liberada");
+  }
   refreshKill();
 });
 $("#book-btn").addEventListener("click", refreshBook);
@@ -445,7 +523,7 @@ $("#book-sym").addEventListener("change", () => { refreshBook(); refreshDomPendi
 
 (async function loop() {
   for (;;) {
-    await Promise.all([refreshKill(), refreshIntents(), refreshPositions(), refreshDomPending()]);
+    await Promise.all([refreshKill(), refreshIntents(), refreshPositions(), refreshDomPending(), refreshOrders()]);
     await new Promise((r) => setTimeout(r, 4000));
   }
 })();

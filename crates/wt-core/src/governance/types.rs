@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::orders::OrderSpec;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
@@ -30,6 +32,10 @@ pub struct TradeProposal {
     /// Origem: "ai-local", "agente", "humano".
     pub source: String,
     pub created_at: String,
+    /// Tipo de ordem e preços (padrão: a mercado). O operador aprova
+    /// exatamente isto.
+    #[serde(flatten, default)]
+    pub spec: OrderSpec,
 }
 
 impl TradeProposal {
@@ -69,7 +75,13 @@ pub enum IntentStatus {
     Draft,
     Approved,
     Rejected,
+    /// Envio em curso: marcado de forma atômica ANTES de chamar a corretora,
+    /// para que a mesma intenção nunca gere duas ordens.
+    Submitting,
     Executed,
+    /// O envio falhou depois de sair do núcleo (ex.: tempo esgotado). A ordem
+    /// pode ou não ter chegado à corretora: não reenvia; exige reconciliação.
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +94,8 @@ pub struct OrderIntent {
     pub notional_micros: i64,
     pub status: IntentStatus,
     pub created_at: String,
+    #[serde(flatten, default)]
+    pub spec: OrderSpec,
 }
 
 /// Resultado de execução (Etapa 4 preenche de verdade; aqui é o contrato).
@@ -109,5 +123,19 @@ pub enum GovernanceError {
     Storage(String),
     #[error("gateway de execução: {0}")]
     Gateway(String),
+    #[error("ação reservada ao operador na tela da WR: {0}")]
+    OperatorOnly(&'static str),
+    #[error("limite de execução: {}", .0.join("; "))]
+    LimitBreached(Vec<String>),
+    #[error("roteamento indisponível: {0}")]
+    RoutingDown(String),
+    #[error("intenção {0} já saiu para a corretora (envio único)")]
+    AlreadySubmitted(String),
+    #[error("configuração de limites inválida: {0}")]
+    BadLimits(String),
+    #[error("ordem: {0}")]
+    OrderState(String),
+    #[error("ordem {0} não encontrada")]
+    UnknownOrder(String),
 }
 

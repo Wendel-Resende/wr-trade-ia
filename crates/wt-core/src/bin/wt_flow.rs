@@ -1,7 +1,7 @@
 //! Replay offline. Entrada JSONL por stdin, saídas JSONL nos instantes solicitados.
 use serde::Deserialize;
 use std::io::{self, BufRead, Write};
-use wt_core::flow::{Engine, Rules, Stream, Trade};
+use wt_core::flow::{Engine, Outcome, Rules, Stream, Trade};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,12 +44,15 @@ fn replay(input: impl BufRead, mut out: impl Write) -> Result<(), String> {
         } else {
             let t: Trade =
                 serde_json::from_str(&line).map_err(|_| format!("linha {n}: evento inválido"))?;
-            if t.received_ms <= clock {
+            let outcome = engine.push(t.clone()).map_err(|e| format!("linha {n}: {e}"))?;
+            // Reenvio do mesmo ID e conteúdo é contado pelo motor sem somar
+            // volume e sem renovar o recebimento; pode ser mais antigo que o
+            // último quadro. Negócio NOVO não pode preceder o quadro.
+            if outcome == Outcome::Accepted && t.received_ms <= clock {
                 return Err(format!(
                     "linha {n}: recebimento anterior ou igual ao último quadro"
                 ));
             }
-            engine.push(t).map_err(|e| format!("linha {n}: {e}"))?;
             dirty = true;
         }
     }

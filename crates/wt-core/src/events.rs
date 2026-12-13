@@ -15,6 +15,11 @@ pub enum MarketEvent {
     Tick { symbol: String, tick: Tick },
     /// Snapshot do livro de ofertas (tape/DOM).
     Book { symbol: String, book: BookSnapshot },
+    /// A bolsa corrigiu um negócio já publicado (mesmo `trade_id`).
+    /// Consumidor de saldo de agressão deve recalcular ou marcar a janela.
+    TradeCorrection(crate::flow::Trade),
+    /// Eventos perdidos ou queda da fonte: o fluxo deixou de ser contínuo.
+    FeedGap { source: String, symbol: Option<String>, reason: String },
 }
 
 /// Publisher/subscribe interno. Capacidade generosa: consumidor lento

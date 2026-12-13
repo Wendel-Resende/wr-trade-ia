@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "mesa de replay: IPC local",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
