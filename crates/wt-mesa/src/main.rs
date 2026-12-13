@@ -42,6 +42,7 @@ use wt_core::replay_livro::{formatar_preco, ReplaySessao};
 
 use wt_core::agressao::alertas::{Alertas, Regras as RegrasAlerta};
 use wt_core::agressao::sessao::LeituraSessao;
+use wt_core::backtest::fluxo::{backtest_fita, Params as ParamsBacktest};
 use wt_core::fita_mesa::{
     hora_linha, raw_e, validar_sessao, AcumuladorNegocios, LinhaNegocio,
 };
@@ -1800,6 +1801,33 @@ fn mesa_set_alertas(estado: State<'_, Arc<Mutex<EstadoFeed>>>, regras: RegrasAle
     Ok(estado_json(&st))
 }
 
+/// r28: estratégia de fluxo testada na gravação carregada, pelo mesmo
+/// caminho governado do backtest (corretora simulada; nada sai da máquina).
+/// Só numa gravação fechada: no ao vivo a fita ainda não terminou.
+fn backtest_sessao(st: &EstadoFeed) -> Result<(Vec<Value>, Value), String> {
+    if st.vivo.is_some() {
+        return Err("o backtest roda numa gravação carregada; no ao vivo, carregue a gravação depois do fim da captura".into());
+    }
+    let s = st.sessao.as_ref().ok_or("sem sessão carregada")?;
+    Ok((s.fita.clone(), s.meta.clone()))
+}
+
+#[tauri::command]
+fn mesa_backtest(estado: State<'_, Arc<Mutex<EstadoFeed>>>, params: ParamsBacktest) -> Value {
+    let dados = backtest_sessao(&estado.lock().unwrap());
+    let r = dados.and_then(|(fita, meta)| {
+        // em outra thread: o backtest monta o próprio executor e não pode
+        // segurar a trava da mesa nem a thread da tela
+        std::thread::spawn(move || backtest_fita(&fita, &meta, None, &params))
+            .join()
+            .unwrap_or_else(|_| Err("backtest interrompido".into()))
+    });
+    match r {
+        Ok(v) => v,
+        Err(e) => json!({ "estado": "erro", "erro": e }),
+    }
+}
+
 #[tauri::command]
 fn mesa_set_calor(estado: State<'_, Arc<Mutex<EstadoFeed>>>, ligado: bool) -> Value {
     let mut st = estado.lock().unwrap();
@@ -2759,6 +2787,7 @@ fn main() {
             mesa_set_periodo,
             mesa_set_dom_passo,
             mesa_set_calor,
+            mesa_backtest,
             mesa_set_alertas,
             repouso_nivel,
             mesa_config,
@@ -3294,6 +3323,31 @@ mod testes {
         assert_eq!(e5["metricas"]["periodo_ms"], 300_000);
         assert_eq!(e5["metricas"]["marcas_agressao"], e["metricas"]["marcas_agressao"]);
         assert!(set_periodo_ui(&mut st, 120_000).is_err());
+    }
+
+    #[test]
+    fn backtest_na_gravacao_carregada() {
+        let tr = |t: i64, hora: i64, p: &str, q: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": p, "q": q, "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        for i in 0..40 {
+            linhas.push(tr(i + 1, 1100 + i * 100, "90001.00", "0.50000000", false));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 9000}));
+        let dir = sessao_sintetica("backtest", &linhas);
+        let st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        let (fita, meta) = backtest_sessao(&st).unwrap();
+        let p = ParamsBacktest { limiar_sats: 500_000_000, latencia_ms: 0, ..Default::default() };
+        let r = backtest_fita(&fita, &meta, None, &p).unwrap();
+        // saldo comprador de 5 BTC: uma compra a mercado no ask da gravação
+        assert_eq!(r["resumo"]["propostas"], 1, "{r}");
+        assert_eq!(r["execucoes"][0]["lado"], "compra");
+        assert_eq!(r["execucoes"][0]["preco_micros"], 90_001_000_000i64);
+        assert_eq!(r["resumo"]["conflitos"], 0);
+        // sem sessão: erro claro, sem rodar nada
+        assert!(backtest_sessao(&EstadoFeed::novo()).is_err());
     }
 
     #[test]

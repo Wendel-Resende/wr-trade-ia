@@ -3,6 +3,7 @@
 //! replay e um executor de backtest que passa pelo mesmo caminho governado.
 
 pub mod feed;
+pub mod fluxo;
 pub mod runner;
 pub mod sim;
 
