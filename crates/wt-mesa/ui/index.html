@@ -184,7 +184,9 @@
     <option value="5000">5 s</option>
     <option value="15000">15 s</option>
     <option value="60000">1 min</option>
+    <option value="300000">5 min</option>
   </select>
+  <button id="btn-marcas" class="primary" title="marca no gráfico de candles as rajadas já resolvidas: iniciativa, absorvida, varredura e grandes; absorção é hipótese, não é previsão">marcas de agressão</button>
   <button id="btn-vivo" class="warn" style="display:none" 
           title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
   <button id="btn-tab" class="primary">tabelas</button>
@@ -610,13 +612,13 @@ async function atualizar() {
     renderFita(e.negocios || []);
     renderAgressao(e.agressao);
     const m = e.metricas || {};
-    const ps = (m.periodo_ms || 1000) / 1000;
+    const ps = fmtPer(m.periodo_ms || 1000);
     $("h2-velas").textContent =
-      `candles temporais OHLCV + saldo por intervalo (${ps} s) — fonte de horário: recepção local; vela parcial marcada`;
+      `candles temporais OHLCV + saldo por intervalo (${ps}) — fonte de horário: recepção local; vela parcial marcada`;
     $("h2-candles").textContent =
-      `candles de ${ps} s + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)`;
+      `candles de ${ps} + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)`;
     $("h2-volliq").textContent =
-      `volume e saldo por intervalo de ${ps} s`;
+      `volume e saldo por intervalo de ${ps}`;
     atualizaZoomChip();
     $("vwap").textContent = m.vwap || "—";
     $("vwap-n").textContent = m.n_contados === undefined ? "—" : m.n_contados;
@@ -645,6 +647,39 @@ let e_ultimo = null;
 let rodape_modo = "";
 
 const fmtH = (ms) => new Date(ms).toISOString().slice(11, 19);
+const fmtPer = (ms) => ms >= 60000 ? `${ms / 60000} min` : `${ms / 1000} s`;
+
+// r24: marcas de rajada no gráfico de candles (bloco metricas.marcas_agressao)
+let marcas_on = true;
+const esc = (t) => String(t).replace(/[&<>'"]/g, (c) => `&#${c.charCodeAt(0)};`);
+function marcaSvg(k, x, y) {
+  const compra = k.lado === "compra";
+  const cor = compra ? "#2ecc71" : "#e74c3c";
+  const r = k.grande ? 6.5 : 4.5;
+  const d = compra ? 1 : -1; // compra aponta para cima, venda para baixo
+  let f;
+  if (k.tipo === "iniciativa") {
+    f = `<polygon points='${x},${y - d * r} ${x - r},${y + d * r * 0.8} ${x + r},${y + d * r * 0.8}' fill='${cor}' stroke='#0b0f14' stroke-width='0.8'/>`;
+  } else if (k.tipo === "absorvida") {
+    // absorvida: anel; parede visível no livro ganha anel externo âmbar
+    f = `<circle cx='${x}' cy='${y}' r='${r}' fill='none' stroke='${cor}' stroke-width='2'/>`;
+    if (k.livro === "parede") f += `<circle cx='${x}' cy='${y}' r='${r + 3}' fill='none' stroke='#d29922' stroke-width='1.2'/>`;
+    else if (k.livro === "reposicao") f += `<circle cx='${x}' cy='${y}' r='${r + 3}' fill='none' stroke='#d29922' stroke-width='1.2' stroke-dasharray='2 2'/>`;
+  } else if (k.tipo === "varredura") {
+    f = `<polygon points='${x},${y - r} ${x + r},${y} ${x},${y + r} ${x - r},${y}' fill='${cor}' stroke='#0b0f14' stroke-width='0.8'/>`;
+  } else {
+    f = `<circle cx='${x}' cy='${y}' r='${r * 0.6}' fill='${cor}' opacity='0.7'/>`;
+  }
+  const dica = [
+    `${fmtH(k.recep_ms)} (recepção) · ${k.lado}`,
+    `${AG_TXT[k.tipo] || k.tipo || "sem tipo"}${k.grande ? " · grande" : ""}`,
+    `preço ${(k.preco_micros / 1e6).toFixed(2)} · ${agSats(k.quantidade_sats)}`,
+    k.desfecho ? `depois: ${AG_TXT[k.desfecho] || k.desfecho}` : "",
+    k.livro ? `livro: ${AG_TXT[k.livro] || k.livro}` : "",
+    "leitura do que já passou; absorção é hipótese",
+  ].filter(Boolean).join("\n");
+  return `<g><title>${esc(dica)}</title>${f}</g>`;
+}
 
 function vazio(box, txt) {
   box.innerHTML = `<div class='empty'>${txt}</div>`;
@@ -823,9 +858,16 @@ function renderCandles(m, tr) {
       .map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
     plot += `<polyline points='${pts}' fill='none' stroke='#58a6ff' stroke-width='1.6'/>`;
   }
+  const marcas = marcas_on ? (m.marcas_agressao || []) : [];
+  for (const k of marcas) {
+    if (k.recep_ms < t0 || k.recep_ms > t1) continue;
+    plot += marcaSvg(k, +X(k.recep_ms).toFixed(1), +Y(k.preco_micros).toFixed(1));
+  }
   s += plot + `</g>`;
   s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
-       `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial</text>`;
+       `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial` +
+       (marcas_on ? ` · ▲▼ iniciativa ○ absorvida (âmbar: parede no livro) ◆ varredura · maior = grande` : "") +
+       `</text>`;
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles de ${per / 1000} s e VWAP cumulativo'>${s}</svg>`;
 }
 
@@ -960,6 +1002,11 @@ $("sel-periodo").onchange = async () => {
   await atualizar();
 };
 $("btn-tab").onclick = () => setVisao("tabelas");
+$("btn-marcas").onclick = () => {
+  marcas_on = !marcas_on;
+  $("btn-marcas").classList.toggle("primary", marcas_on);
+  if (e_ultimo && visao === "graficos") renderGraficos(e_ultimo);
+};
 $("btn-graf").onclick = () => setVisao("graficos");
 $("btn-foot").onclick = () => setVisao("footprint");
 $("btn-repouso").onclick = () => setVisao("repouso");

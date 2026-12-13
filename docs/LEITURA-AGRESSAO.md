@@ -116,6 +116,30 @@ Limites desta parte: livro e negócios chegam em canais separados da Binance, en
 
 As regras de fita da mesa (validação da gravação, agressor pela marca `m`, reenvio e conflito) saíram da `wt-mesa` para `wt_core::fita_mesa`, e a mesa passou a usá-las de lá. O `wt_mcp` ganhou `flow.sessions` e `flow.aggression`, que leem uma sessão gravada com o mesmo caminho da mesa. Na sessão sintética de 20 minutos, a leitura do MCP saiu idêntica, campo a campo, à da mesa nos quatro pontos do `wt-mesa verificar` (309, 4511, 8458 e 11331 linhas); um teste da mesa guarda essa igualdade.
 
+## No gráfico de candles (r24)
+
+Na visão **gráficos** da mesa, as rajadas já resolvidas aparecem sobre os
+candles, no preço final de cada uma:
+
+- ▲ / ▼ iniciativa (compra aponta para cima, venda para baixo);
+- ○ absorvida; anel âmbar por fora quando o livro mostrava parede visível,
+  âmbar tracejado quando foi reposição;
+- ◆ varredura;
+- ponto pequeno: rajada grande sem outro tipo;
+- marcas maiores são rajadas grandes. Verde é compra agressora, vermelho é
+  venda agressora.
+
+Passar o mouse mostra hora, tipo, quantidade, o que o preço fez depois e a
+leitura do livro. O botão **marcas de agressão** liga e desliga.
+
+O eixo do gráfico é a hora de recepção local (a mesma dos candles), então a
+marca usa a recepção do primeiro negócio da rajada; a hora da bolsa segue no
+dado (`hora_ms`). Só entram rajadas que já resolveram (passado o horizonte),
+nada do futuro. As marcas atravessam recomeço de trecho porque são fatos já
+fechados. A mesa guarda as 5.000 mais recentes e manda até 600 da janela de
+velas exibida. O período de 5 min entrou no seletor, junto com 1 s, 5 s,
+15 s e 1 min.
+
 ## Limites
 
 1. Rajada não é ordem original. Na B3 (ProfitDLL) o agrupamento por milissegundo tem outro significado e precisa ser conferido com a fita autorizada.

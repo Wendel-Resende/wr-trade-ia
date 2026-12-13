@@ -45,6 +45,8 @@ pub const TICK_BTCUSDT: i64 = 10_000;
 const ULTIMAS: usize = 60;
 /// Motivos de recomeço guardados (os mais recentes).
 const MOTIVOS: usize = 5;
+/// Marcas de rajada guardadas para o gráfico (as mais recentes).
+const MARCAS: usize = 5_000;
 
 /// O que a sessão sabe de um negócio, já com agressor oficial (`m`).
 pub struct NegocioSessao {
@@ -159,6 +161,29 @@ struct Recente {
     side: Aggressor,
     /// Repouso do lado passivo no preço do negócio, no momento dele.
     repouso: Option<u64>,
+    /// Hora da recepção local (a mesma dos candles da mesa).
+    recep: i64,
+}
+
+/// Rajada relevante resolvida, pronta para marcar no gráfico de candles.
+///
+/// O gráfico da mesa agrupa por hora de recepção local, então a marca leva
+/// `recep_ms` (recepção do primeiro negócio da rajada) além da hora da bolsa.
+/// Relevante: iniciativa, absorvida, varredura ou tamanho grande.
+#[derive(Debug, Clone, Serialize)]
+pub struct Marca {
+    pub recep_ms: i64,
+    pub hora_ms: i64,
+    pub primeiro_t: u64,
+    pub lado: &'static str,
+    pub tipo: Option<&'static str>,
+    pub grande: bool,
+    pub preco_micros: i64,
+    pub quantidade_sats: u64,
+    pub desfecho: Option<&'static str>,
+    /// Leitura do livro no preço final (só iniciativa e absorvida).
+    pub livro: Option<LeituraLivro>,
+    pub trecho: u32,
 }
 
 struct RajadaLida {
@@ -180,6 +205,10 @@ pub struct LeituraSessao {
     contagem: Contagem,
     negocios: u64,
     recentes: VecDeque<Recente>,
+    marcas: VecDeque<Marca>,
+    /// Última diferença recepção − hora da bolsa, para marcar uma rajada
+    /// cujo primeiro negócio já saiu da memória curta.
+    desloc_recep: i64,
     falha_config: Option<String>,
 }
 
@@ -215,6 +244,8 @@ impl LeituraSessao {
             contagem: Contagem::default(),
             negocios: 0,
             recentes: VecDeque::new(),
+            marcas: VecDeque::new(),
+            desloc_recep: 0,
             falha_config,
         }
     }
@@ -315,7 +346,9 @@ impl LeituraSessao {
                 qty: n.qtd_sats,
                 side: aggressor,
                 repouso,
+                recep: n.recep_ms,
             });
+            self.desloc_recep = n.recep_ms - time_ms;
             // a rajada só resolve depois de t+H: guarda 3H para trás
             let corte = time_ms - 3 * self.params.horizon_ms;
             while self.recentes.front().is_some_and(|r| r.time < corte) {
@@ -333,11 +366,63 @@ impl LeituraSessao {
                 None
             };
             self.contagem.somar(&r, cruz.as_ref());
+            self.marcar(&r, cruz.as_ref());
             if self.ultimas.len() == ULTIMAS {
                 self.ultimas.pop_front();
             }
             self.ultimas.push_back(RajadaLida { rajada: r, livro: cruz });
         }
+    }
+
+    fn marcar(&mut self, r: &Rajada, livro: Option<&CruzamentoLivro>) {
+        let grande = r.tamanho == Some(Tamanho::Grande);
+        let relevante = matches!(
+            r.tipo,
+            Some(Tipo::Iniciativa) | Some(Tipo::Absorvida) | Some(Tipo::Varredura)
+        );
+        if !(grande || relevante) || idx(r.lado).is_none() {
+            return;
+        }
+        let recep_ms = self
+            .recentes
+            .iter()
+            .find(|x| x.seq == r.primeiro_seq)
+            .map_or(r.time_ms + self.desloc_recep, |x| x.recep);
+        if self.marcas.len() == MARCAS {
+            self.marcas.pop_front();
+        }
+        self.marcas.push_back(Marca {
+            recep_ms,
+            hora_ms: r.time_ms,
+            primeiro_t: r.primeiro_seq,
+            lado: lado_txt(r.lado),
+            tipo: r.tipo.map(tipo_txt),
+            grande,
+            preco_micros: r.preco_final_micros,
+            quantidade_sats: r.quantidade,
+            desfecho: r.resultado.map(|x| desfecho_txt(x.desfecho)),
+            livro: livro.map(|x| x.leitura),
+            trecho: self.trecho,
+        });
+    }
+
+    /// Marcas com recepção em `[t0, t1]` (as mais recentes, até `max`), em
+    /// ordem de tempo. Atravessam recomeços: são fatos já resolvidos.
+    pub fn marcas_json(&self, t0: i64, t1: i64, max: usize) -> Value {
+        let mut v: Vec<&Marca> = self
+            .marcas
+            .iter()
+            .rev()
+            .filter(|m| m.recep_ms >= t0 && m.recep_ms <= t1)
+            .take(max)
+            .collect();
+        v.reverse();
+        json!(v)
+    }
+
+    /// Quantas marcas estão guardadas (para testes e diagnóstico).
+    pub fn marcas_guardadas(&self) -> usize {
+        self.marcas.len()
     }
 
     fn cruzar_rajada(&self, r: &Rajada, livro: Option<&Livro>) -> CruzamentoLivro {
@@ -479,7 +564,7 @@ fn rajada_json(r: &Rajada) -> Value {
         "primeiro_t": r.primeiro_seq,
         "ultimo_t": r.ultimo_seq,
         "hora_ms": r.time_ms,
-        "lado": match r.lado { Aggressor::Buy => "compra", Aggressor::Sell => "venda", Aggressor::Unknown => "desconhecido" },
+        "lado": lado_txt(r.lado),
         "preco_inicial_micros": r.preco_inicial_micros,
         "preco_final_micros": r.preco_final_micros,
         "quantidade_sats": r.quantidade,
@@ -492,15 +577,27 @@ fn rajada_json(r: &Rajada) -> Value {
         }),
         "limiar_grande_sats": r.limiar_grande,
         "tipo": r.tipo.map(tipo_txt),
-        "desfecho": r.resultado.map(|x| match x.desfecho {
-            Desfecho::Avancou => "avancou",
-            Desfecho::Parou => "parou",
-            Desfecho::Voltou => "voltou",
-        }),
+        "desfecho": r.resultado.map(|x| desfecho_txt(x.desfecho)),
         "movimento_final_passos": r.resultado.map(|x| x.movimento_final_ticks),
         "maximo_a_favor_passos": r.resultado.map(|x| x.maximo_a_favor_ticks),
         "maximo_contra_passos": r.resultado.map(|x| x.maximo_contra_ticks),
     })
+}
+
+fn lado_txt(l: Aggressor) -> &'static str {
+    match l {
+        Aggressor::Buy => "compra",
+        Aggressor::Sell => "venda",
+        Aggressor::Unknown => "desconhecido",
+    }
+}
+
+fn desfecho_txt(d: Desfecho) -> &'static str {
+    match d {
+        Desfecho::Avancou => "avancou",
+        Desfecho::Parou => "parou",
+        Desfecho::Voltou => "voltou",
+    }
 }
 
 fn tipo_txt(t: Tipo) -> &'static str {
@@ -696,6 +793,11 @@ mod tests {
     /// Agredindo mais do que estava visível e o nível continuando lá:
     /// `reposicao`.
     fn cenario(reposto: bool) -> Value {
+        cenario_sessao(reposto).0.json(20)
+    }
+
+    /// A sessão do cenário e a hora da bolsa da compra grande.
+    fn cenario_sessao(reposto: bool) -> (LeituraSessao, i64) {
         let mut m = LeituraSessao::btc_spot("teste");
         let p = 100_000_000_000i64;
         let tick = TICK_BTCUSDT;
@@ -715,6 +817,7 @@ mod tests {
             hora += 50;
         }
         // compra grande no nível que tem 2 BTC em repouso
+        let hora_grande = hora;
         let q = if reposto { 300_000_000 } else { 150_000_000 };
         m.registrar(&neg(t, p, q, "buy", hora), Some(&livro));
         t += 1;
@@ -733,7 +836,44 @@ mod tests {
             m.registrar(&neg(t, p - tick, 1_000, "sell", hora), Some(&livro));
             t += 1;
         }
-        m.json(20)
+        (m, hora_grande)
+    }
+
+    #[test]
+    fn marca_da_absorvida_vai_para_o_grafico_na_hora_de_recepcao() {
+        let (m, hora) = cenario_sessao(false);
+        let todas = m.marcas_json(i64::MIN, i64::MAX, 1000);
+        let marcas = todas.as_array().unwrap();
+        let abs = marcas.iter().find(|x| x["tipo"] == "absorvida").expect("marca absorvida");
+        // neg() recebe 30 ms depois da hora da bolsa
+        assert_eq!(abs["recep_ms"], hora + 30);
+        assert_eq!(abs["hora_ms"], hora);
+        assert_eq!(abs["lado"], "compra");
+        assert_eq!(abs["grande"], true);
+        assert_eq!(abs["livro"], "parede");
+        assert_eq!(abs["quantidade_sats"], 150_000_000);
+        // nenhuma marca de rajada comum ou sem referência pequena
+        assert!(marcas.iter().all(|x| x["grande"] == true
+            || matches!(x["tipo"].as_str(), Some("iniciativa" | "absorvida" | "varredura"))));
+        // em ordem de recepção
+        let r: Vec<i64> = marcas.iter().map(|x| x["recep_ms"].as_i64().unwrap()).collect();
+        assert!(r.windows(2).all(|w| w[0] <= w[1]));
+        // recorte por tempo e limite
+        let so = m.marcas_json(hora + 30, hora + 30, 10);
+        assert!(so.as_array().unwrap().iter().any(|x| x["tipo"] == "absorvida"));
+        assert!(m.marcas_json(0, hora, 10).as_array().unwrap().iter().all(|x| x["recep_ms"].as_i64().unwrap() <= hora));
+        assert_eq!(m.marcas_json(i64::MIN, i64::MAX, 1).as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn marcas_atravessam_recomeco() {
+        let (mut m, _) = cenario_sessao(false);
+        let antes = m.marcas_guardadas();
+        assert!(antes > 0);
+        // lacuna: trecho novo, as marcas resolvidas ficam
+        m.registrar(&neg(10_000, 100_000_000_000, 1_000, "buy", 9_000_000), None);
+        assert_eq!(m.json(1)["trecho"], 2);
+        assert_eq!(m.marcas_guardadas(), antes);
     }
 
     #[test]
