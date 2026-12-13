@@ -616,6 +616,9 @@ mod testes {
                         price_micros: trade.price_micros,
                         quantity: trade.quantity_sats,
                         aggressor: trade.aggressor,
+                        buy_agent: None,
+                        sell_agent: None,
+                        trade_type: None,
                     });
                 }
                 other => panic!("linha {} inesperada: {:?}", i, other),
