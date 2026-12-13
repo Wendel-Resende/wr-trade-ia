@@ -79,6 +79,23 @@ impl Params {
         }
     }
 
+    /// Hipóteses para BTCUSDT na Binance Spot (1 passo = 0,01 USDT), as mesmas
+    /// de `scripts/binance_agressao_check.py`. Não otimizadas contra resultado.
+    pub fn btc_spot() -> Self {
+        Self {
+            large_pct: 95,
+            large_lookback: 2_000,
+            large_min_ref: 200,
+            horizon_ms: 5_000,
+            burst_move_ticks: 100,
+            sweep_levels: 3,
+            trend_windows_ms: [60_000, 300_000],
+            trend_min_score: 20,
+            trend_move_ticks: 500,
+            min_bursts: 30,
+        }
+    }
+
     fn valid(&self) -> bool {
         (50..=99).contains(&self.large_pct)
             && self.large_min_ref >= 1

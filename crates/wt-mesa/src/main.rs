@@ -37,6 +37,9 @@ use wt_core::connectors::binance_livro::{
 };
 use wt_core::replay_livro::{formatar_preco, ReplaySessao};
 
+mod agressao_mesa;
+use agressao_mesa::{LeituraMesa, NegocioMesa};
+
 const PROFUNDIDADE_MESA: usize = 12;
 const FITA_EXIBIDA: usize = 140; // linhas de negócios exibidas na fita
 /// Níveis por lado gravados no footprint de ordens em repouso (estado por
@@ -53,6 +56,7 @@ struct LinhaNegocio {
     qtd_sats: u64,
     agressor: &'static str, // "buy" | "sell" | "unknown"
     e_ms: Option<i64>,
+    t_ms: Option<i64>, // `T` da Binance (hora da execução)
     recep_ms: i64,
     saldo_compra_sats: u64, // acumulado até e incluindo este negócio
     saldo_venda_sats: u64,
@@ -167,6 +171,9 @@ struct Metricas {
     /// Série cumulativa do VWAP: (instante, micros) após cada negócio
     /// contado — cada ponto usa SOMENTE o que já foi processado.
     vwap_serie: Vec<(i64, i64)>,
+    /// r21: leitura de agressão (rajadas, tipos, tendência) pelo mesmo
+    /// motor do wt-core; só leitura.
+    agressao: LeituraMesa,
 }
 
 impl Metricas {
@@ -174,7 +181,8 @@ impl Metricas {
         Metricas { periodo_ms, candles: Default::default(), foot: Default::default(),
                    repouso: Default::default(),
                    vwap_num: 0, vwap_den: 0,
-                   vol_preco: Default::default(), n_contados: 0, vwap_serie: Vec::new() }
+                   vol_preco: Default::default(), n_contados: 0, vwap_serie: Vec::new(),
+                   agressao: LeituraMesa::nova("BTCUSDT", "mesa") }
     }
 
     /// Candles agregados pelo período pedido (1/5/15/60 s): os buckets de
@@ -236,6 +244,15 @@ impl Metricas {
         if !n.conta {
             return; // reenvio exato: uma única vez
         }
+        self.agressao.registrar(&NegocioMesa {
+            t: n.t,
+            preco_micros: n.preco_micros,
+            qtd_sats: n.qtd_sats,
+            agressor: n.agressor,
+            hora_negocio_ms: n.t_ms,
+            e_ms: n.e_ms,
+            recep_ms: n.recep_ms,
+        });
         let b = n.recep_ms.div_euclid(self.periodo_ms);
         let e = self.candles.entry(b).or_insert(CandleAgg {
             o: n.preco_micros, h: n.preco_micros, l: n.preco_micros,
@@ -366,6 +383,17 @@ impl EstadoFeed {
             ultimo_tick: Instant::now(),
             vivo: None,
         }
+    }
+}
+
+/// `E` (hora do evento na bolsa) do conteúdo bruto da linha, se houver.
+fn raw_e(v: &Value) -> Option<i64> {
+    match v.get("raw") {
+        Some(Value::Object(o)) => o.get("E").and_then(|x| x.as_i64()),
+        Some(Value::String(t)) => serde_json::from_str::<Value>(t)
+            .ok()
+            .and_then(|x| x.get("E").and_then(|e| e.as_i64())),
+        _ => None,
     }
 }
 
@@ -603,6 +631,7 @@ impl AcumuladorNegocios {
             qtd_sats: qtd.unwrap_or(0),
             agressor,
             e_ms: raw.get("E").and_then(|x| x.as_i64()),
+            t_ms: raw.get("T").and_then(|x| x.as_i64()),
             recep_ms: recep.unwrap_or(0),
             saldo_compra_sats: self.sc,
             saldo_venda_sats: self.ss,
@@ -1170,6 +1199,8 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
         // r15: ordens em repouso por vela (mesmo recorte/janela do footprint)
         "repouso": repouso_json(&st.metricas, 12, st.periodo_ui,
                                 st.instante_ms, recorte),
+        // r21: leitura de agressão (só leitura; não é previsão)
+        "agressao": st.metricas.agressao.json(20),
         "metricas": {
             // período EXIBIDO (o acumulador de 1 s não é o período da grade)
             "periodo_ms": st.periodo_ui,
@@ -1222,6 +1253,12 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
             // r15: ordens em repouso na vela da atualização EFETIVAMENTE
             // aplicada (mesmo caminho no replay e no ao vivo)
             registrar_repouso(&mut st.metricas, &st.replay.livro, Some(r));
+        }
+    }
+    // r21: relógio da bolsa da leitura de agressão anda com o livro também
+    if matches!(tipo, "snapshot" | "depth") {
+        if let Some(e) = raw_e(v) {
+            st.metricas.agressao.relogio(e);
         }
     }
     if tipo == "trade" {
@@ -2141,6 +2178,11 @@ fn modo_verificar(args: &[String]) -> ! {
         {
             registrar_repouso(&mut metricas, &replay.livro, hora_linha(v));
         }
+        if matches!(tipo_v, "snapshot" | "depth") {
+            if let Some(e) = raw_e(v) {
+                metricas.agressao.relogio(e);
+            }
+        }
         if v.get("tipo").and_then(|t| t.as_str()) == Some("trade") {
             negocio_idx += 1;
             metricas.registrar(&sessao.negocios[negocio_idx - 1]);
@@ -2187,6 +2229,8 @@ fn modo_verificar(args: &[String]) -> ! {
                     .map(|x| x.saldo_compra_sats as i128 - x.saldo_venda_sats as i128)
                     .unwrap_or(0),
                 "negocios_vistos": negocio_idx,
+                // r21: leitura de agressão no ponto (só o que já passou)
+                "agressao": metricas.agressao.json(20),
                 // r15: repouso vigente no instante do ponto (última vela
                 // registrada até aqui; sem futuro)
                 "repouso_atual": metricas.repouso.iter()
@@ -3216,6 +3260,37 @@ mod testes {
         assert_eq!(ur.saldo_venda_sats, uv.saldo_venda_sats);
         assert_eq!(st_r.bloqueios, st_v.bloqueios);
         assert_eq!(ur.conta, uv.conta);
+        // r21: a leitura de agressão também é a mesma nos dois caminhos
+        assert_eq!(st_r.metricas.agressao.json(20), st_v.metricas.agressao.json(20));
+    }
+
+    #[test]
+    fn agressao_no_estado_da_mesa() {
+        // negócios com T/E da bolsa; o reenvio fica fora da leitura
+        let tr = |t: i64, hora: i64, p: &str, q: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora + 30,
+            "raw": {"e": "trade", "E": hora + 2, "t": t, "p": p, "q": q, "T": hora, "m": m}});
+        let dir = sessao_sintetica("agressao-estado", &[
+            snapshot(1000),
+            tr(10, 1500, "90000.00", "0.10000000", false),
+            tr(11, 1500, "90000.01", "0.20000000", false), // mesma rajada (mesma hora, subindo)
+            tr(12, 1600, "90000.00", "0.05000000", true),
+            tr(12, 1600, "90000.00", "0.05000000", true), // reenvio exato
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        let a = &e["agressao"];
+        assert_eq!(a["estado"], "ok", "{a}");
+        assert_eq!(a["trecho"], 1);
+        assert_eq!(a["negocios_no_trecho"], 3);
+        assert_eq!(a["saldo_trecho_sats"], 30_000_000 - 5_000_000);
+        assert_eq!(a["as_of_ms"], 1602); // maior E processado (hora da bolsa)
+        assert_eq!(a["tendencia"]["motivo"], "aquecendo");
+        assert_eq!(a["rajada_aberta"]["lado"], "venda");
+        assert_eq!(a["rajadas_fechadas"], 1); // a rajada de compra com 2 negócios
     }
 
     #[test]
@@ -3876,7 +3951,7 @@ mod testes {
             m.registrar(&LinhaNegocio {
                 linha: (i + 2) as u64, t: i, preco_micros: p, qtd_sats: q,
                 agressor: if i % 2 == 0 { "buy" } else { "sell" },
-                e_ms: None, recep_ms: 1000 + i * 1000,
+                e_ms: None, t_ms: None, recep_ms: 1000 + i * 1000,
                 saldo_compra_sats: 0, saldo_venda_sats: 0, conta: true,
             });
         }

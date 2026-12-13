@@ -80,10 +80,20 @@ Arquivo `BTCUSDT-trades-AAAA-MM-DD.zip`: id, preço, quantidade, quantidade cota
 - 9 casos da conferência em fita sintética no formato do arquivo diário: fita íntegra sem divergência, saída do Rust adulterada (tipo, rajada omitida, pontuação, soma de absorção, tendência) acusada como FAIL, quantidade acima do limite e lacuna de id cortando a fita no ponto exato. Também a entrada por gravação (`--raw`) e o recorte por hora.
 - **Ainda não rodado com dados reais da Binance.** O ambiente onde foi feito não alcança os servidores da Binance. Falta rodar o `--baixar` no PC e olhar o relatório antes de usar qualquer leitura.
 
+## Na mesa (r21)
+
+A mesa (`wt-mesa`) mostra a leitura num painel à direita da fita e num item do cabeçalho (“fluxo”). É o mesmo `Leitor`, com `Params::btc_spot()` (os mesmos valores do script), alimentado pelos negócios que a mesa já processou: replay e ao vivo passam pelo mesmo caminho.
+
+- **Relógio:** hora da bolsa. `T` do negócio é a hora da rajada; `E` é a recepção para o motor. O instante da leitura é o maior `E` já processado, de negócio ou de livro. Se os negócios param e o livro anda, a janela vira “sem negócios recentes”.
+- **Painel:** tendência da janela longa (com “janela curta confirma” quando as duas apontam o mesmo lado), tabela das janelas de 60 s e 300 s (pontuação, saldo, deslocamento, absorvida, iniciativa e varredura por lado), as últimas rajadas grandes e varreduras com o que aconteceu em 5 s, e a contagem por tipo no trecho.
+- **Lacuna ou negócio acima de 42,9 BTC:** o motor trava por regra. A mesa abre um trecho novo a partir dali e mostra quantas vezes isso aconteceu e por quê. Nada da leitura anterior atravessa a lacuna.
+- **Sem tela:** `wt_mesa verificar --pasta P --pontos L1,L2` traz o bloco `agressao` em cada ponto, só com o que já foi processado até a linha.
+- Reenvio exato de negócio fica fora da leitura, como já fica fora do saldo.
+
 ## Limites
 
 1. Rajada não é ordem original. Na B3 (ProfitDLL) o agrupamento por milissegundo tem outro significado e precisa ser conferido com a fita autorizada.
 2. Absorção sem livro é hipótese. O próximo passo natural é cruzar com as ordens em repouso por preço que a mesa já grava (`repouso`).
 3. Correção de negócio (`TradeCorrection`) ou perda (`FeedGap`) exige `disconnect()` e reconstrução a partir de fita íntegra, como no motor.
-4. Ainda não aparece na mesa nem no MCP.
+4. Já aparece na mesa; ainda não no MCP.
 5. Resultado de cripto não valida WIN nem WDO.
