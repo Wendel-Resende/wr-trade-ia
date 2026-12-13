@@ -139,6 +139,15 @@
   <tbody></tbody>
 </table>
 
+<h2>Ordens na corretora <button id="orders-reconcile">conferir com a corretora</button></h2>
+<table id="orders">
+  <thead><tr>
+    <th>id</th><th>símbolo</th><th>lado</th><th>tipo</th><th>preço</th><th>stop</th>
+    <th>qtd</th><th>executado</th><th>médio</th><th>estado</th><th>ação</th>
+  </tr></thead>
+  <tbody></tbody>
+</table>
+
 <script>
 const { invoke } = window.__TAURI__.core;
 const $ = (s) => document.querySelector(s);
@@ -178,12 +187,50 @@ async function refreshIntents() {
       action = '<span class="muted">conferir na corretora (não reenviar)</span>';
     } else action = '<span class="muted">—</span>';
     tr.innerHTML = `<td class="muted">${esc(r.id.slice(0, 14))}…</td><td>${esc(r.symbol)}</td>
-      <td>${esc(r.side)}</td><td>${r.quantity}</td><td>${fmt(r.ref_price_micros)}</td>
+      <td>${esc(r.side)}</td><td>${r.quantity}</td>
+      <td>${r.order_type && r.order_type !== "market"
+            ? esc(r.order_type) + " " + fmt(r.limit_price_micros) + (r.stop_price_micros ? " stop " + fmt(r.stop_price_micros) : "")
+            : fmt(r.ref_price_micros)}</td>
       <td>${fmt(r.notional_micros)}</td><td><span class="chip ${esc(r.status)}">${esc(r.status)}</span></td>
       <td class="muted">${esc(r.created_at)}</td><td>${action}</td>`;
     tb.appendChild(tr);
   }
 }
+
+const OPEN = ["submitted", "accepted", "partially_filled", "pending_replace", "pending_cancel", "unknown"];
+async function refreshOrders() {
+  let rows;
+  try { rows = await invoke("orders"); } catch { return; }
+  const tb = $("#orders tbody");
+  tb.innerHTML = "";
+  if (!rows.length) tb.innerHTML = '<tr><td colspan="11" class="muted">nenhuma ordem</td></tr>';
+  for (const o of rows) {
+    const tr = document.createElement("tr");
+    let action = '<span class="muted">—</span>';
+    if (o.external) action = '<span class="muted">externa</span>';
+    else if (o.status === "unknown") action = '<span class="muted">conferir</span>';
+    else if (["accepted", "partially_filled"].includes(o.status))
+      action = `<button class="danger" data-act="order-cancel" data-id="${esc(o.client_id)}">cancelar</button>`;
+    tr.innerHTML = `<td class="muted">${esc(o.client_id.slice(0, 14))}</td><td>${esc(o.symbol)}</td>
+      <td>${esc(o.side)}</td><td>${esc(o.spec?.order_type ?? o.order_type)}</td>
+      <td>${fmt(o.spec?.limit_price_micros)}</td><td>${fmt(o.spec?.stop_price_micros)}</td>
+      <td>${o.quantity}</td><td>${o.filled_qty}</td><td>${fmt(o.avg_price_micros)}</td>
+      <td><span class="chip ${esc(o.status)}" title="${esc(o.text ?? "")}">${esc(o.status)}</span></td>
+      <td>${action}</td>`;
+    if (OPEN.includes(o.status)) tr.style.fontWeight = "600";
+    tb.appendChild(tr);
+  }
+}
+
+$("#orders-reconcile").addEventListener("click", async () => {
+  try {
+    const r = await invoke("orders_reconcile");
+    const partes = [`${r.updated.length} atualizada(s)`, `${r.external.length} externa(s)`,
+                    `${r.missing.length} sem resposta`, `${r.intents_resolved.length} intenção(ões) resolvida(s)`];
+    say("conferido: " + partes.join(", ") + (r.notes.length ? " · " + r.notes.join(" · ") : ""));
+  } catch (e) { say(String(e)); }
+  refreshOrders(); refreshIntents();
+});
 
 async function refreshPositions() {
   let j;
@@ -425,12 +472,16 @@ document.addEventListener("click", async (ev) => {
     } else if (b.dataset.act === "reject") {
       await invoke("reject", { intentId: id });
       say("rejeitada " + id);
+    } else if (b.dataset.act === "order-cancel") {
+      if (!confirm("Cancelar esta ordem?")) return;
+      await invoke("order_cancel", { clientId: id });
+      say("cancelamento pedido " + id);
     } else if (b.dataset.act === "execute") {
       const r = await invoke("execute", { intentId: id });
       say("executada " + id + " → " + (r.broker_ref ?? ""));
     }
   } catch (e) { say(String(e)); }
-  refreshIntents(); refreshPositions(); refreshDomPending();
+  refreshIntents(); refreshPositions(); refreshDomPending(); refreshOrders();
 });
 
 $("#ks-toggle").addEventListener("click", async () => {
@@ -472,7 +523,7 @@ $("#book-sym").addEventListener("change", () => { refreshBook(); refreshDomPendi
 
 (async function loop() {
   for (;;) {
-    await Promise.all([refreshKill(), refreshIntents(), refreshPositions(), refreshDomPending()]);
+    await Promise.all([refreshKill(), refreshIntents(), refreshPositions(), refreshDomPending(), refreshOrders()]);
     await new Promise((r) => setTimeout(r, 4000));
   }
 })();

@@ -55,11 +55,15 @@ Cursor ou cliente próprio:
 - `market.ticks` — ticks/histórico de preços
 - `market.book` — livro de ofertas (DOM)
 - `account.info` — conta conectada (corretora, tipo, equity)
+- `orders.list` — ordens como o núcleo as conhece: estado, executado, preço médio (r17)
 
 **Operação governada** (o trilho de segurança é fixo):
 - `killswitch.get` — só leitura. Liberar e acionar o kill switch é na tela da WR
-- `trade.propose` — propõe uma operação (IA/cientista podem; **nunca executa**)
-- `trade.status` — consulta o estado de uma intenção
+- `trade.propose` — propõe uma operação (IA/cientista podem; **nunca executa**).
+  Desde a r17 aceita `order_type` (`market`, `limit`, `stop_limit`),
+  `limit_price_micros` e `stop_price_micros`; o operador aprova exatamente
+  esse tipo e esses preços
+- `trade.status` — consulta o estado de uma intenção e da ordem que ela gerou
 - `trade.execute` — envia só o que o operador já aprovou na tela
 
 Não existem `trade.approve` nem `killswitch.set` no MCP (r16). O servidor abre

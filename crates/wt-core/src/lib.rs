@@ -11,6 +11,7 @@ pub mod executor;
 pub mod governance;
 pub mod instruments;
 pub mod model;
+pub mod orders;
 pub mod datasource;
 pub mod replay_livro;
 

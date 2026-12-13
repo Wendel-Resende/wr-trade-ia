@@ -23,6 +23,7 @@ use crate::connectors::Mt5McpConnector;
 use crate::governance::limits::{ExecutionLimits, SendContext};
 use crate::governance::store::GovernanceStore;
 use crate::governance::types::*;
+use crate::orders::{Broker, OrderEngine, OrderRequest, OrderStatus};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
@@ -70,7 +71,7 @@ impl Mt5OrderGateway {
     }
 
     /// quantity = unidades (ações/contratos); volume do broker na mesma unidade.
-    fn lots_of(intent_quantity: i64) -> Result<f64, GatewayError> {
+    pub(crate) fn lots_of(intent_quantity: i64) -> Result<f64, GatewayError> {
         if intent_quantity <= 0 {
             return Err(GatewayError::Broker(format!(
                 "quantidade {intent_quantity} inválida (deve ser > 0)"
@@ -200,16 +201,18 @@ pub fn net_position_of(positions: &[Value], symbol: &str) -> Result<i64, Gateway
     Ok(net)
 }
 
-/// Executor governado: une store + gateway + limites.
-pub struct GovernedExecutor<'a, G: OrderGateway> {
+/// Executor governado: une store + corretora + limites. A intenção aprovada
+/// vira uma ordem pelo `OrderEngine`; o estado da ordem segue depois por
+/// relatos da corretora, separado do estado da intenção.
+pub struct GovernedExecutor<'a, B: Broker + ?Sized> {
     store: &'a GovernanceStore,
-    gateway: &'a G,
+    broker: &'a B,
     limits: ExecutionLimits,
 }
 
-impl<'a, G: OrderGateway> GovernedExecutor<'a, G> {
-    pub fn new(store: &'a GovernanceStore, gateway: &'a G, limits: ExecutionLimits) -> Self {
-        Self { store, gateway, limits }
+impl<'a, B: Broker + ?Sized> GovernedExecutor<'a, B> {
+    pub fn new(store: &'a GovernanceStore, broker: &'a B, limits: ExecutionLimits) -> Self {
+        Self { store, broker, limits }
     }
 
     fn blocked(&self, event: &str, intent_id: &str, why: &str) -> Result<(), GovernanceError> {
@@ -242,21 +245,35 @@ impl<'a, G: OrderGateway> GovernedExecutor<'a, G> {
             _ => return Err(GovernanceError::NotDraft(intent_id.to_string())),
         }
         let (symbol, side, quantity) = self.intent_fields(intent_id)?;
-        let side_str = if side == Side::Buy { "buy" } else { "sell" };
-        let lots = Mt5OrderGateway::lots_of(quantity)?;
+        let req = OrderRequest {
+            client_id: intent_id.to_string(),
+            symbol: symbol.clone(),
+            side,
+            quantity,
+            spec: self.store.intent_spec(intent_id)?,
+        };
+        req.validate().map_err(GovernanceError::OrderState)?;
+        if !self.broker.supports(req.spec.order_type) {
+            self.blocked("exec-blocked-type", intent_id, req.spec.order_type.as_str())?;
+            return Err(GovernanceError::OrderState(format!(
+                "{} não envia ordem {}",
+                self.broker.name(),
+                req.spec.order_type.as_str()
+            )));
+        }
 
         // 3. roteamento
-        if let Err(e) = self.gateway.routing_ok().await {
+        if let Err(e) = self.broker.routing_ok().await {
             self.blocked("exec-blocked-routing", intent_id, &e.to_string())?;
             return Err(GovernanceError::RoutingDown(e.to_string()));
         }
 
         // 4. limites com o estado atual da conta (dado ausente = não envia)
-        let position = self.gateway.net_position(&symbol).await.map_err(|e| {
+        let position = self.broker.position(&symbol).await.map_err(|e| {
             let _ = self.blocked("exec-blocked-no-position", intent_id, &e.to_string());
             GovernanceError::LimitBreached(vec![format!("posição indisponível: {e}")])
         })?;
-        let equity = self.gateway.account_equity_micros().await.map_err(|e| {
+        let equity = self.broker.equity_micros().await.map_err(|e| {
             let _ = self.blocked("exec-blocked-no-equity", intent_id, &e.to_string());
             GovernanceError::LimitBreached(vec![format!("patrimônio indisponível: {e}")])
         })?;
@@ -266,7 +283,7 @@ impl<'a, G: OrderGateway> GovernedExecutor<'a, G> {
             symbol: symbol.clone(),
             side,
             quantity,
-            current_position: position,
+            current_position: position.net_qty,
             day_pnl_micros: equity - day_start,
             orders_last_minute: self.store.sends_last_minute()?,
             now,
@@ -278,31 +295,48 @@ impl<'a, G: OrderGateway> GovernedExecutor<'a, G> {
         }
 
         // 5. checagem seca antes de enviar (intenção continua Approved)
-        if let Err(e) = self.gateway.check_market_order(&symbol, side_str, lots).await {
+        if let Err(e) = self.broker.check(&req).await {
             self.blocked("exec-check-failed", intent_id, &e.to_string())?;
             return Ok(ExecutionResult::Failed { intent_id: intent_id.to_string(), reason: e.to_string() });
         }
 
         // 6. envio único: marca atômica antes de chamar a corretora
         self.store.claim_for_send(intent_id, &symbol, side, quantity)?;
-        match self.gateway.send_market_order(&symbol, side_str, lots, intent_id).await {
-            Ok(v) => {
-                let broker_ref = v
-                    .pointer("/order")
-                    .and_then(|o| o.get("ticket").or_else(|| o.get("id")))
-                    .map(|t| t.as_str().map(str::to_string).unwrap_or_else(|| t.to_string()))
-                    .unwrap_or_else(|| v.to_string().chars().take(80).collect());
+        let engine = OrderEngine::new(self.store, self.broker);
+        let order = match engine.submit(&req, Some(intent_id)).await {
+            Ok(o) => o,
+            Err(e) => {
+                // falha antes de qualquer envio (ex.: banco); a ordem pode não
+                // existir, mas por segurança fica em dúvida e não reenvia
+                self.store.finish_send(intent_id, IntentStatus::Unknown, None)?;
+                self.store.audit_public("exec-unknown", &format!("{intent_id}: {e}"))?;
+                return Err(e);
+            }
+        };
+        let broker_ref = order.broker_id.clone().unwrap_or_else(|| order.client_id.clone());
+        match order.status {
+            OrderStatus::Rejected => {
+                let why = order.text.clone().unwrap_or_default();
+                self.store.finish_send(intent_id, IntentStatus::Rejected, None)?;
+                self.store.audit_public("exec-rejected", &format!("{intent_id}: {why}"))?;
+                Ok(ExecutionResult::Failed {
+                    intent_id: intent_id.to_string(),
+                    reason: format!("recusada pela corretora: {why}"),
+                })
+            }
+            OrderStatus::Unknown => {
+                let why = order.text.clone().unwrap_or_default();
+                self.store.finish_send(intent_id, IntentStatus::Unknown, None)?;
+                self.store.audit_public("exec-unknown", &format!("{intent_id}: {why}"))?;
+                Ok(ExecutionResult::Failed {
+                    intent_id: intent_id.to_string(),
+                    reason: format!("{why} (estado desconhecido: conferir na corretora, não reenviar)"),
+                })
+            }
+            _ => {
                 self.store.finish_send(intent_id, IntentStatus::Executed, Some(&broker_ref))?;
                 self.store.audit_public("exec-submitted", &format!("{intent_id}: {broker_ref}"))?;
                 Ok(ExecutionResult::Submitted { intent_id: intent_id.to_string(), broker_ref })
-            }
-            Err(e) => {
-                self.store.finish_send(intent_id, IntentStatus::Unknown, None)?;
-                self.store.audit_public("exec-unknown", &format!("{intent_id}: {e}"))?;
-                Ok(ExecutionResult::Failed {
-                    intent_id: intent_id.to_string(),
-                    reason: format!("{e} (estado desconhecido: conferir na corretora, não reenviar)"),
-                })
             }
         }
     }
@@ -332,13 +366,13 @@ pub struct TripReport {
 
 /// Aciona o kill switch: bloqueia primeiro (nada novo sai) e depois cancela
 /// todas as ordens abertas. O bloqueio vale mesmo se o cancelamento falhar.
-pub async fn trip_kill_switch<G: OrderGateway>(
+pub async fn trip_kill_switch<B: Broker + ?Sized>(
     store: &GovernanceStore,
-    gateway: &G,
+    broker: &B,
     reason: &str,
 ) -> Result<TripReport, GovernanceError> {
     store.kill_switch_block(reason)?;
-    match gateway.cancel_all_orders().await {
+    match OrderEngine::new(store, broker).cancel_all(None).await {
         Ok(n) => {
             store.audit_public("kill-switch-cancel-all", &n.to_string())?;
             Ok(TripReport { blocked: true, cancelled: Some(n), cancel_error: None })
@@ -354,6 +388,7 @@ pub async fn trip_kill_switch<G: OrderGateway>(
 mod tests {
     use super::*;
     use crate::governance::store::Role;
+    use crate::orders::GatewayBroker;
     use async_trait::async_trait;
     use chrono::TimeZone;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
@@ -431,6 +466,7 @@ mod tests {
 
     fn intent(id: &str, qty: i64) -> OrderIntent {
         OrderIntent {
+            spec: Default::default(),
             id: id.into(),
             proposal_id: format!("p-{id}"),
             symbol: "WDOF27".into(),
@@ -455,7 +491,8 @@ mod tests {
         let (store, intent) = setup();
         store.kill_switch_block("teste").unwrap();
         let gw = FakeGateway::ok();
-        let ex = GovernedExecutor::new(&store, &gw, limits());
+        let br = GatewayBroker::new(&gw);
+        let ex = GovernedExecutor::new(&store, &br, limits());
         let r = ex.execute_at(&intent.id, pregao()).await;
         assert!(matches!(r, Err(GovernanceError::KillSwitchOff)));
         assert_eq!(gw.sent(), 0);
@@ -465,7 +502,8 @@ mod tests {
     async fn fluxo_feliz_envia_uma_vez() {
         let (store, intent) = setup();
         let gw = FakeGateway::ok();
-        let ex = GovernedExecutor::new(&store, &gw, limits());
+        let br = GatewayBroker::new(&gw);
+        let ex = GovernedExecutor::new(&store, &br, limits());
         match ex.execute_at(&intent.id, pregao()).await.unwrap() {
             ExecutionResult::Submitted { broker_ref, .. } => assert_eq!(broker_ref, "12345"),
             other => panic!("{other:?}"),
@@ -483,7 +521,8 @@ mod tests {
     async fn erro_no_envio_vira_desconhecido_e_nao_reenvia() {
         let (store, intent) = setup();
         let gw = FakeGateway { send_ok: false, ..FakeGateway::ok() };
-        let ex = GovernedExecutor::new(&store, &gw, limits());
+        let br = GatewayBroker::new(&gw);
+        let ex = GovernedExecutor::new(&store, &br, limits());
         match ex.execute_at(&intent.id, pregao()).await.unwrap() {
             ExecutionResult::Failed { reason, .. } => assert!(reason.contains("desconhecido")),
             other => panic!("{other:?}"),
@@ -504,7 +543,8 @@ mod tests {
             Err(GovernanceError::AlreadySubmitted(_))
         ));
         let gw = FakeGateway::ok();
-        let ex = GovernedExecutor::new(&store, &gw, limits());
+        let br = GatewayBroker::new(&gw);
+        let ex = GovernedExecutor::new(&store, &br, limits());
         assert!(matches!(
             ex.execute_at(&intent.id, pregao()).await,
             Err(GovernanceError::AlreadySubmitted(_))
@@ -519,7 +559,8 @@ mod tests {
         let i = OrderIntent { status: IntentStatus::Draft, ..intent("oi-d", 1) };
         store.insert_intent(&i).unwrap();
         let gw = FakeGateway::ok();
-        let ex = GovernedExecutor::new(&store, &gw, limits());
+        let br = GatewayBroker::new(&gw);
+        let ex = GovernedExecutor::new(&store, &br, limits());
         let r = ex.execute_at(&i.id, pregao()).await;
         assert!(matches!(r, Err(GovernanceError::NotDraft(_))));
         assert_eq!(gw.sent(), 0);
@@ -530,7 +571,8 @@ mod tests {
         let (store, intent) = setup();
         let gw = FakeGateway::ok();
         gw.routing.store(false, Ordering::SeqCst);
-        let ex = GovernedExecutor::new(&store, &gw, limits());
+        let br = GatewayBroker::new(&gw);
+        let ex = GovernedExecutor::new(&store, &br, limits());
         assert!(matches!(ex.execute_at(&intent.id, pregao()).await, Err(GovernanceError::RoutingDown(_))));
         assert_eq!(gw.sent(), 0);
         // intenção continua Approved para enviar quando voltar
@@ -544,7 +586,8 @@ mod tests {
         let i = intent("oi-grande", 3);
         store.insert_intent(&i).unwrap();
         let gw = FakeGateway::ok();
-        let ex = GovernedExecutor::new(&store, &gw, limits());
+        let br = GatewayBroker::new(&gw);
+        let ex = GovernedExecutor::new(&store, &br, limits());
         match ex.execute_at(&i.id, pregao()).await {
             Err(GovernanceError::LimitBreached(r)) => assert!(r.iter().any(|x| x.contains("por ordem"))),
             other => panic!("{other:?}"),
@@ -557,7 +600,8 @@ mod tests {
         let (store, intent) = setup();
         let gw = FakeGateway::ok();
         gw.position.store(2, Ordering::SeqCst);
-        let ex = GovernedExecutor::new(&store, &gw, limits());
+        let br = GatewayBroker::new(&gw);
+        let ex = GovernedExecutor::new(&store, &br, limits());
         assert!(matches!(ex.execute_at(&intent.id, pregao()).await, Err(GovernanceError::LimitBreached(_))));
         assert_eq!(gw.sent(), 0);
     }
@@ -572,7 +616,8 @@ mod tests {
         store.insert_intent(&i).unwrap();
         let gw = FakeGateway::ok();
         gw.equity.store(99_400_000_000, Ordering::SeqCst); // -R$ 600
-        let ex = GovernedExecutor::new(&store, &gw, limits());
+        let br = GatewayBroker::new(&gw);
+        let ex = GovernedExecutor::new(&store, &br, limits());
         match ex.execute_at(&i.id, pregao()).await {
             Err(GovernanceError::LimitBreached(r)) => assert!(r.iter().any(|x| x.contains("perda do dia"))),
             other => panic!("{other:?}"),
@@ -589,7 +634,8 @@ mod tests {
         for n in 0..3 {
             let i = intent(&format!("oi-{n}"), 1);
             store.insert_intent(&i).unwrap();
-            let ex = GovernedExecutor::new(&store, &gw, l.clone());
+            let br = GatewayBroker::new(&gw);
+            let ex = GovernedExecutor::new(&store, &br, l.clone());
             let r = ex.execute_at(&i.id, pregao()).await;
             if n < 2 {
                 assert!(r.is_ok(), "{r:?}");
@@ -612,7 +658,8 @@ mod tests {
         let i = OrderIntent { symbol: "PETR4".into(), ..intent("oi-petr", 1) };
         store.insert_intent(&i).unwrap();
         let gw = FakeGateway::ok();
-        let ex = GovernedExecutor::new(&store, &gw, limits());
+        let br = GatewayBroker::new(&gw);
+        let ex = GovernedExecutor::new(&store, &br, limits());
         let sabado = chrono::Utc.with_ymd_and_hms(2026, 12, 12, 14, 0, 0).unwrap();
         match ex.execute_at(&i.id, sabado).await {
             Err(GovernanceError::LimitBreached(r)) => {
@@ -628,7 +675,8 @@ mod tests {
     async fn checagem_falha_vira_failed_auditable() {
         let (store, intent) = setup();
         let gw = FakeGateway { check_ok: false, ..FakeGateway::ok() };
-        let ex = GovernedExecutor::new(&store, &gw, limits());
+        let br = GatewayBroker::new(&gw);
+        let ex = GovernedExecutor::new(&store, &br, limits());
         match ex.execute_at(&intent.id, pregao()).await.unwrap() {
             ExecutionResult::Failed { reason, .. } => assert!(reason.contains("not permitted")),
             other => panic!("{other:?}"),
@@ -642,12 +690,13 @@ mod tests {
         let (store, intent) = setup();
         let gw = FakeGateway::ok();
         gw.open_orders.store(3, Ordering::SeqCst);
-        let rep = trip_kill_switch(&store, &gw, "operador").await.unwrap();
+        let rep = trip_kill_switch(&store, &GatewayBroker::new(&gw), "operador").await.unwrap();
         assert!(rep.blocked);
         assert_eq!(rep.cancelled, Some(3));
         assert!(!store.kill_switch_enabled().unwrap());
         // nada sai depois
-        let ex = GovernedExecutor::new(&store, &gw, limits());
+        let br = GatewayBroker::new(&gw);
+        let ex = GovernedExecutor::new(&store, &br, limits());
         assert!(matches!(ex.execute_at(&intent.id, pregao()).await, Err(GovernanceError::KillSwitchOff)));
         assert_eq!(gw.sent(), 0);
     }
@@ -660,7 +709,7 @@ mod tests {
         op.kill_switch_release().unwrap();
         let agent = GovernanceStore::open(&path, Role::Agent).unwrap();
         let gw = FakeGateway::ok();
-        trip_kill_switch(&agent, &gw, "agente").await.unwrap();
+        trip_kill_switch(&agent, &GatewayBroker::new(&gw), "agente").await.unwrap();
         assert!(matches!(agent.kill_switch_release(), Err(GovernanceError::OperatorOnly(_))));
         assert!(!op.kill_switch_enabled().unwrap());
         let _ = std::fs::remove_file(&path);

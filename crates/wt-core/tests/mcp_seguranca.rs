@@ -117,6 +117,7 @@ fn agente_nao_aprova_a_propria_proposta() {
     let agent = GovernanceStore::open(&db, Role::Agent).unwrap();
     let wf = GovernedWorkflow::new(&agent, RiskPolicy::default());
     let proposal = TradeProposal {
+        spec: Default::default(),
         id: "p-agente".into(),
         symbol: "WDOF27".into(),
         side: Side::Buy,

@@ -6,7 +6,7 @@
 //!
 //! Ferramentas:
 //!   leitura:   market.candles, market.ticks, market.book, account.info,
-//!              killswitch.get, trade.status
+//!              killswitch.get, trade.status, orders.list
 //!   operação:  trade.propose, trade.execute
 //!
 //! Regra de ouro: leitura irrestrita; execução sempre atrás de
@@ -29,6 +29,7 @@ use wt_core::governance::store::{GovernanceStore, Role};
 use wt_core::governance::types::*;
 use wt_core::governance::workflow::{GovernedWorkflow, Submission};
 use wt_core::instruments::InstrumentId;
+use wt_core::orders::{GatewayBroker, OrderSpec, OrderType};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
@@ -60,10 +61,15 @@ fn tools_list() -> Value {
                  "symbol":{"type":"string"},"side":{"type":"string","enum":["buy","sell"]},
                  "quantity":{"type":"integer","description":"centilotes (100 = 1 lote)"},
                  "ref_price_micros":{"type":"integer"},
+                 "order_type":{"type":"string","enum":["market","limit","stop_limit"],"description":"padrão market"},
+                 "limit_price_micros":{"type":"integer","description":"limit e stop_limit"},
+                 "stop_price_micros":{"type":"integer","description":"só stop_limit (disparo)"},
                  "rationale":{"type":"string"},"source":{"type":"string"}},
                "required":["symbol","side","quantity","ref_price_micros","rationale"]})),
         tool("trade.status", "Estado de uma intenção de ordem",
              json!({"type":"object","properties":{"intent_id":{"type":"string"}},"required":["intent_id"]})),
+        tool("orders.list", "Ordens na corretora como o núcleo as conhece (só leitura): estado, executado, preço médio",
+             json!({"type":"object","properties":{"limit":{"type":"integer","description":"padrão 50"}}})),
         tool("trade.execute", "Enviar intenção já aprovada pelo operador (kill switch, roteamento e limites checados no núcleo)",
              json!({"type":"object","properties":{"intent_id":{"type":"string"}},"required":["intent_id"]})),
     ]})
@@ -170,7 +176,17 @@ impl Server {
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("tp-{}", chrono::Utc::now().timestamp_millis()));
                 let side = if args["side"].as_str() == Some("sell") { Side::Sell } else { Side::Buy };
+                let order_type = args["order_type"].as_str().unwrap_or("market");
+                let Some(order_type) = OrderType::parse(order_type) else {
+                    return json!({ "status": "error", "error": format!("order_type {order_type} inválido (market, limit, stop_limit)") });
+                };
+                let spec = OrderSpec {
+                    order_type,
+                    limit_price_micros: args["limit_price_micros"].as_i64(),
+                    stop_price_micros: args["stop_price_micros"].as_i64(),
+                };
                 let proposal = TradeProposal {
+                    spec,
                     id,
                     symbol: args["symbol"].as_str().unwrap_or("").to_string(),
                     side,
@@ -199,16 +215,27 @@ impl Server {
             "trade.status" => {
                 let id = args["intent_id"].as_str().unwrap_or("");
                 match self.store.intent_status(id) {
-                    Ok(status) => json!({ "intent_id": id, "status": format!("{:?}", status) }),
+                    Ok(status) => {
+                        let order = self.store.order_get(id).ok().flatten();
+                        json!({ "intent_id": id, "status": format!("{:?}", status), "order": order })
+                    }
                     Err(e) => json!({ "error": e.to_string() }),
                 }
             }
             "trade.execute" => {
                 let id = args["intent_id"].as_str().unwrap_or("");
                 let gw = Mt5OrderGateway::new(self.connector.clone());
-                let ex = GovernedExecutor::new(&self.store, &gw, self.limits.clone());
+                let br = GatewayBroker::new(&gw);
+                let ex = GovernedExecutor::new(&self.store, &br, self.limits.clone());
                 match ex.execute(id).await {
                     Ok(res) => serde_json::to_value(res).unwrap_or(json!({})),
+                    Err(e) => json!({ "error": e.to_string() }),
+                }
+            }
+            "orders.list" => {
+                let limit = args["limit"].as_i64().unwrap_or(50).clamp(1, 500);
+                match self.store.orders_recent(limit) {
+                    Ok(list) => json!({ "orders": list }),
                     Err(e) => json!({ "error": e.to_string() }),
                 }
             }
