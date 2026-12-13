@@ -22,7 +22,8 @@ chk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(chk)
 
 
-def gerar_zip(pasta: Path, n=40_000, semente=3, qtd_extra=None, pular_id=None) -> Path:
+def gerar_zip(pasta: Path, n=40_000, semente=3, qtd_extra=None, pular_id=None,
+              qtd_valor=50 * 100_000_000) -> Path:
     random.seed(semente)
     linhas, tid, t, preco = [], 5_000_000, 1_765_497_600_000_000, 9_000_000
     while len(linhas) < n:
@@ -36,7 +37,7 @@ def gerar_zip(pasta: Path, n=40_000, semente=3, qtd_extra=None, pular_id=None) -
                 preco += -1 if vende else 1
             q = random.choice([1000, 5000, 20_000, 100_000]) * (40 if random.random() < 0.03 else 1)
             if qtd_extra and len(linhas) == qtd_extra:
-                q = 50 * 100_000_000  # 50 BTC: acima do limite u32 em satoshi
+                q = qtd_valor  # padrão 50 BTC: acima de u32 em satoshi
             linhas.append(f"{tid},{preco // 100}.{preco % 100:02d},{q / 1e8:.8f},0,{t},"
                           f"{'true' if vende else 'false'},true")
         preco += random.choice([-40, -5, 0, 0, 5, 40])
@@ -119,7 +120,26 @@ def main() -> int:
         (tmp / "q").mkdir()
         z2 = gerar_zip(tmp / "q", qtd_extra=25_000)
         rc, rel = rodar(z2, tmp / "q-out")
-        caso("quantidade acima do limite: corta a fita e avisa",
+        caso("negócio de 50 BTC (acima de u32 satoshi) entra inteiro, sem corte",
+             rc == 0 and rel["veredito"] == "PASS" and not rel["corte"] and not rel["quarentena"]
+             and rel["negocios"] >= 40_000, (rel["veredito"], rel["corte"], rel["negocios"]))
+        caso("varredura de limiares e rajadas sem referência fora da tabela",
+             len(rel["varredura_limiares_tendencia"]) == 25
+             and not any(k.startswith("sem_referencia") for k in rel["depois_de_cada_tipo"])
+             and sum(rel["sem_referencia_fora_da_tabela"].values()) > 0)
+        regra = rel["params"]
+        base = next(v for v in rel["varredura_limiares_tendencia"]
+                    if v["trend_min_score"] == regra["trend_min_score"]
+                    and v["trend_move_ticks"] == regra["trend_move_ticks"])
+        n_q = rel["quadros"]
+        caso("varredura no limiar atual bate com a contagem dos estados",
+             all(abs(base["pct"].get(e, 0) - round(100 * c / n_q, 1)) < 0.05
+                 for e, c in rel["estados_contagem"].items()), base)
+
+        (tmp / "q2").mkdir()
+        z2 = gerar_zip(tmp / "q2", qtd_extra=25_000, qtd_valor=21_000_001 * 100_000_000)
+        rc, rel = rodar(z2, tmp / "q2-out")
+        caso("quantidade acima do teto de sanidade: corta a fita e avisa",
              rc == 0 and rel["veredito"] == "PASS_COM_NOTAS" and rel["corte"] == "negócio em quarentena"
              and rel["quarentena"] and rel["negocios"] == 25_000, (rel["veredito"], rel["corte"], rel["negocios"]))
 

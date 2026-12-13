@@ -33,7 +33,9 @@ pub const SATS_PER_BTC: i64 = 100_000_000;
 /// Tick do BTCUSDT à vista: 0,01 USDT, em milionésimos.
 pub const BTCUSDT_TICK_MICROS: i64 = 10_000;
 /// Limite do campo `quantity` do motor (`u32`), em satoshi.
-pub const MAX_QTY_SATS: u32 = u32::MAX;
+/// Teto de sanidade por negócio: 21 milhões de BTC (oferta total) em
+/// satoshi. Acima disso o dado é inválido com certeza.
+pub const MAX_QTY_SATS: u64 = 21_000_000 * 100_000_000;
 
 /// Um quadro cru, como veio do barramento de gravação.
 /// `raw` aceita o texto exato do quadro (string) ou o objeto já embutido.
@@ -97,7 +99,7 @@ pub struct NormalizedTrade {
     pub time_ms: i64,
     pub received_ms: i64,
     pub price_micros: i64,
-    pub quantity_sats: u32,
+    pub quantity_sats: u64,
     pub aggressor: Aggressor,
 }
 
@@ -178,7 +180,7 @@ pub enum LineOutcome {
 struct Signature {
     time: i64,
     price: i64,
-    qty: u32,
+    qty: u64,
     side: Aggressor,
 }
 
@@ -315,7 +317,7 @@ impl Normalizer {
             return self.quarantine(
                 line_no,
                 Reason::QuantidadeAcimaDoLimite,
-                format!("q={qty_s} acima de u32 satoshi"),
+                format!("q={qty_s} acima do teto de sanidade"),
             );
         }
         let aggressor = match m {
@@ -323,7 +325,7 @@ impl Normalizer {
             Some(false) => Aggressor::Buy,  // comprador é taker -> comprador agressor
             None => Aggressor::Unknown,
         };
-        let sig = Signature { time: trade_ms, price: price_micros, qty: qty as u32, side: aggressor };
+        let sig = Signature { time: trade_ms, price: price_micros, qty: qty as u64, side: aggressor };
         if let Some(prev) = self.seen.get(&t) {
             if *prev != sig {
                 return self.quarantine(line_no, Reason::IdConflitante, format!("id={t} com dados diferentes"));
@@ -335,7 +337,7 @@ impl Normalizer {
                 time_ms: trade_ms,
                 received_ms: event_ms,
                 price_micros,
-                quantity_sats: qty as u32,
+                quantity_sats: qty as u64,
                 aggressor,
             });
         }
@@ -375,7 +377,7 @@ impl Normalizer {
             time_ms: trade_ms,
             received_ms: event_ms,
             price_micros,
-            quantity_sats: qty as u32,
+            quantity_sats: qty as u64,
             aggressor,
         };
         let mut gap_after = None;
@@ -512,6 +514,20 @@ mod testes {
         // Precisão real além de milionésimos: quarentena, sem inventar valor.
         let o = n.push_line(2, &raw(2, 6_000, 6_000, "47696.09512345", "0.001", Some(false)));
         assert!(matches!(o, LineOutcome::Quarantined(_)));
+    }
+
+    #[test]
+    fn negocio_acima_de_42_95_btc_entra_inteiro() {
+        // O dia 2026-12-12 teve negócios acima de u32 satoshi; eles entram
+        // inteiros, sem cortar a fita nem truncar a quantidade.
+        let mut n = Normalizer::new(opts());
+        let o = n.push_line(1, &raw(1, 5_000, 5_000, "90000.00", "57.12345678", Some(true)));
+        match o {
+            LineOutcome::Emitted { trade, .. } => assert_eq!(trade.quantity_sats, 5_712_345_678),
+            _ => panic!("esperava emitido"),
+        }
+        let o = n.push_line(2, &raw(2, 5_001, 5_001, "90000.00", "21000000.00000001", Some(true)));
+        assert!(matches!(o, LineOutcome::Quarantined(_)), "acima da oferta total de BTC");
     }
 
     #[test]

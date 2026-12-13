@@ -40,7 +40,7 @@ impl Fita {
     fn new() -> Self {
         Self { l: leitor(), seq: 0 }
     }
-    fn t(&mut self, time: i64, ticks: i64, qty: u32, side: Aggressor) -> Outcome {
+    fn t(&mut self, time: i64, ticks: i64, qty: u64, side: Aggressor) -> Outcome {
         self.seq += 1;
         self.l
             .push(Trade {
@@ -366,7 +366,7 @@ fn pontuacao_segue_a_formula_inteira() {
     for i in 0..400 {
         x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         let side = if (x >> 33) % 3 == 0 { Sell } else { Buy };
-        let q = 1 + ((x >> 40) % 9) as u32;
+        let q = 1 + ((x >> 40) % 9) as u64;
         preco += ((x >> 20) % 3) as i64 - 1;
         f.t(1_000 + i * 700, preco, q, side);
     }
@@ -406,7 +406,7 @@ fn rajadas_cobrem_exatamente_o_volume_identificado() {
             t += ((x >> 10) % 400) as i64;
         }
         preco += ((x >> 20) % 3) as i64 - 1;
-        f.t(t, preco, 1 + ((x >> 40) % 5) as u32, side);
+        f.t(t, preco, 1 + ((x >> 40) % 5) as u64, side);
     }
     let s = f.l.snapshot(t).unwrap().unwrap();
     for (k, fw) in s.fluxo.windows.iter().enumerate() {
@@ -433,4 +433,14 @@ fn replay_repetido_da_o_mesmo_resultado() {
         out
     };
     assert_eq!(run(), run());
+}
+
+#[test]
+fn negocio_acima_de_u32_satoshi_conta_inteiro() {
+    // 57 BTC em satoshi não cabe em u32: o saldo e a rajada levam o valor todo.
+    let mut f = Fita::new();
+    let grande: u64 = 5_712_345_678;
+    f.t(1_000, 0, grande, Buy);
+    let q = f.l.snapshot(1_000).unwrap().unwrap();
+    assert_eq!(q.rajada_aberta.map(|r| r.quantidade), Some(grande));
 }
