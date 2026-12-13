@@ -105,6 +105,17 @@
   /* footprint: estilo GLOBAL (fora do @media estreito): largura toda,
      preço e tempo fixos na rolagem, C/V distinguíveis sem cor */
   #sec-foot { grid-column: 1 / -1; min-height: 340px; padding: 8px 12px; }
+  /* r29: mesa de operação (candles + Super DOM na segunda linha) e layouts */
+  main.operacao { grid-template-rows: minmax(0, 0.7fr) minmax(0, 1.6fr); }
+  .linha2.graficos.operacao { grid-template-columns: 1.7fr 1fr; }
+  .linha2.operacao #sec-volliq, .linha2.operacao #sec-perfil { display: none; }
+  .linha2.operacao #sec-dom { grid-column: auto; } /* ao lado dos candles, não embaixo */
+  .linha2.operacao .dom-wrap { max-height: calc(100% - 70px); }
+  #det-layout { position: relative; }
+  #det-layout summary { cursor: pointer; }
+  #det-layout .layout-menu { position: absolute; z-index: 30; top: 22px; left: 0; width: 360px;
+    background: var(--panel); border: 1px solid var(--line); padding: 8px; display: grid; gap: 6px; }
+  #det-layout .layout-menu label { margin-right: 8px; }
   /* visões de largura inteira na segunda linha (não espremer numa coluna) */
   #sec-dom, #sec-repouso, #sec-bt { grid-column: 1 / -1; }
   #sec-foot h2 { font-size: 13px; color: var(--dim); margin: 4px 0 8px; }
@@ -227,6 +238,7 @@
           title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
   <button id="btn-tab" class="primary">tabelas</button>
   <button id="btn-graf">gráficos</button>
+  <button id="btn-op" title="mesa de operação: candles com marcas e mapa de calor ao lado do Super DOM; só leitura, sem ordens">operação</button>
   <button id="btn-foot" title="volume executado por preço dentro da vela; lado desconhecido separado; com zoom/arrasto, a grade sincroniza com o recorte dos gráficos">footprint</button>
   <button id="btn-dom" title="Super DOM com fluxo: repouso por preço, variação em 10 s, agressão em 60 s e marcas de rajada; só leitura, sem ordens">DOM</button>
   <button id="btn-bt" title="testa uma estratégia de fluxo na gravação carregada com a corretora simulada; não envia ordem, não é previsão">backtest</button>
@@ -234,6 +246,23 @@
   <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
   <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores">+</button>
   <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações">voltar ao mais recente</button>
+  <details id="det-layout" class="chip">
+    <summary title="escolhe os painéis de cima e guarda a arrumação da tela neste computador">layout</summary>
+    <div class="layout-menu">
+      <div>painéis de cima:
+        <label><input type="checkbox" data-p="livro" checked> livro</label>
+        <label><input type="checkbox" data-p="fita" checked> fita</label>
+        <label><input type="checkbox" data-p="agressao" checked> agressão</label>
+        <label><input type="checkbox" data-p="alertas" checked> alertas</label>
+      </div>
+      <div>layouts: <select id="sel-layout"></select>
+        <button id="btn-layout-usar">usar</button>
+        <button id="btn-layout-apagar" title="apaga o layout guardado (os prontos não se apagam)">apagar</button></div>
+      <div><input type="text" id="inp-layout" placeholder="nome do layout" maxlength="40">
+        <button id="btn-layout-salvar">guardar o atual</button></div>
+      <div class="ag-nota">Guarda visão, período, marcas, mapa de calor, agrupamento do DOM e painéis. Fica só neste computador. A tela abre no último layout usado.</div>
+    </div>
+  </details>
   <span class="chip" id="alerta-chip" title="alertas de fluxo da sessão; leitura do que já aconteceu, não sinal de entrada">alertas: —</span>
   <button id="btn-som" title="toca um aviso curto a cada alerta novo (desligado por padrão)">som: não</button>
   <span class="chip" id="zoom-chip" title="janela temporal exibida nos gráficos; o motor não é afetado por zoom/pan"></span>
@@ -243,7 +272,7 @@
   <ul id="motivos"></ul>
 </div>
 <main id="painel" style="display:none">
-  <section>
+  <section id="sec-livro">
     <h2>livro de ofertas — BTCUSDT spot (preço USDT · qty BTC)</h2>
     <table id="livro"></table>
   </section>
@@ -744,10 +773,10 @@ async function atualizar() {
       .sort((a, b) => b.tot_sats - a.tot_sats).slice(0, 10)
       .map(p => `<tr><td>${p.preco}</td><td>${p.vol_btc}</td><td>${p.compra_btc}</td><td>${p.venda_btc}</td></tr>`).join("");
     e_ultimo = e;
-    if (visao === "graficos") renderGraficos(e);
+    if (vendoGraficos()) renderGraficos(e);
     if (visao === "footprint") renderFoot(e);
     if (visao === "repouso") renderRepouso(e);
-    if (visao === "dom") renderDom(e.dom);
+    if (vendoDom()) renderDom(e.dom);
     reconciliaTooltip(e);
   } catch (err) { /* janela fechando */ }
 }
@@ -853,6 +882,9 @@ function renderDom(d) {
 
 // ---- gráficos (SVG inline; mesmo motor, só dados já processados) ----
 let visao = "tabelas";
+// r29: a mesa de operação mostra os gráficos e o Super DOM juntos
+const vendoGraficos = () => visao === "graficos" || visao === "operacao";
+const vendoDom = () => visao === "dom" || visao === "operacao";
 let e_ultimo = null;
 let rodape_modo = "";
 
@@ -971,7 +1003,7 @@ function zoomPor(f) {
   view = [c - span / 2, c + span / 2];
   clampView(L);
   esconderTooltip();
-  if (visao === "graficos") renderGraficos(e);
+  if (vendoGraficos()) renderGraficos(e);
   atualizaZoomChip();
 }
 function deslocarPor(ms) {
@@ -981,13 +1013,13 @@ function deslocarPor(ms) {
   view = [tr[0] + ms, tr[1] + ms];
   clampView(L);
   esconderTooltip();
-  if (visao === "graficos") renderGraficos(e);
+  if (vendoGraficos()) renderGraficos(e);
   atualizaZoomChip();
 }
 function irAoFim() {
   view = null;
   esconderTooltip();
-  if (visao === "graficos" && e_ultimo) renderGraficos(e_ultimo);
+  if (vendoGraficos() && e_ultimo) renderGraficos(e_ultimo);
   atualizaZoomChip();
 }
 function atualizaZoomChip() {
@@ -1206,10 +1238,18 @@ function setVisao(v) {
   visao = v;
   esconderTooltip(); // troca de modo: a dica não sobrevive ao modo
   $("linha2-tabelas").style.display = v === "tabelas" ? "grid" : "none";
-  $("linha2-graficos").style.display = v === "graficos" ? "grid" : "none";
+  const op = v === "operacao";
+  $("linha2-graficos").style.display = v === "graficos" || op ? "grid" : "none";
+  $("linha2-graficos").classList.toggle("operacao", op);
+  $("painel").classList.toggle("operacao", op);
+  // o Super DOM entra na linha dos gráficos na mesa de operação e volta
+  // para o lugar dele nas outras visões
+  if (op && $("sec-dom").parentNode !== $("linha2-graficos")) $("linha2-graficos").appendChild($("sec-dom"));
+  if (!op && $("sec-dom").parentNode === $("linha2-graficos")) $("painel").insertBefore($("sec-dom"), $("sec-bt"));
+  $("btn-op").className = op ? "primary" : "";
   $("sec-foot").style.display = v === "footprint" ? "block" : "none";
   $("sec-repouso").style.display = v === "repouso" ? "block" : "none";
-  $("sec-dom").style.display = v === "dom" ? "block" : "none";
+  $("sec-dom").style.display = v === "dom" || op ? "block" : "none";
   $("sec-bt").style.display = v === "bt" ? "block" : "none";
   $("btn-bt").className = v === "bt" ? "primary" : "";
   $("btn-dom").className = v === "dom" ? "primary" : "";
@@ -1218,7 +1258,7 @@ function setVisao(v) {
   $("btn-foot").className = v === "footprint" ? "primary" : "";
   $("btn-repouso").className = v === "repouso" ? "primary" : "";
   if (e_ultimo) {
-    if (visao === "graficos") { renderGraficos(e_ultimo); atualizaZoomChip(); }
+    if (vendoGraficos()) { renderGraficos(e_ultimo); atualizaZoomChip(); }
     if (visao === "footprint") {
       // primeiro pinta com o último estado; em seguida pede o estado já
       // recortado (mesma rotina de polling, sem caminho paralelo)
@@ -1226,7 +1266,7 @@ function setVisao(v) {
       atualizar();
     }
     if (visao === "repouso") { renderRepouso(e_ultimo); atualizar(); }
-    if (visao === "dom") renderDom(e_ultimo.dom);
+    if (vendoDom()) renderDom(e_ultimo.dom);
   }
 }
 $("sel-periodo").onchange = async () => {
@@ -1248,7 +1288,7 @@ $("sel-dom-passo").onchange = async () => {
 $("btn-marcas").onclick = () => {
   marcas_on = !marcas_on;
   $("btn-marcas").classList.toggle("primary", marcas_on);
-  if (e_ultimo && visao === "graficos") renderGraficos(e_ultimo);
+  if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
 };
 $("btn-calor").onclick = async () => {
   calor_on = !calor_on;
@@ -1350,7 +1390,7 @@ $("btn-bt-rodar").onclick = async () => {
   $("btn-bt-rodar").disabled = false;
   renderBacktest(bt_res);
 };
-$("bt-no-grafico").onchange = () => { if (e_ultimo && visao === "graficos") renderGraficos(e_ultimo); };
+$("bt-no-grafico").onchange = () => { if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo); };
 // execuções do backtest no gráfico de candles (mesmo eixo: recepção local)
 function btExecSvg(X, Y, t0, t1) {
   if (!bt_res || bt_res.estado !== "ok" || !$("bt-no-grafico").checked) return "";
@@ -1366,6 +1406,112 @@ function btExecSvg(X, Y, t0, t1) {
   return s;
 }
 $("btn-graf").onclick = () => setVisao("graficos");
+$("btn-op").onclick = () => setVisao("operacao");
+// ---- r29: layouts (painéis de cima + arrumação da tela), guardados só
+// neste computador. Nada aqui muda o motor: só o que a tela mostra.
+const VISOES = ["tabelas", "graficos", "operacao", "footprint", "dom", "bt", "repouso"];
+const PAINEIS = { livro: "sec-livro", fita: "sec-fita", agressao: "sec-agressao", alertas: "sec-alertas" };
+const PESO_PAINEL = { livro: "1fr", fita: "1fr", agressao: "1.15fr", alertas: "0.85fr" };
+const LAYOUTS_PRONTOS = {
+  "pronto: leitura completa": { visao: "graficos", paineis: { livro: true, fita: true, agressao: true, alertas: true } },
+  "pronto: mesa de operação": { visao: "operacao", marcas: true, calor: true,
+                                paineis: { livro: false, fita: true, agressao: true, alertas: true } },
+  "pronto: DOM e fita": { visao: "dom", paineis: { livro: false, fita: true, agressao: false, alertas: true } },
+};
+const CHAVE_LAYOUTS = "wt-mesa.layouts", CHAVE_ULTIMO = "wt-mesa.layout-ultimo";
+let paineis = { livro: true, fita: true, agressao: true, alertas: true };
+function aplicarPaineis() {
+  const vis = Object.keys(PAINEIS).filter(k => paineis[k]);
+  for (const k in PAINEIS) $(PAINEIS[k]).style.display = paineis[k] ? "" : "none";
+  const main = $("painel");
+  // janela estreita: a regra de tela estreita empilha tudo numa coluna
+  const largo = window.innerWidth > 1100;
+  main.style.gridTemplateColumns = largo && vis.length ? vis.map(k => PESO_PAINEL[k]).join(" ") : "";
+  main.style.gridTemplateRows = largo && !vis.length ? "minmax(0, 1fr)" : "";
+  document.querySelectorAll("#det-layout input[data-p]").forEach(c => { c.checked = !!paineis[c.dataset.p]; });
+}
+document.querySelectorAll("#det-layout input[data-p]").forEach(c => {
+  c.onchange = () => { paineis[c.dataset.p] = c.checked; aplicarPaineis(); if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo); };
+});
+window.addEventListener("resize", aplicarPaineis);
+function lerJson(chave, padrao) {
+  try { const v = JSON.parse(localStorage.getItem(chave) || "null"); return v == null ? padrao : v; }
+  catch (e) { return padrao; }
+}
+function guardarJson(chave, v) {
+  try { localStorage.setItem(chave, JSON.stringify(v)); } catch (e) { /* sem armazenamento: só não guarda */ }
+}
+function layoutAtual() {
+  return { visao, periodo: Number($("sel-periodo").value), marcas: marcas_on, calor: calor_on,
+           dom_passo: Number($("sel-dom-passo").value), paineis: { ...paineis } };
+}
+// confere cada campo; o que não for válido fica como está
+function limparLayout(l) {
+  if (!l || typeof l !== "object") return null;
+  const ok = {};
+  if (VISOES.includes(l.visao)) ok.visao = l.visao;
+  if ([1000, 5000, 15000, 60000, 300000].includes(l.periodo)) ok.periodo = l.periodo;
+  if (typeof l.marcas === "boolean") ok.marcas = l.marcas;
+  if (typeof l.calor === "boolean") ok.calor = l.calor;
+  if ([1, 10, 100, 1000].includes(l.dom_passo)) ok.dom_passo = l.dom_passo;
+  if (l.paineis && typeof l.paineis === "object") {
+    ok.paineis = {};
+    for (const k in PAINEIS) if (typeof l.paineis[k] === "boolean") ok.paineis[k] = l.paineis[k];
+  }
+  return ok;
+}
+async function aplicarLayout(bruto) {
+  const l = limparLayout(bruto);
+  if (!l) return;
+  if (l.paineis) { paineis = { ...paineis, ...l.paineis }; aplicarPaineis(); }
+  if (l.marcas !== undefined && l.marcas !== marcas_on) $("btn-marcas").onclick();
+  if (l.calor !== undefined && l.calor !== calor_on) await $("btn-calor").onclick();
+  if (l.periodo && String(l.periodo) !== $("sel-periodo").value) {
+    $("sel-periodo").value = String(l.periodo);
+    await $("sel-periodo").onchange();
+  }
+  if (l.dom_passo && String(l.dom_passo) !== $("sel-dom-passo").value) {
+    $("sel-dom-passo").value = String(l.dom_passo);
+    await $("sel-dom-passo").onchange();
+  }
+  if (l.visao) setVisao(l.visao);
+}
+function listarLayouts() {
+  const sel = $("sel-layout"), guardados = lerJson(CHAVE_LAYOUTS, {});
+  const nomes = [...Object.keys(LAYOUTS_PRONTOS), ...Object.keys(guardados).sort()];
+  sel.innerHTML = nomes.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+}
+$("btn-layout-usar").onclick = async () => {
+  const n = $("sel-layout").value;
+  await aplicarLayout(LAYOUTS_PRONTOS[n] || lerJson(CHAVE_LAYOUTS, {})[n]);
+};
+$("btn-layout-salvar").onclick = () => {
+  const n = $("inp-layout").value.trim().slice(0, 40);
+  if (!n || LAYOUTS_PRONTOS[n]) return;
+  const g = lerJson(CHAVE_LAYOUTS, {});
+  g[n] = layoutAtual();
+  guardarJson(CHAVE_LAYOUTS, g);
+  listarLayouts();
+  $("sel-layout").value = n;
+  $("inp-layout").value = "";
+};
+$("btn-layout-apagar").onclick = () => {
+  const n = $("sel-layout").value, g = lerJson(CHAVE_LAYOUTS, {});
+  if (!(n in g)) return;
+  delete g[n];
+  guardarJson(CHAVE_LAYOUTS, g);
+  listarLayouts();
+};
+// o último layout usado é guardado sozinho (só quando muda)
+let ultimo_guardado = "";
+let layout_restaurado = false; // não sobrescrever o último antes de restaurá-lo
+setInterval(() => {
+  if (!layout_restaurado) return;
+  const t = JSON.stringify(layoutAtual());
+  if (t !== ultimo_guardado) { ultimo_guardado = t; guardarJson(CHAVE_ULTIMO, layoutAtual()); }
+}, 2000);
+listarLayouts();
+aplicarPaineis();
 $("btn-foot").onclick = () => setVisao("footprint");
 $("btn-repouso").onclick = () => setVisao("repouso");
 $("btn-zoom+").onclick = () => zoomPor(0.5); // + aproxima
@@ -1395,7 +1541,7 @@ function ligarNavegacao(id, W, PL, PR) {
     const span = Math.min(Math.max(half * 2, L.per), L.t1 - L.t0);
     view = [t - span * frac, t + span * (1 - frac)];
     clampView(L);
-    if (visao === "graficos") renderGraficos(e);
+    if (vendoGraficos()) renderGraficos(e);
     atualizaZoomChip();
   }, { passive: false });
   let arrasto = null;
@@ -1416,7 +1562,7 @@ function ligarNavegacao(id, W, PL, PR) {
     view = [arrasto.v[0] - ms, arrasto.v[1] - ms];
     const L = limitesGraficos(e_ultimo);
     if (L) clampView(L);
-    if (visao === "graficos") renderGraficos(e_ultimo);
+    if (vendoGraficos()) renderGraficos(e_ultimo);
     atualizaZoomChip();
   });
   addEventListener("mouseup", () => { arrasto = null; });
@@ -1698,6 +1844,9 @@ setInterval(atualizar, 150);
         catch (err) { /* já ativa: nada a fazer */ }
       }
     };
+    // r29: sem visão pedida na linha de comando, volta ao último layout
+    if (!cfg || !cfg.visao) await aplicarLayout(lerJson(CHAVE_ULTIMO, null));
+    layout_restaurado = true;
     if (cfg && cfg.visao === "repouso") {
       setVisao("repouso");
     } else if (cfg && (cfg.visao === "graficos" || cfg.visao === "footprint")) {
