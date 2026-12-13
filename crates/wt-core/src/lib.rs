@@ -12,6 +12,7 @@ pub mod governance;
 pub mod instruments;
 pub mod model;
 pub mod orders;
+pub mod backtest;
 pub mod datasource;
 pub mod replay_livro;
 
