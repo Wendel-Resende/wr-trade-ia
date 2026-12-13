@@ -90,10 +90,29 @@ A mesa (`wt-mesa`) mostra a leitura num painel à direita da fita e num item do 
 - **Sem tela:** `wt_mesa verificar --pasta P --pontos L1,L2` traz o bloco `agressao` em cada ponto, só com o que já foi processado até a linha.
 - Reenvio exato de negócio fica fora da leitura, como já fica fora do saldo.
 
+## Absorção cruzada com o livro (r22)
+
+A leitura da sessão agora mora em `wt-core` (`agressao::sessao::LeituraSessao`), e a mesa só a alimenta. Para cada rajada `absorvida` ou `iniciativa` já resolvida, a leitura olha o lado passivo do livro no preço final da rajada:
+
+- **antes**: ordens em repouso naquele preço no momento do primeiro negócio da rajada nesse preço;
+- **executado**: soma dos negócios do mesmo lado nesse preço, do início da rajada até o fim do horizonte;
+- **depois**: ordens em repouso naquele preço quando a rajada é resolvida.
+
+| leitura | regra |
+|---|---|
+| `parede` | havia repouso antes, sobrou repouso depois e o executado coube no que estava visível |
+| `reposicao` | sobrou repouso depois, mas o executado passou do que estava visível (alguém repôs) |
+| `nivel_consumido` | depois não há mais repouso naquele preço |
+| `sem_livro` | livro inválido, lado vazio ou preço fora da faixa conhecida do livro |
+
+`Livro::repouso_em` devolve `None` (não `0`) quando o preço está além do pior nível conhecido, para não confundir "não sei" com "acabou". O estado ganha `absorvidas_por_livro` e cada rajada ganha o campo `livro`; a mesa mostra a coluna "livro no preço" e a linha "absorvidas pelo livro".
+
+Limites desta parte: livro e negócios chegam em canais separados da Binance, então o "antes" pode estar alguns milissegundos atrasado ou adiantado em relação ao negócio. `reposicao` também aparece quando ordens ocultas ou icebergs executam. Continua sendo hipótese descritiva, não sinal.
+
 ## Limites
 
 1. Rajada não é ordem original. Na B3 (ProfitDLL) o agrupamento por milissegundo tem outro significado e precisa ser conferido com a fita autorizada.
-2. Absorção sem livro é hipótese. O próximo passo natural é cruzar com as ordens em repouso por preço que a mesa já grava (`repouso`).
+2. Absorção é hipótese. O cruzamento com o livro (r22) mostra se havia parede, reposição ou nível consumido, mas não prova intenção de quem estava parado.
 3. Correção de negócio (`TradeCorrection`) ou perda (`FeedGap`) exige `disconnect()` e reconstrução a partir de fita íntegra, como no motor.
 4. Já aparece na mesa; ainda não no MCP.
 5. Resultado de cripto não valida WIN nem WDO.

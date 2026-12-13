@@ -228,11 +228,13 @@
     <h3>rajadas relevantes (mais recente em cima)</h3>
     <table class="ag">
       <thead><tr><th class="txt">hora bolsa</th><th class="txt">lado</th><th class="txt">tipo</th>
-        <th>qty BTC</th><th>preço</th><th>preços</th><th class="txt">depois de 5 s</th></tr></thead>
+        <th>qty BTC</th><th>preço</th><th>preços</th><th class="txt">depois de 5 s</th><th class="txt">livro no preço</th></tr></thead>
       <tbody id="ag-rajadas"></tbody>
     </table>
     <h3>contagem do trecho (rajadas compra / venda)</h3>
     <div id="ag-contagem" class="chip">—</div>
+    <h3>absorvidas pelo livro (compra / venda)</h3>
+    <div id="ag-livro" class="chip">—</div>
     <div class="ag-nota" id="ag-nota">Leitura descritiva do fluxo. Absorção é hipótese (agressão grande sem o preço seguir). Não é previsão nem recomendação.</div>
   </section>
   <div id="linha2-tabelas" class="linha2">
@@ -350,7 +352,15 @@ const AG_TXT = {
   poucas_rajadas: "poucas rajadas", iniciativa: "iniciativa", absorvida: "absorvida",
   varredura: "varredura", comum: "comum", sem_referencia: "sem referência",
   avancou: "seguiu", parou: "parou", voltou: "voltou",
+  parede: "parede visível", reposicao: "reposição", nivel_consumido: "nível consumido",
+  sem_livro: "sem livro",
 };
+function agLivro(l) {
+  if (!l) return "—";
+  const t = AG_TXT[l.leitura] || l.leitura;
+  if (l.leitura === "sem_livro") return t;
+  return `${t} (${agSats(l.repouso_antes_sats)} → ${agSats(l.repouso_depois_sats)}, executou ${agSats(l.executado_sats)})`;
+}
 function agSats(s) {
   if (s === null || s === undefined) return "—";
   const neg = s < 0; let a = Math.abs(s);
@@ -404,8 +414,12 @@ function renderAgressao(a) {
       <td class="txt">${AG_TXT[r.tipo] || r.tipo || "—"}</td><td>${agSats(r.quantidade_sats)}</td>
       <td>${agPreco(r.preco_final_micros)}</td><td>${r.precos}</td>
       <td class="txt">${AG_TXT[r.desfecho] || "—"}${r.movimento_final_passos === null ? ""
-        : ` (${(r.movimento_final_passos / 100).toFixed(2)})`}</td></tr>`;
-  }).join("") || `<tr><td class="txt" colspan="7">nenhuma rajada grande ou varredura ainda</td></tr>`;
+        : ` (${(r.movimento_final_passos / 100).toFixed(2)})`}</td>
+      <td class="txt">${agLivro(r.livro)}</td></tr>`;
+  }).join("") || `<tr><td class="txt" colspan="8">nenhuma rajada grande ou varredura ainda</td></tr>`;
+  const pl = a.absorvidas_por_livro;
+  $("ag-livro").innerHTML = pl ? ["parede", "reposicao", "nivel_consumido", "sem_livro"].map(k =>
+    `${AG_TXT[k]} <b>${pl[k].compra} / ${pl[k].venda}</b>`).join(" · ") : "—";
   const c = a.contagem || {};
   $("ag-contagem").innerHTML = ["iniciativa", "absorvida", "varredura", "comum", "sem_referencia"]
     .filter(k => c[k]).map(k =>

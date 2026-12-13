@@ -608,5 +608,7 @@ impl Leitor {
     }
 }
 
+pub mod sessao;
+
 #[cfg(test)]
 mod tests;

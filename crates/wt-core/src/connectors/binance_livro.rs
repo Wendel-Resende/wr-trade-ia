@@ -330,6 +330,24 @@ impl Livro {
     pub fn niveis(&self) -> (usize, usize) {
         (self.bids.len(), self.asks.len())
     }
+
+    /// Quantidade em repouso num preço de um lado (`compra` = bids).
+    /// `None` quando o livro não está válido, o lado está vazio ou o preço
+    /// fica além do pior nível conhecido daquele lado (fora da profundidade
+    /// mantida: não se inventa zero). Dentro da faixa e sem nível: `Some(0)`.
+    pub fn repouso_em(&self, compra: bool, preco: PrecoMicros) -> Option<QtdSats> {
+        if !matches!(self.estado, EstadoLivro::Valido) {
+            return None;
+        }
+        let lado = if compra { &self.bids } else { &self.asks };
+        let (min, max) = (*lado.keys().next()?, *lado.keys().next_back()?);
+        // bids: o pior é o menor preço; asks: o pior é o maior preço
+        let fora = if compra { preco < min } else { preco > max };
+        if fora {
+            return None;
+        }
+        Some(lado.get(&preco).copied().unwrap_or(0))
+    }
 }
 
 #[cfg(test)]
