@@ -2489,10 +2489,12 @@ fn main() {
     let parar = args.iter().position(|a| a == "--parar-em-linha")
         .and_then(|i| args.get(i + 1).cloned())
         .and_then(|s| s.parse::<usize>().ok());
-    // Visão inicial da UI (tabelas|gráficos) para evidência dos gráficos.
+    // Visão inicial da UI (tabelas|gráficos|footprint|repouso) para
+    // evidência visual de cada visão.
     let visao = args.iter().position(|a| a == "--visao")
         .and_then(|i| args.get(i + 1).cloned())
-        .filter(|v| v == "tabelas" || v == "graficos" || v == "footprint")
+        .filter(|v| v == "tabelas" || v == "graficos" || v == "footprint"
+                 || v == "repouso")
         .unwrap_or_else(|| "tabelas".to_string());
     // Troca automática na janela (verificação válida→inválida→válida):
     // a UI dispara o handler real do botão nos dois passos.

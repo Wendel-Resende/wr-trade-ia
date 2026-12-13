@@ -1170,7 +1170,9 @@ setInterval(atualizar, 150);
         catch (err) { /* já ativa: nada a fazer */ }
       }
     };
-    if (cfg && (cfg.visao === "graficos" || cfg.visao === "footprint")) {
+    if (cfg && cfg.visao === "repouso") {
+      setVisao("repouso");
+    } else if (cfg && (cfg.visao === "graficos" || cfg.visao === "footprint")) {
       setVisao(cfg.visao === "footprint" ? "footprint" : "graficos");
       // janela estreita: leva os gráficos para a visão ao abrir
       // (main é o container rolável; nada fica cortado fora da tela)
