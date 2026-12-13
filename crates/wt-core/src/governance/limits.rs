@@ -32,6 +32,10 @@ pub struct ExecutionLimits {
     /// Fuso do pregão em minutos em relação ao UTC (B3: -180).
     #[serde(default = "default_offset")]
     pub utc_offset_minutes: i32,
+    /// Libera sábado e domingo (mercados 24/7, como cripto; backtest da
+    /// gravação Binance). Padrão: bloqueado, como a B3.
+    #[serde(default)]
+    pub allow_weekends: bool,
 }
 
 fn default_offset() -> i32 {
@@ -51,6 +55,7 @@ impl Default for ExecutionLimits {
             session_start: "09:05".into(),
             session_end: "17:50".into(),
             utc_offset_minutes: default_offset(),
+            allow_weekends: false,
         }
     }
 }
@@ -175,7 +180,7 @@ impl ExecutionLimits {
         }
 
         let local = ctx.now.with_timezone(&self.offset());
-        let weekend = matches!(local.weekday(), Weekday::Sat | Weekday::Sun);
+        let weekend = !self.allow_weekends && matches!(local.weekday(), Weekday::Sat | Weekday::Sun);
         let t = NaiveTime::from_hms_opt(local.hour(), local.minute(), local.second())
             .unwrap_or(NaiveTime::MIN);
         let start = self.parse_time(&self.session_start).unwrap_or(NaiveTime::MIN);
@@ -208,6 +213,7 @@ mod tests {
             session_start: "09:05".into(),
             session_end: "17:50".into(),
             utc_offset_minutes: -180,
+            allow_weekends: false,
         }
     }
 
@@ -326,5 +332,24 @@ mod tests {
         // 01:00 UTC de 15/12 ainda é 14/12 em Brasília
         let t = Utc.with_ymd_and_hms(2026, 12, 15, 1, 0, 0).unwrap();
         assert_eq!(limits().trading_day(t), "2026-12-14");
+    }
+
+    #[test]
+    fn fim_de_semana_liberado_so_quando_pedido() {
+        use chrono::TimeZone;
+        // sábado 12/12/2026, 11:00 em Brasília
+        let sabado = chrono::Utc.with_ymd_and_hms(2026, 12, 12, 14, 0, 0).unwrap();
+        let ctx = SendContext {
+            symbol: "WDOF27".into(),
+            side: Side::Buy,
+            quantity: 1,
+            current_position: 0,
+            day_pnl_micros: 0,
+            orders_last_minute: 0,
+            now: sabado,
+        };
+        assert!(limits().check(&ctx).iter().any(|m| m.contains("horário")));
+        let l = ExecutionLimits { allow_weekends: true, ..limits() };
+        assert!(l.check(&ctx).is_empty());
     }
 }
