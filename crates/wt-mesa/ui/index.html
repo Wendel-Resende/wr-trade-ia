@@ -25,7 +25,10 @@
   .badge.defasado { background: #33270d; color: var(--amber); border: 1px solid var(--amber); }
   .badge.ressinc { background: #331212; color: var(--red); border: 1px solid var(--red); }
   .toolbar { padding: 6px 14px; border-bottom: 1px solid var(--line);
-             display: flex; gap: 8px; align-items: center; background: var(--panel2); }
+             display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+             background: var(--panel2); }
+  .toolbar select { background: var(--panel); color: var(--txt);
+             border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
   input[type=text] { flex: 1; background: var(--panel); color: var(--txt);
                      border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px;
                      font: inherit; }
@@ -156,6 +159,12 @@
     <option value="1000" selected>10×</option>
     <option value="5000">50×</option>
     <option value="10000">100×</option>
+  </select>
+  <select id="sel-periodo" title="período dos candles, volume, saldo por intervalo e footprint, pela recepção dos executados; VWAP e totais da sessão não mudam">
+    <option value="1000" selected>1 s</option>
+    <option value="5000">5 s</option>
+    <option value="15000">15 s</option>
+    <option value="60000">1 min</option>
   </select>
   <button id="btn-vivo" class="warn" style="display:none" 
           title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
@@ -419,6 +428,10 @@ async function atualizar() {
     if (e.velocidade_pct && sv.value !== String(e.velocidade_pct)) {
       sv.value = String(e.velocidade_pct);
     }
+    const sp = $("sel-periodo"); // espelha o período exibido (CLI --periodo incluído)
+    if (e.periodo_exibido_ms && sp.value !== String(e.periodo_exibido_ms)) {
+      sp.value = String(e.periodo_exibido_ms);
+    }
     // ao vivo ativo: controles de replay fora da barra (não se sobrepõe
     // fitas); o botão vivo vira iniciar/parar/reiniciar
     // estados terminais (encerrado/falha/interrompido) liberam reiniciar
@@ -625,6 +638,16 @@ function setVisao(v) {
     if (visao === "footprint") renderFoot(e_ultimo);
   }
 }
+$("sel-periodo").onchange = async () => {
+  // trocar período limpa seleção/detalhe (a célula selecionada pode não
+  // existir no novo agregado); VWAP, totais, relógio, pausa e posição ficam
+  const p = Number($("sel-periodo").value);
+  try { await invoke("mesa_set_periodo", { periodo: p }); } catch (e) { /* inválido: estado não muda */ }
+  foot_sel = null;
+  $("foot-det").textContent =
+    "clique numa célula para ver o detalhe exato (sats) da vela × preço";
+  await atualizar();
+};
 $("btn-tab").onclick = () => setVisao("tabelas");
 $("btn-graf").onclick = () => setVisao("graficos");
 $("btn-foot").onclick = () => setVisao("footprint");
@@ -660,9 +683,11 @@ function renderFoot(e) {
     `footprint — executado por preço dentro da vela (${(fp.periodo_ms || 1000) / 1000} s, recepção local) · ` +
     `SESSÃO: compra ${btcSats(fp.total_compra_sats)} · venda ${btcSats(fp.total_venda_sats)} · ` +
     `desconhecido ${btcSats(fp.total_desconhecido_sats)} BTC · ${fp.negocios} negócios · ` +
-    `JANELA (${velas.length} velas): compra ${btcSats(totC)} · venda ${btcSats(totV)} · ` +
-    `desconhecido ${btcSats(totU)} BTC · cobertura completa: ${precos.length} preços × ` +
-    `${velas.length} velas, sem truncamento · sem ordens em repouso`;
+    `JANELA (${velas.length} velas de ${(fp.periodo_ms || 1000) / 1000} s): compra ${btcSats(totC)} · ` +
+    `venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} BTC · ` +
+    `lacunas de tempo: ${(e.lacunas || []).length} · ` +
+    `parcial na última vela quando o relógio ainda não fechou o intervalo · ` +
+    `cobertura completa: ${precos.length} preços × ${velas.length} velas, sem truncamento · sem ordens em repouso`;
   let s = `<table class="foot"><thead><tr><th class="txt">preço</th>` +
     velas.map(v => `<th>${fmtH(v.ini_ms)}</th>`).join("") +
     `</tr></thead><tbody>`;
@@ -705,7 +730,7 @@ function mostrarDetalheCelula(p_str, i_str) {
     `td.cell[data-p="${p_str}"][data-i="${i_str}"]`);
   if (td) td.classList.add("sel");
   $("foot-det").textContent =
-    `vela ${fmtH(v.ini_ms)} ms (período ${(fp.periodo_ms || 1000) / 1000} s) × preço ${ (p_str / 1e6).toFixed(2) } USDT\n` +
+    `vela ${fmtH(v.ini_ms)} (período ${(fp.periodo_ms || 1000) / 1000} s) × preço ${ (p_str / 1e6).toFixed(2) } USDT\n` +
     `C (compra)  ${btcSats(r.buy)} BTC  (${r.buy} sats)\n` +
     `V (venda)   ${btcSats(r.sell)} BTC  (${r.sell} sats)\n` +
     `? (desconhecido) ${btcSats(r.unk)} BTC  (${r.unk} sats)\n` +

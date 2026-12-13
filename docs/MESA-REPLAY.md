@@ -496,6 +496,32 @@ agressor, horários e ids vêm da fita.
     velho). Testes: unit 27/27; mesa 11/11; ao vivo 8/8; livro 31/31;
     negativos 16/16.
 
+## Seletor de períodos 1 s / 5 s / 15 s / 1 min — sobre 4a3ec6c (r11)
+
+- **Motor**: agregado pelo período exibido (candles OHLCV, volume, saldo
+  por intervalo e footprint) fundindo os buckets de 1 s pela ordem de
+  recepção (o = primeiro, c = último, h/l extremos, volumes somados).
+  Sem futuro e sem duplicidade: mesma acumulação dos executados. VWAP
+  acumulado e totais da sessão NÃO mudam com o período; troca preserva
+  relógio, pausa e posição.
+- **Janela**: seletor “período” (1 s/5 s/15 s/1 min) espelhado pela CLI
+  `--periodo`; na troca, seleção e detalhe são limpos (a célula pode não
+  existir no novo agregado); título traz período, lacunas de tempo e
+  parcial; barra da toolbar quebra em linha (corte do botão footprint em
+  984 px corrigido); sufixo “ms” redundante após HH:MM:SS removido do
+  detalhe.
+- **Verificação independente**: `scripts/binance_periodo_check.py`
+  recomputa o agregado em Python puro e compara bucket a bucket (OHLC,
+  saldo, totais do footprint) nos 4 períodos da sessão de referência:
+  82/21/7/2 velas conferidas, idênticas.
+- **Testes**: unit 28/28, incluindo
+  `periodo_agrega_limites_silencio_reenvio_troca` (fronteira a 5000 ms,
+  silêncio 10–20 s vira lacuna, reenvio exato contado uma vez, troca de
+  período preserva VWAP/totais/posição, parcial na última vela).
+- **Evidências**: `r11-periodo-5s-largo.png` e
+  `r11-periodo-5s-estreito.png` (estados comparáveis; toolbar estreita
+  com todos os controles acessíveis).
+
 ## Limitações desta fatia
 
 - Leitura ao vivo é EXPLÍCITA (--ao-vivo) e limitada à fita gravada pelo

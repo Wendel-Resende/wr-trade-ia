@@ -154,6 +154,61 @@ impl Metricas {
                    vol_preco: Default::default(), n_contados: 0, vwap_serie: Vec::new() }
     }
 
+    /// Candles agregados pelo período pedido (1/5/15/60 s): os buckets de
+    /// 1 s são fundidos pela ordem de recepção (o = primeiro, c = último,
+    /// h/l extremos, volume e contagem somados). Sem futuro, sem duplicidade:
+    /// a mesma acumulação dos candles de 1 s.
+    fn candles_periodo(&self, periodo: i64) -> Vec<(i64, CandleAgg)> {
+        let mut out: Vec<(i64, CandleAgg)> = Vec::new();
+        for (b, c) in self.candles.iter() {
+            let bucket = (b * self.periodo_ms) / periodo;
+            match out.last_mut() {
+                Some((lb, lc)) if *lb == bucket => {
+                    lc.h = lc.h.max(c.h);
+                    lc.l = lc.l.min(c.l);
+                    lc.c = c.c;
+                    lc.vol_sats += c.vol_sats;
+                    lc.vol_buy_sats += c.vol_buy_sats;
+                    lc.vol_sell_sats += c.vol_sell_sats;
+                    lc.liq += c.liq;
+                    lc.n += c.n;
+                }
+                _ => out.push((bucket, CandleAgg {
+                    o: c.o, h: c.h, l: c.l, c: c.c,
+                    vol_sats: c.vol_sats, vol_buy_sats: c.vol_buy_sats,
+                    vol_sell_sats: c.vol_sell_sats, liq: c.liq, n: c.n })),
+            }
+        }
+        out
+    }
+
+    /// Footprint fundido pelo período (mesma regra dos candles): células
+    /// por preço somadas, totais da vela por lado.
+    fn foot_periodo(&self, periodo: i64) -> Vec<(i64, FootprintVela)> {
+        let mut out: Vec<(i64, FootprintVela)> = Vec::new();
+        for (b, f) in self.foot.velas.iter() {
+            let bucket = (b * self.periodo_ms) / periodo;
+            match out.last_mut() {
+                Some((lb, lf)) if *lb == bucket => {
+                    for (p, (buy, sell, unk)) in f.por_preco.iter() {
+                        let e = lf.por_preco.entry(*p).or_insert((0, 0, 0));
+                        e.0 += buy;
+                        e.1 += sell;
+                        e.2 += unk;
+                    }
+                    lf.buy += f.buy;
+                    lf.sell += f.sell;
+                    lf.unk += f.unk;
+                    lf.n += f.n;
+                }
+                _ => out.push((bucket, FootprintVela {
+                    por_preco: f.por_preco.clone(),
+                    buy: f.buy, sell: f.sell, unk: f.unk, n: f.n })),
+            }
+        }
+        out
+    }
+
     fn registrar(&mut self, n: &LinhaNegocio) {
         if !n.conta {
             return; // reenvio exato: uma única vez
@@ -245,6 +300,10 @@ struct EstadoFeed {
     last_evt_ms: Option<i64>,
     ultimo_uid: Option<String>,
     metricas: Metricas,
+    // Período exibido na janela (1/5/15/60 s): visão agregada de candles,
+    // volume, saldo e footprint pela recepção; VWAP acumulado e totais da
+    // sessão NÃO mudam com o período.
+    periodo_ui: i64,
     velocidade_pct: i64, // 100 = tempo real; 1000 = 10x
     parar_em: Option<usize>, // pausa automática nesta linha (evidência)
     terminou: bool,
@@ -271,6 +330,7 @@ impl EstadoFeed {
             last_evt_ms: None,
             ultimo_uid: None,
             metricas: Metricas::novo(1000),
+            periodo_ui: 1000,
             velocidade_pct: 1000,
             parar_em: None,
             terminou: false,
@@ -576,12 +636,10 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
 /// Footprint para a tela/relatório: `velas_lim` últimas velas (0 = todas),
 /// `rows_lim` linhas de preço por vela (0 = todas). Totais da sessão sempre
 /// explícitos; período (vela) explícito.
-fn footprint_json(metricas: &Metricas, velas_lim: usize, rows_lim: usize) -> Value {
-    let all: Vec<(i64, &FootprintVela)> = metricas.foot.velas
-        .iter()
-        .map(|(b, f)| (*b, f))
-        .collect();
-    let sel: &[(i64, &FootprintVela)] = if velas_lim > 0 && all.len() > velas_lim {
+fn footprint_json(metricas: &Metricas, velas_lim: usize, rows_lim: usize,
+                  periodo: i64) -> Value {
+    let all: Vec<(i64, FootprintVela)> = metricas.foot_periodo(periodo);
+    let sel: &[(i64, FootprintVela)] = if velas_lim > 0 && all.len() > velas_lim {
         &all[all.len() - velas_lim..]
     } else {
         &all[..]
@@ -594,7 +652,7 @@ fn footprint_json(metricas: &Metricas, velas_lim: usize, rows_lim: usize) -> Val
             rows.truncate(rows_lim);
         }
         json!({
-            "ini_ms": b * metricas.periodo_ms,
+            "ini_ms": b * periodo,
             "buy": f.buy.to_string(),
             "sell": f.sell.to_string(),
             "unk": f.unk.to_string(),
@@ -608,7 +666,7 @@ fn footprint_json(metricas: &Metricas, velas_lim: usize, rows_lim: usize) -> Val
         })
     }).collect();
     json!({
-        "periodo_ms": metricas.periodo_ms,
+        "periodo_ms": periodo,
         "nota": "negócios executados por preço dentro da vela (recepção \
                  local); lado desconhecido separado; sem ordens em repouso; \
                  sem duplicidade; sem futuro",
@@ -748,14 +806,13 @@ fn estado_json(st: &EstadoFeed) -> Value {
     // Janela visível de velas no estado (últimas 900): gráfico de tempo
     // legível sem carregar sessões longas inteiras; o acumulado da sessão
     // (VWAP num/den, n_contados) permanece completo no estado.
-    let velas_all: Vec<(i64, &CandleAgg)> = st.metricas.candles.iter()
-        .rev().take(900).rev()
-        .map(|(b, c)| (*b, c))
-        .collect();
+    let velas_all_owned = st.metricas.candles_periodo(st.periodo_ui);
+    let velas_all: &[(i64, CandleAgg)] =
+        &velas_all_owned[velas_all_owned.len().saturating_sub(900)..];
     let velas: Vec<Value> = velas_all.iter().map(|(b, c)| {
-            let parcial = agora_ms.map_or(true, |a| (b + 1) * st.metricas.periodo_ms > a);
+            let parcial = agora_ms.map_or(true, |a| (b + 1) * st.periodo_ui > a);
             json!({
-                "ini_ms": b * st.metricas.periodo_ms,
+                "ini_ms": b * st.periodo_ui,
                 "o": formatar_preco(c.o).trim().to_string(),
                 "h": formatar_preco(c.h).trim().to_string(),
                 "l": formatar_preco(c.l).trim().to_string(),
@@ -786,6 +843,16 @@ fn estado_json(st: &EstadoFeed) -> Value {
         "venda_btc": btc_fmt(v.2),
         "tot_sats": v.0, "buy_sats": v.1, "sell_sats": v.2,
     })).collect();
+    // Lacunas de tempo na janela exibida: intervalos entre o fim de uma
+    // vela e o início da seguinte sem negócio recebido (silêncio).
+    let mut lacunas: Vec<[i64; 2]> = Vec::new();
+    for w in velas_all.windows(2) {
+        let fim = w[0].0 * st.periodo_ui + st.periodo_ui;
+        let ini = w[1].0 * st.periodo_ui;
+        if ini > fim {
+            lacunas.push([fim, ini]);
+        }
+    }
     let vwap_micros = if st.metricas.vwap_den > 0 {
         Some(st.metricas.vwap_num / st.metricas.vwap_den)
     } else {
@@ -876,7 +943,9 @@ fn estado_json(st: &EstadoFeed) -> Value {
             "negocios_vistos": st.negocios_vistos,
         },
         "ini_observado_ms": ini,
-        "footprint": footprint_json(&st.metricas, 12, 0),
+        "periodo_exibido_ms": st.periodo_ui,
+        "lacunas": lacunas,
+        "footprint": footprint_json(&st.metricas, 12, 0, st.periodo_ui),
         "metricas": {
             "periodo_ms": st.metricas.periodo_ms,
             "fonte_horario": "recepcao_local",
@@ -1551,6 +1620,16 @@ fn mesa_carregar(estado: State<'_, Arc<Mutex<EstadoFeed>>>, pasta: String) -> Re
 }
 
 #[tauri::command]
+fn mesa_set_periodo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, periodo: i64) -> Result<Value, String> {
+    if !matches!(periodo, 1000 | 5000 | 15000 | 60000) {
+        return Err(format!("período inválido: {periodo} (1 s, 5 s, 15 s ou 1 min)"));
+    }
+    let mut st = estado.lock().unwrap();
+    st.periodo_ui = periodo;
+    Ok(estado_json(&st))
+}
+
+#[tauri::command]
 fn mesa_estado(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
     let st = estado.lock().unwrap();
     estado_json(&st)
@@ -1688,10 +1767,22 @@ fn mesa_velocidade(estado: State<'_, Arc<Mutex<EstadoFeed>>>, pct: i64) -> Value
 fn modo_verificar(args: &[String]) -> ! {
     let mut pasta = None;
     let mut pontos = Vec::new();
+    let mut periodo_ver: i64 = 1000;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--pasta" => { i += 1; pasta = args.get(i).cloned(); }
+            "--periodo" => {
+                i += 1;
+                if let Some(s) = args.get(i).and_then(|x| x.parse().ok()) {
+                    if matches!(s, 1000 | 5000 | 15000 | 60000) {
+                        periodo_ver = s;
+                    } else {
+                        eprintln!("período inválido: {s}");
+                        std::process::exit(2);
+                    }
+                }
+            }
             "--pontos" => {
                 i += 1;
                 if let Some(s) = args.get(i) {
@@ -1803,7 +1894,17 @@ fn modo_verificar(args: &[String]) -> ! {
         "pasta": pasta,
         "pontos": saida,
         "quadro_final": quadro_final,
-        "footprint": footprint_json(&metricas, 0, 0),
+        "periodo_ms": periodo_ver,
+        "agregado": {
+            "candles": metricas.candles_periodo(periodo_ver).iter().map(|(b, c)| json!({
+                "b": b, "ini_ms": b * periodo_ver,
+                "o_micros": c.o, "h_micros": c.h, "l_micros": c.l, "c_micros": c.c,
+                "vol_sats": c.vol_sats, "vol_buy_sats": c.vol_buy_sats,
+                "vol_sell_sats": c.vol_sell_sats, "liq_sats": c.liq, "n": c.n,
+            })).collect::<Vec<_>>(),
+            "foot": footprint_json(&metricas, 0, 0, periodo_ver),
+        },
+        "footprint": footprint_json(&metricas, 0, 0, metricas.periodo_ms),
         "vwap_serie": metricas.vwap_serie.iter()
             .map(|&(t, v)| json!([t, v])).collect::<Vec<_>>(),
         "relatorio": {
@@ -2053,6 +2154,11 @@ fn main() {
     let parar_vivo_apos: Option<f64> = args.iter().position(|a| a == "--parar-ao-vivo-apos")
         .and_then(|i| args.get(i + 1).cloned())
         .and_then(|s| s.parse().ok());
+    // Período exibido na mesa (1 s padrão): 1000/5000/15000/60000.
+    let periodo_gui: i64 = args.iter().position(|a| a == "--periodo")
+        .and_then(|i| args.get(i + 1).and_then(|x| x.parse().ok()))
+        .filter(|p| matches!(p, 1000 | 5000 | 15000 | 60000))
+        .unwrap_or(1000);
     let auto_troca: Option<(String, String)> = args
         .iter().position(|a| a == "--auto-troca")
         .and_then(|i| args.get(i + 1).cloned())
@@ -2069,6 +2175,7 @@ fn main() {
         std::process::exit(1);
     }
     let estado = Arc::new(Mutex::new(EstadoFeed::novo()));
+    estado.lock().unwrap().periodo_ui = periodo_gui;
     if auto.is_some() || ao_vivo {
         // ao vivo: a auto-carga da UI (pasta padrão) não pode sobrescrever
         // a sessão de leitura pública.
@@ -2247,6 +2354,7 @@ fn main() {
             mesa_retomar,
             mesa_passo,
             mesa_velocidade,
+            mesa_set_periodo,
             mesa_config,
             mesa_ao_vivo_parar,
             mesa_ao_vivo_iniciar,
@@ -2776,7 +2884,7 @@ mod testes {
         st.pausado = true;
         st.pausado = false;
         while processar_proxima(&mut st) {}
-        let fp = footprint_json(&st.metricas, 0, 0);
+        let fp = footprint_json(&st.metricas, 0, 0, 1000);
         assert_eq!(fp["total_compra_sats"], Value::from("10000000"));
         assert_eq!(fp["total_venda_sats"], Value::from("5000000"));
         assert_eq!(fp["total_desconhecido_sats"], Value::from("2000000"));
@@ -2785,7 +2893,7 @@ mod testes {
         assert_eq!(vela["rows"].as_array().unwrap().len(), 3);
         // troca de sessão: footprint zera, nada da sessão passada persiste
         carregar_no_estado(&mut st, dir2.to_str().unwrap()).unwrap();
-        let fp2 = footprint_json(&st.metricas, 0, 0);
+        let fp2 = footprint_json(&st.metricas, 0, 0, 1000);
         assert_eq!(fp2["total_compra_sats"], Value::from("0"));
         assert!(fp2["velas"].as_array().unwrap().is_empty());
     }
@@ -2813,7 +2921,7 @@ mod testes {
         for _ in 0..11 {
             processar_proxima(&mut st);
         }
-        let fp10 = footprint_json(&st.metricas, 0, 0);
+        let fp10 = footprint_json(&st.metricas, 0, 0, 1000);
         assert_eq!(fp10["total_compra_sats"], Value::from("1000000"));
         assert_eq!(fp10["total_venda_sats"], Value::from("0"));
         // pausa suspende mesmo o processamento
@@ -2823,7 +2931,7 @@ mod testes {
         assert_eq!(st.pos, pos_pausa, "pausado não pode processar");
         st.pausado = false;
         while processar_proxima(&mut st) {}
-        let fp = footprint_json(&st.metricas, 0, 0);
+        let fp = footprint_json(&st.metricas, 0, 0, 1000);
         // reenvio contado uma vez: compra = 70 × 100000 sats
         assert_eq!(fp["total_compra_sats"], Value::from("7000000"));
         assert_eq!(fp["total_venda_sats"], Value::from("200000"));
@@ -2900,6 +3008,53 @@ mod testes {
         carregar_no_estado(&mut st, dir2.to_str().unwrap()).unwrap();
         assert_eq!(st.pos, 0);
         assert!(st.vivo.is_none(), "sessão nova limpa o estado vivo");
+    }
+
+    #[test]
+    fn periodo_agrega_limites_silencio_reenvio_troca() {
+        // fronteira a 5000 ms; silêncio entre 10 s e 20 s; reenvio exato
+        // do negócio 1; troca de período preserva VWAP/totais/posição.
+        let mut linhas = vec![snapshot(500)];
+        linhas.push(trade(1, 1000, "90000.00", "0.10000000", Some(false)));
+        linhas.push(trade(2, 4999, "90000.10", "0.10000000", Some(true)));
+        linhas.push(trade(3, 5000, "90000.20", "0.10000000", Some(false)));
+        linhas.push(trade(1, 9000, "90000.00", "0.10000000", Some(false)));
+        linhas.push(trade(4, 20000, "90001.00", "0.20000000", Some(true)));
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 21000}));
+        let dir = sessao_sintetica("periodo", &linhas);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        while processar_proxima(&mut st) {}
+        // 1 s: buckets 1, 4, 5, 20 (reenvio fora)
+        let c1 = st.metricas.candles_periodo(1000);
+        assert_eq!(c1.iter().map(|(b, _)| *b).collect::<Vec<_>>(),
+                   vec![1, 4, 5, 20]);
+        // 5 s: bucket 0 (1000 e 4999), 1 (5000), 4 (20000)
+        let c5 = st.metricas.candles_periodo(5000);
+        assert_eq!(c5.iter().map(|(b, _)| *b).collect::<Vec<_>>(), vec![0, 1, 4]);
+        let c0 = &c5[0].1;
+        assert_eq!(c0.n, 2, "reenvio contado uma única vez");
+        assert_eq!(c0.vol_sats, 20_000_000); // 0,1 BTC = 10^7 sats, dois negócios
+        assert_eq!(c0.o, 90_000_000_000);
+        assert_eq!(c0.c, 90_000_100_000);
+        assert_eq!(c0.h, 90_000_100_000);
+        assert_eq!(c0.l, 90_000_000_000);
+        // troca de período: VWAP, totais e posição inalterados
+        let (vn, vd, nc, pos) =
+            (st.metricas.vwap_num, st.metricas.vwap_den,
+             st.metricas.n_contados, st.pos);
+        st.periodo_ui = 5000;
+        assert_eq!((st.metricas.vwap_num, st.metricas.vwap_den), (vn, vd));
+        assert_eq!(st.metricas.n_contados, nc);
+        assert_eq!(st.pos, pos);
+        let est = estado_json(&st);
+        assert_eq!(est["periodo_exibido_ms"], Value::from(5000));
+        // lacunas de tempo: bucket 1 termina em 10000, bucket 4 começa em
+        // 20000 → 1 intervalo sem negócio (silêncio)
+        assert_eq!(est["lacunas"].as_array().unwrap().len(), 1);
+        // parcial na última vela (instante 21000 < 25000)
+        let velas = est["metricas"]["velas"].as_array().unwrap();
+        assert_eq!(velas.last().unwrap()["parcial"], Value::from(true));
     }
 
     #[test]
