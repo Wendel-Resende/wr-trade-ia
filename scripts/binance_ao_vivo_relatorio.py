@@ -138,10 +138,38 @@ def validar_observacoes(obs, fim_ms):
             pos_novas.append(o["linha"])
     if pos_novas:
         diffs.append(f"pós-fim com linha nova sem sinal: {pos_novas[:5]}")
-    info = {"durante": len(dur), "fechamento": len(fech), "pos": len(pos),
+    # repetições e terminal: campos invariantes iguais entre todas as
+    # observações da mesma linha (uid, contados, saldos, vwap) e mesmos
+    # bloqueios — repetição não pode esconder estado alternativo.
+    grupos: dict[int, list] = {}
+    for o in obs:
+        if o["linha"] > 0:
+            grupos.setdefault(o["linha"], []).append(o)
+    for l, gs in grupos.items():
+        if len(gs) < 2:
+            continue
+        ref = gs[0]
+        for o in gs[1:]:
+            for k in ("uid", "n_contados", "saldo_compra_sats",
+                      "saldo_venda_sats", "vwap_micros"):
+                if o.get(k) != ref.get(k):
+                    diffs.append(f"linha {l}: repetição com estado alterado "
+                                 f"em {k}: {o.get(k)!r} != {ref.get(k)!r}")
+            if o.get("bloqueios") != ref.get("bloqueios"):
+                diffs.append(f"linha {l}: repetição com bloqueios diferentes")
+    idades = [o for o in obs if any(
+        o.get(k) is not None for k in
+        ("idade_prof_ms", "idade_neg_ms", "idade_bolsa_ms"))]
+    info = {"obs_durante": len(dur), "obs_fechamento": len(fech),
+            "obs_pos": len(pos),
+            "linhas_distintas_durante": len(
+                {o["linha"] for o in dur if o["linha"] > 0}),
             "linhas_distintas": len(ordem),
             "ultima_linha_efetiva": ultima,
-            "pos_repeticoes": max(0, len(pos) - len(pos_novas))}
+            "pos_repeticoes": max(0, len(pos) - len(pos_novas)),
+            "linhas_repetidas": sum(1 for g in grupos.values() if len(g) > 1),
+            "idades_presentes": bool(idades),
+            "observacoes": len(obs)}
     return diffs, info
 
 
@@ -234,7 +262,8 @@ def modo_durante(pasta: str) -> int:
             ant = o["ciclo"]
 
     EVID.mkdir(parents=True, exist_ok=True)
-    base = f"relatorio-durante-{Path(pasta).name}"
+    # nome por revisão: não sobrescreve evidências anteriores
+    base = f"relatorio-durante-{Path(pasta).name}-r11"
     # no JSON do relatório: só os campos comparados por ponto + UMA série
     # (o formato completo do verificar fica no headless, não aqui)
     pontos_slim = [
@@ -249,6 +278,8 @@ def modo_durante(pasta: str) -> int:
                   "sem sinal, sem credencial)",
         "fim_coleta_ms": fim_ms,
         "fases": info,
+        "idades_por_fonte": ("presentes" if info["idades_presentes"] else
+                             "ausentes (fita antiga gravada antes de r10)"),
         "observacoes_total": len(obs),
         "transicoes_de_ciclo": trans,
         "observacoes": obs,
@@ -268,9 +299,13 @@ def modo_durante(pasta: str) -> int:
     md = [f"# Relatório DURANTE × replay — {Path(pasta).name}", "",
           f"- Tipo: {registro['tipo']}",
           f"- Gerado: {registro['gerado_utc']}",
-          f"- Fases: durante {info['durante']} · fechamento {info['fechamento']}"
-          f" · pós {info['pos']} (repetições pós {info['pos_repeticoes']})",
-          f"- Linhas distintas durante: {info['linhas_distintas']}",
+          f"- Fases: durante {info['obs_durante']} obs · fechamento "
+          f"{info['obs_fechamento']} · pós {info['obs_pos']} "
+          f"(repetições pós {info['pos_repeticoes']})",
+          f"- Linhas distintas: {info['linhas_distintas']} no total, "
+          f"{info['linhas_distintas_durante']} durante; repetidas "
+          f"{info['linhas_repetidas']}; idades por fonte: "
+          f"{registro['idades_por_fonte']}",
           f"- Transições: {' → '.join(t['ciclo'] for t in trans)}",
           f"- Igualdade observação × replay: {'SIM' if not diffs else 'NÃO'}",
           ""]

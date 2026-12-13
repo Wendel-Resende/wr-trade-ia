@@ -24,6 +24,7 @@
   .badge.valido { background: #12351f; color: var(--green); border: 1px solid var(--green); }
   .badge.defasado { background: #33270d; color: var(--amber); border: 1px solid var(--amber); }
   .badge.ressinc { background: #331212; color: var(--red); border: 1px solid var(--red); }
+  .badge.final { background: var(--panel); color: var(--dim); border: 1px solid var(--line); }
   .toolbar { padding: 6px 14px; border-bottom: 1px solid var(--line);
              display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
              background: var(--panel2); }
@@ -259,6 +260,7 @@ function badgeEstado(texto) {
   const el = $("estado");
   el.textContent = texto || "—";
   el.className = "badge " + (texto && texto.startsWith("valido") ? "valido"
+                 : texto && texto.startsWith("final_captura") ? "final"
                  : texto && (texto.startsWith("defasado")
                              || texto.startsWith("pausado")) ? "defasado"
                  : "ressinc");

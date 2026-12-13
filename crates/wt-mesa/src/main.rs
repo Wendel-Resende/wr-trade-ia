@@ -1957,10 +1957,18 @@ fn estado_exibido_vivo(st: &EstadoFeed)
             "erro_integridade (erro de integridade; ver motivos)".to_string()
         }
         _ if st.pausado => format!("pausado — {base}"),
-        Some(v) if v.ciclo == "encerrado" => format!(
-            "{base} (captura encerrada normalmente; fim confirmado na fita e \
-             nos metadados; estado final da captura — fila drenada não é fim)"
-        ),
+        Some(v) if v.ciclo == "encerrado" => {
+            // painel final sem aviso velho (desconexão/defasado): o livro
+            // fica congelado como no último evento (idades None); idade que
+            // cresce depois do fim é artefato de relógio, não estado.
+            let base_fim = wt_core::replay_livro::estado_exibido(
+                &st.replay.livro, None, None);
+            format!(
+                "final_captura ({base_fim}; captura encerrada normalmente; \
+                 fim confirmado na fita e nos metadados; estado final da \
+                 captura — fila drenada não é fim)"
+            )
+        }
         _ => base,
     };
     (estado, idade_prof, idade_neg, idade_bolsa)
@@ -3055,6 +3063,79 @@ mod testes {
         // parcial na última vela (instante 21000 < 25000)
         let velas = est["metricas"]["velas"].as_array().unwrap();
         assert_eq!(velas.last().unwrap()["parcial"], Value::from(true));
+    }
+
+    #[test]
+    fn reentrada_fim_normal_e_falha_comandos_reais() {
+        // FIM NORMAL: filho sai com 0 e captura completa (fim_coleta na
+        // fita E nos metadados, mesmo instante) → ciclo encerrado; sem
+        // botão parar intermediário (parado nunca toca). Reentrada pelo
+        // comando REAL de carregar sessão: vivo limpo, replay do zero.
+        let linhas = vec![
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.10000000", Some(false)),
+            trade(2, 1600, "90000.10", "0.10000000", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ];
+        let dir = sessao_sintetica("reentrada-normal", &linhas);
+        // captura completa: metadados com o MESMO instante da última linha
+        let meta = json!({"inicio_ms": 1000, "duracao_ms": 1000,
+                          "mensagens": 3, "depths": 0, "trades": 2,
+                          "snapshots": 1, "fim_coleta_ms": 2000});
+        std::fs::write(dir.join("captura.json"), meta.to_string()).unwrap();
+        let mut st = EstadoFeed::novo();
+        let child = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"]).spawn().unwrap();
+        st.vivo = Some(vivo_novo(dir.to_str().unwrap().to_string(), Some(child)));
+        for _ in 0..100 {
+            vivo_tail(&mut st);
+            if matches!(st.vivo.as_ref().unwrap().ciclo.as_str(),
+                "encerrado" | "falha" | "interrompido") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(st.vivo.as_ref().unwrap().ciclo, "encerrado",
+                   "fim normal com captura completa");
+        assert!(!st.vivo.as_ref().unwrap().parado,
+                "sem botão parar intermediário");
+        let dir2 = sessao_sintetica("reentrada-normal-2", &[
+            snapshot(3000),
+            trade(5, 3500, "90002.00", "0.10000000", Some(false)),
+        ]);
+        cmd_carregar(&mut st, dir2.to_str().unwrap()).unwrap();
+        assert!(st.vivo.is_none(), "comando real limpa o estado vivo");
+        assert_eq!(st.pos, 0);
+        // FALHA: filho sai com código ≠ 0 → ciclo falha (captura sem
+        // prova); dreno da fila; reentrada pelo comando real também vale.
+        let dir3 = sessao_sintetica("reentrada-falha", &[
+            snapshot(4000),
+            trade(6, 4500, "90003.00", "0.10000000", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 5000}),
+        ]);
+        let mut st2 = EstadoFeed::novo();
+        let child2 = std::process::Command::new("cmd")
+            .args(["/C", "exit", "1"]).spawn().unwrap();
+        st2.vivo = Some(vivo_novo(dir3.to_str().unwrap().to_string(),
+                                  Some(child2)));
+        for _ in 0..100 {
+            vivo_tail(&mut st2);
+            if matches!(st2.vivo.as_ref().unwrap().ciclo.as_str(),
+                "encerrado" | "falha" | "interrompido") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(st2.vivo.as_ref().unwrap().ciclo, "falha",
+                   "filho com erro não encerra com sucesso");
+        let total = st2.sessao.as_ref().unwrap().fita.len();
+        assert_eq!(st2.pos, total, "falha também drena a fila pendente");
+        let dir4 = sessao_sintetica("reentrada-falha-2", &[
+            snapshot(6000),
+        ]);
+        cmd_carregar(&mut st2, dir4.to_str().unwrap()).unwrap();
+        assert!(st2.vivo.is_none());
+        assert_eq!(st2.pos, 0);
     }
 
     #[test]

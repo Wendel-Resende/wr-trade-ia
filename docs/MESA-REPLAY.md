@@ -522,6 +522,34 @@ agressor, horários e ids vêm da fita.
   `r11-periodo-5s-estreito.png` (estados comparáveis; toolbar estreita
   com todos os controles acessíveis).
 
+## Revisão das provas da r10 — sobre b8a4caf (r11)
+
+- **Fim normal e falha separados, com comandos reais**: teste
+  `reentrada_fim_normal_e_falha_comandos_reais` prova (a) filho sai com 0 e
+  captura completa → ciclo `encerrado`, sem botão parar intermediário
+  (`parado` nunca toca), e reentrada pelo comando REAL de carregar sessão
+  (vivo limpo, replay do zero); (b) filho sai com código ≠ 0 → ciclo
+  `falha`, fila drenada, e reentrada pelo comando real também vale.
+- **Captura do fim normal** em coleta pública curta nova
+  (`ao-vivo-1797156075901`): `r11-encerrado-normal.png` mostra
+  `final_captura (valido; … fim confirmado na fita e nos metadados; fila
+  drenada não é fim)`, botão “reiniciar ao vivo”, controles de replay
+  liberados, idades “sem evidência (fim_coleta)” e sem aviso velho de
+  desconexão/defasado (o livro fica congelado como no último evento).
+- **Relatório durante**: nome por revisão (`-r11`), sem sobrescrever
+  evidências; contagens corrigidas para a sessão 1797117761538: 713
+  observações durante, 712 linhas distintas durante + 1 nova no fechamento
+  (3113) = 713 distintas no total, 1 observação pós-terminal; repetições e
+  terminal com campos invariantes comparados (uid, contados, saldos, vwap,
+  bloqueios) — repetição não esconde estado alternativo; idades por fonte
+  presentes nos registros novos e **ausentes** na fita antiga (sinalizado
+  no relatório).
+- **Cópia original do relatório de 78 MB**: NÃO existe — o arquivo foi
+  sobrescrito na rodada r10 (regerado no mesmo caminho) e `data/` não é
+  versionado. A partir de r11 cada revisão usa nome próprio.
+- **Testes**: unit 29/29; mesa 11/11; ao vivo 8/8; livro 31/31; negativos
+  16/16; período 4/4 (verificador independente).
+
 ## Limitações desta fatia
 
 - Leitura ao vivo é EXPLÍCITA (--ao-vivo) e limitada à fita gravada pelo
