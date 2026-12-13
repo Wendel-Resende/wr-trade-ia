@@ -52,8 +52,11 @@ call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                     "clientInfo": {"name": "wt-demo-cycle", "version": "0"}})
 call("notifications/initialized", notify=True)
 
-# 1. liga o kill switch
-print("killswitch:", tool("killswitch.set", {"enabled": True}))
+# 1. o kill switch é liberado só na tela da WR (o MCP não tem essa porta)
+ks = tool("killswitch.get", {})
+print("killswitch:", ks)
+if not ks.get("enabled"):
+    print("libere a operação na tela da WR antes de rodar o ciclo"); sys.exit(1)
 
 # 2. preço de referência: último close M5 de PETR4 hoje
 from datetime import datetime, timezone
@@ -79,13 +82,20 @@ p = tool("trade.propose", {
 print("proposta:", json.dumps(p, ensure_ascii=False))
 if p.get("status") != "pending_approval":
     sys.exit(1)
-intent_id, code = p["intent_id"], p["approval_code"]
+intent_id = p["intent_id"]
 
-# 4. aprovação humana (código de 6 dígitos)
-a = tool("trade.approve", {"intent_id": intent_id, "code": code})
-print("aprovacao:", json.dumps(a, ensure_ascii=False))
-if a.get("status") != "approved":
-    sys.exit(1)
+# 4. aprovação humana: só na tela da WR. Aguarda o operador aprovar.
+import time
+print(f"aprove {intent_id} na tela da WR (aguardando até 5 min)...")
+for _ in range(100):
+    st = tool("trade.status", {"intent_id": intent_id}).get("status", "")
+    if st.lower() == "approved":
+        break
+    if st.lower() == "rejected":
+        print("rejeitada na tela"); sys.exit(1)
+    time.sleep(3)
+else:
+    print("sem aprovação; encerrando"); sys.exit(1)
 
 # 5. execução demo
 e = tool("trade.execute", {"intent_id": intent_id})
