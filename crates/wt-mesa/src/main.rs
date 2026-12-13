@@ -2286,7 +2286,7 @@ fn main() {
     static APP_HANDLE: std::sync::OnceLock<tauri::AppHandle> =
         std::sync::OnceLock::new();
     enum Gancho { Iniciar(f64), Parar(f64), Carregar(f64, String),
-                   FootDet(f64, String, String) }
+                   FootDet(f64, String, String), Zoom(f64, String) }
     let mut ganchos: Vec<Gancho> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -2311,7 +2311,16 @@ fn main() {
                 }
                 i += 1;
             }
-            "--gancho-foot-det" => {
+            "--gancho-zoom" => {
+            if let Some(v) = args.get(i + 1) {
+                let mut it = v.splitn(2, ',');
+                if let (Some(t), Some(a)) = (it.next().and_then(|s| s.parse::<f64>().ok()),
+                                              it.next()) {
+                    ganchos.push(Gancho::Zoom(t, a.to_string()));
+                }
+            }
+        }
+        "--gancho-foot-det" => {
                 // formato: S,preco_micros,ini_ms  (ex.: 12,90000000000,1500)
                 if let Some((a, (b, c))) = args.get(i + 1)
                     .and_then(|x| {
@@ -2334,7 +2343,8 @@ fn main() {
         i += 1;
     }
     ganchos.sort_by_key(|g| match g {
-        Gancho::Iniciar(t) | Gancho::Parar(t) | Gancho::FootDet(t, _, _) => *t as i64,
+        Gancho::Iniciar(t) | Gancho::Parar(t) | Gancho::FootDet(t, _, _)
+        | Gancho::Zoom(t, _) => *t as i64,
         Gancho::Carregar(t, _) => *t as i64,
     });
     for g in ganchos {
@@ -2355,6 +2365,34 @@ fn main() {
                     std::thread::sleep(Duration::from_secs_f64(t));
                     let mut st = estado2.lock().unwrap();
                     let _ = cmd_carregar(&mut st, &p);
+                }
+                Gancho::Zoom(t, acao) => {
+                    std::thread::sleep(Duration::from_secs_f64(t));
+                    // MESMAS funções nomedadas dos botões da UI (zoomPor,
+                    // deslocarPor, irAoFim, tooltipEm); sem Computer Use
+                    // não há clique de ponteiro em janela nativa.
+                    let js = match acao.as_str() {
+                        "zoomin" => "zoomPor(0.5)".to_string(),
+                        "zoomout" => "zoomPor(2)".to_string(),
+                        "pan-esq" =>
+                            "var tr=trechoAtual(e_ultimo); if (tr) deslocarPor(-(tr[1]-tr[0])/4);".to_string(),
+                        "pan-dir" =>
+                            "var tr=trechoAtual(e_ultimo); if (tr) deslocarPor((tr[1]-tr[0])/4);".to_string(),
+                        "fim" => "irAoFim()".to_string(),
+                        _ if acao.starts_with("tooltip:") => {
+                            let ini: i64 = acao[8..].parse().unwrap_or(0);
+                            format!("tooltipEm({ini})")
+                        }
+                        _ => "".to_string(),
+                    };
+                    if !js.is_empty() {
+                        if let Some(app) = APP_HANDLE.get() {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.eval(&format!(
+                                    "(function() {{ try {{ {js}; }} catch (e) {{}} }})();"));
+                            }
+                        }
+                    }
                 }
                 Gancho::FootDet(t, p, ini) => {
                     std::thread::sleep(Duration::from_secs_f64(t));

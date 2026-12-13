@@ -26,6 +26,10 @@
   .badge.ressinc { background: #331212; color: var(--red); border: 1px solid var(--red); }
   .badge.final { background: var(--panel); color: var(--dim); border: 1px solid var(--line); }
   .foot th.aberta { color: var(--amber); }
+  #tooltip-celula { position: fixed; z-index: 40; display: none; pointer-events: none;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+    padding: 6px 10px; font-size: 12px; color: var(--txt); white-space: pre;
+    box-shadow: 0 4px 14px rgba(0,0,0,.5); }
   .toolbar { padding: 6px 14px; border-bottom: 1px solid var(--line);
              display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
              background: var(--panel2); }
@@ -173,6 +177,10 @@
   <button id="btn-tab" class="primary">tabelas</button>
   <button id="btn-graf">gráficos</button>
   <button id="btn-foot" title="volume executado por preço dentro da vela (1 s); lado desconhecido separado; sem ordens em repouso">footprint</button>
+  <button id="btn-zoom-" title="aproximar o recorte temporal dos gráficos (zoom in)">−</button>
+  <button id="btn-zoom+" title="afastar o recorte temporal dos gráficos (zoom out)">+</button>
+  <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações">voltar ao mais recente</button>
+  <span class="chip" id="zoom-chip" title="janela temporal exibida nos gráficos; o motor não é afetado por zoom/pan"></span>
 </div>
 <div id="bloqueio">
   <h1>SESSÃO BLOQUEADA — cotações não exibidas</h1>
@@ -237,6 +245,7 @@
     <div id="foot-grid" class="foot-grid"></div>
   </section>
 </main>
+<div id="tooltip-celula"></div>
 <div class="aviso" id="aviso">
   Dados gravados (replay): processamento sequencial pela gravação, sem evento
   futuro. Preço em USDT, quantidade em BTC (satoshi na origem). Idade e estado
@@ -458,6 +467,7 @@ async function atualizar() {
       `candles de ${ps} s + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)`;
     $("h2-volliq").textContent =
       `volume e saldo por intervalo de ${ps} s`;
+    atualizaZoomChip();
     $("vwap").textContent = m.vwap || "—";
     $("vwap-n").textContent = m.n_contados === undefined ? "—" : m.n_contados;
     $("velas-corpo").innerHTML = (m.velas || []).slice(-12).map(v => {
@@ -490,25 +500,104 @@ function vazio(box, txt) {
 
 function renderGraficos(e) {
   const m = e.metricas || {};
+  const tr = trechoAtual(e); // MESMA janela nos dois painéis (sincronia)
   const seguro = (fn, id) => {
-    try { fn(m); } catch (err) { vazio($(id), "erro ao desenhar: " + err); }
+    try { fn(m, tr); } catch (err) { vazio($(id), "erro ao desenhar: " + err); }
   };
   seguro(renderCandles, "ch-candles");
   seguro(renderVolLiq, "ch-volliq");
   seguro(renderPerfil, "ch-perfil");
 }
 
-function renderCandles(m) {
+// ---- navegação temporal: zoom/deslocamento SINCRONIZADOS entre candles
+// e volume/saldo. Vista de recorte `view` (ms); null = acompanhar o fim.
+// Puro: não toca relógio, pausa, acumulados nem consome eventos futuros;
+// o limite direito para no ponto processado (sem período futuro executado).
+let view = null;
+function limitesGraficos(e) {
+  const m = (e || {}).metricas || {};
+  const vel = m.velas || [];
+  const per = m.periodo_ms || 1000;
+  if (!vel.length) return null;
+  return { t0: vel[0].ini_ms, t1: vel[vel.length - 1].ini_ms + per, per, vel };
+}
+function clampView(L) {
+  const span = Math.min(Math.max(view[1] - view[0], L.per), L.t1 - L.t0);
+  let a = Math.min(Math.max(view[0], L.t0), L.t1 - span);
+  view = [a, a + span];
+}
+function trechoAtual(e) {
+  const L = limitesGraficos(e);
+  if (!L) return null;
+  if (view == null) return [L.t0, L.t1];
+  clampView(L);
+  return view;
+}
+function zoomPor(f) {
+  const e = e_ultimo, L = limitesGraficos(e), tr = trechoAtual(e);
+  if (!L || !tr) return;
+  const c = (tr[0] + tr[1]) / 2, half = (tr[1] - tr[0]) / 2 * f;
+  const span = Math.min(Math.max(half * 2, L.per), L.t1 - L.t0);
+  view = [c - span / 2, c + span / 2];
+  clampView(L);
+  if (visao === "graficos") renderGraficos(e);
+  atualizaZoomChip();
+}
+function deslocarPor(ms) {
+  const e = e_ultimo, L = limitesGraficos(e), tr = trechoAtual(e);
+  if (!L || !tr) return;
+  const span = tr[1] - tr[0];
+  view = [tr[0] + ms, tr[1] + ms];
+  clampView(L);
+  if (visao === "graficos") renderGraficos(e);
+  atualizaZoomChip();
+}
+function irAoFim() {
+  view = null;
+  if (visao === "graficos" && e_ultimo) renderGraficos(e_ultimo);
+  atualizaZoomChip();
+}
+function atualizaZoomChip() {
+  const chip = $("zoom-chip");
+  if (!chip) return;
+  const e = e_ultimo, L = limitesGraficos(e);
+  if (!L) { chip.textContent = "recorte: —"; return; }
+  const tr = trechoAtual(e);
+  const nv = tr ? L.vel.filter(v => v.ini_ms >= tr[0] - 1 && v.ini_ms < tr[1]).length : 0;
+  chip.textContent = view == null
+    ? `recorte: janela completa ${fmtH(tr[0])}–${fmtH(tr[1])} · ${nv} velas · seguindo o fim`
+    : `recorte histórico ${fmtH(tr[0])}–${fmtH(tr[1])} · ${nv} velas · botão “voltar ao mais recente” para acompanhar de novo`;
+}
+// tooltip: horário/valores da vela sob o cursor (mesmo caminho do mousemove)
+let mouse_xy = null;
+function tooltipEm(t, xy) {
+  const e = e_ultimo, L = limitesGraficos(e);
+  const el = $("tooltip-celula");
+  if (!L || !el) return;
+  const v = L.vel.find(x => t >= x.ini_ms && t < x.ini_ms + L.per);
+  if (!v) { el.style.display = "none"; return; }
+  el.textContent =
+    `vela ${fmtH(v.ini_ms)}–${fmtH(v.ini_ms + L.per)}${v.parcial ? " (aberta)" : ""}\n` +
+    `O ${v.o}  H ${v.h}  L ${v.l}  C ${v.c}\n` +
+    `vol ${v.vol_btc} BTC · n ${v.n}`;
+  el.style.display = "block";
+  const p = xy || mouse_xy || { x: innerWidth / 2, y: 120 };
+  el.style.left = Math.min(p.x + 14, innerWidth - 260) + "px";
+  el.style.top = Math.min(p.y + 12, innerHeight - 120) + "px";
+}
+function esconderTooltip() { const el = $("tooltip-celula"); if (el) el.style.display = "none"; }
+
+function renderCandles(m, tr) {
   const box = $("ch-candles");
   const vel = m.velas || [];
   const serie = m.vwap_serie || [];
   if (!vel.length) return vazio(box, "sem velas processadas ainda");
-  // escala temporal do PERÍODO EXIBIDO: largura real das velas, lacunas
-  // de tempo vazias, sem sinalizar período futuro como executado
+  // escala temporal do PERÍODO EXIBIDO e da janela de navegação: largura
+  // real das velas, lacunas de tempo vazias, sem futuro executado
   const per = m.periodo_ms || 1000;
   const W = 1000, H = 430, PL = 74, PR = 12, PT = 14, PB = 30;
-  const t0 = vel[0].ini_ms;
-  const t1 = Math.max(vel[vel.length - 1].ini_ms + per, t0 + per);
+  const t0 = tr ? tr[0] : vel[0].ini_ms;
+  const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
   let lo = Infinity, hi = -Infinity;
   for (const v of vel) { lo = Math.min(lo, v.l_micros); hi = Math.max(hi, v.h_micros); }
   for (const s of serie) { lo = Math.min(lo, s[1]); hi = Math.max(hi, s[1]); }
@@ -546,13 +635,14 @@ function renderCandles(m) {
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles de ${per / 1000} s e VWAP cumulativo'>${s}</svg>`;
 }
 
-function renderVolLiq(m) {
+function renderVolLiq(m, tr) {
   const box = $("ch-volliq");
   const vel = m.velas || [];
   if (!vel.length) return vazio(box, "sem intervalos processados ainda");
   const per = m.periodo_ms || 1000;
   const W = 620, H = 430, PL = 64, PR = 10, PT = 12, PB = 26;
-  const t0 = vel[0].ini_ms, t1 = Math.max(vel[vel.length - 1].ini_ms + per, t0 + per);
+  const t0 = tr ? tr[0] : vel[0].ini_ms;
+  const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
   const vmax = Math.max(1, ...vel.map(v => v.vol_sats));
   const lmax = Math.max(1, ...vel.map(v => Math.abs(v.liq_sats)));
   const volTop = PT, volBase = PT + (H - PT - PB) * 0.55;
@@ -648,7 +738,7 @@ function setVisao(v) {
   $("btn-graf").className = v === "graficos" ? "primary" : "";
   $("btn-foot").className = v === "footprint" ? "primary" : "";
   if (e_ultimo) {
-    if (visao === "graficos") renderGraficos(e_ultimo);
+    if (visao === "graficos") { renderGraficos(e_ultimo); atualizaZoomChip(); }
     if (visao === "footprint") renderFoot(e_ultimo);
   }
 }
@@ -665,6 +755,62 @@ $("sel-periodo").onchange = async () => {
 $("btn-tab").onclick = () => setVisao("tabelas");
 $("btn-graf").onclick = () => setVisao("graficos");
 $("btn-foot").onclick = () => setVisao("footprint");
+$("btn-zoom-").onclick = () => zoomPor(0.5);
+$("btn-zoom+").onclick = () => zoomPor(2);
+$("btn-fim").onclick = () => irAoFim();
+
+// roda do mouse = zoom no instante sob o cursor; arrasto = deslocamento
+// horizontal. Ambos chamam as MESMAS funções nomedadas dos botões.
+function ligarNavegacao(id, W, PL, PR) {
+  const box = $(id);
+  box.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    const r = box.getBoundingClientRect();
+    const frac = Math.min(Math.max((ev.clientX - r.left - PL / W * r.width)
+      / ((W - PL - PR) / W * r.width), 0), 1);
+    const tr = trechoAtual(e_ultimo);
+    if (!tr) return;
+    const t = tr[0] + frac * (tr[1] - tr[0]);
+    const f = ev.deltaY < 0 ? 0.7 : 1.4;
+    const e = e_ultimo, L = limitesGraficos(e);
+    if (!L) return;
+    const half = (tr[1] - tr[0]) / 2 * f;
+    const span = Math.min(Math.max(half * 2, L.per), L.t1 - L.t0);
+    view = [t - span * frac, t + span * (1 - frac)];
+    clampView(L);
+    if (visao === "graficos") renderGraficos(e);
+    atualizaZoomChip();
+  }, { passive: false });
+  let arrasto = null;
+  box.addEventListener("mousedown", (ev) => {
+    arrasto = { x: ev.clientX, v: trechoAtual(e_ultimo) };
+  });
+  addEventListener("mousemove", (ev) => {
+    mouse_xy = { x: ev.clientX, y: ev.clientY };
+    if (!arrasto) return;
+    const r = box.getBoundingClientRect();
+    const span = arrasto.v[1] - arrasto.v[0];
+    const ms = (ev.clientX - arrasto.x) / ((W - PL - PR) / W * r.width) * span;
+    view = [arrasto.v[0] - ms, arrasto.v[1] - ms];
+    const L = limitesGraficos(e_ultimo);
+    if (L) clampView(L);
+    if (visao === "graficos") renderGraficos(e_ultimo);
+    atualizaZoomChip();
+  });
+  addEventListener("mouseup", () => { arrasto = null; });
+  box.addEventListener("mousemove", (ev) => {
+    mouse_xy = { x: ev.clientX, y: ev.clientY };
+    const r = box.getBoundingClientRect();
+    const tr = trechoAtual(e_ultimo);
+    if (!tr) return;
+    const frac = Math.min(Math.max((ev.clientX - r.left - PL / W * r.width)
+      / ((W - PL - PR) / W * r.width), 0), 1);
+    tooltipEm(tr[0] + frac * (tr[1] - tr[0]));
+  });
+  box.addEventListener("mouseleave", esconderTooltip);
+}
+ligarNavegacao("ch-candles", 1000, 74, 12);
+ligarNavegacao("ch-volliq", 620, 64, 10);
 
 // ---- footprint (executado por preço × vela; sem ordens em repouso) ----
 // método do detalhe: o listener de clique em #foot-grid chama

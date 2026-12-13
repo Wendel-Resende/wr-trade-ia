@@ -605,8 +605,37 @@ agressor, horários e ids vêm da fita.
   trilha auto do grid de `main` colapsa quando as trilhas fixas consomem
   a altura; resolvido, mas a rolagem da seção ainda depende do container.
 
+## Etapa 2 (r12) — zoom e deslocamento horizontal sincronizados (sobre 32bc8e6)
+
+- **Janela de recorte compartilhada** entre candles e volume/saldo: os
+  dois painéis mapeiam a MESMA janela [t0, t1] (sincronia por construção).
+  Controles: botões − / + (zoom no centro), arrasto horizontal, roda do
+  mouse (zoom no instante sob o cursor) e botão “voltar ao mais recente”.
+- **Limites**: o limite direito para no ponto processado (última vela +
+  período; nada de futuro executado), o esquerdo na primeira vela; janela
+  mínima de uma vela; recorte colado dentro do intervalo.
+- **Atualizações não tiram o usuário do trecho histórico**: com recorte
+  definido e fora do fim, o estado novo não reposiciona; “voltar ao mais
+  recente” volta a acompanhar. O chip da toolbar mostra sempre o recorte
+  (horários, nº de velas, seguindo o fim ou histórico).
+- **Vela sob o cursor**: tooltip com horário/valores (O/H/L/C, vol, n, e
+  marca de vela aberta); mesmo handler do mousemove,
+  chamado pelo gancho com instante fixo em evidência.
+- **Motor intacto**: zoom/pan/toOLTIP são só vista (JS puro); relógio,
+  pausa, acumulados e fila não mudam — unit 29/29 sem alteração.
+- **Automação ≠ clique**: gancho `--gancho-zoom S,acao` (zoomin/zoomout/
+  pan-esq/pan-dir/fim/tooltip:INI) chama as MESMAS funções nomedadas dos
+  botões; sem Computer Use não há clique de ponteiro em janela nativa.
+- **Evidências**: `r12-zoom-historico.png` (recorte 15:19:32–15:19:59,
+  5 velas, tooltip de vela aberta) e `r12-zoom-fim.png` (janela completa,
+  21 velas, seguindo o fim).
+- **Limitações**: roda/arrasto dependem de eventos do mouse na janela
+  nativa (verificados pelo mesmo handler nomedado via gancho); o footprint
+  não tem zoom (grade horizontal com scroll manual).
+
 ## Próximo passo
 
-Seletor de período 1 s / 5 s / 15 s / 1 min (candles, saldo, volume e
-footprint sincronizados dos eventos executados até o ponto atual; VWAP e
-replay preservados na troca) — marco seguinte da WR Trade IA.
+Leitura pública ao vivo com a navegação temporal (recorte e tooltip nas
+leituras ao vivo) e integração da grade do footprint com o recorte —
+marcos seguintes da WR Trade IA, dentro das mesmas regras (sem futuro,
+sem duplicidade, sem sinal).
