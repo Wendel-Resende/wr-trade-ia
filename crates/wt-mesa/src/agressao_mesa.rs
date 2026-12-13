@@ -10,8 +10,7 @@
 //! maior `E` já processado (negócio ou livro), então a leitura fica “parada”
 //! quando os negócios param e o livro continua andando.
 //!
-//! Lacuna na sequência, negócio acima de 42,9 BTC (limite u32 em satoshi) ou
-//! ordem regressiva: o motor trava por regra. A mesa então começa um trecho
+//! Lacuna na sequência ou ordem regressiva: o motor trava por regra. A mesa então começa um trecho
 //! novo a partir do negócio seguinte e mostra quantas vezes isso aconteceu;
 //! nada da leitura anterior atravessa a lacuna.
 
@@ -147,16 +146,7 @@ impl LeituraMesa {
         let time_ms = n.hora_negocio_ms.or(n.e_ms).unwrap_or(n.recep_ms);
         let received_ms = n.e_ms.unwrap_or(time_ms).max(time_ms);
         self.relogio(received_ms);
-        let Ok(quantidade) = u32::try_from(n.qtd_sats) else {
-            self.recomecar(
-                format!(
-                    "negócio t={} acima do limite de 42,9 BTC; leitura recomeçou depois dele",
-                    n.t
-                ),
-                n.t + 1,
-            );
-            return;
-        };
+        let quantidade = n.qtd_sats;
         let aggressor = match n.agressor {
             "buy" => Aggressor::Buy,
             "sell" => Aggressor::Sell,
@@ -482,15 +472,15 @@ mod tests {
     }
 
     #[test]
-    fn negocio_grande_demais_recomeca_depois_dele() {
+    fn negocio_acima_de_42_95_btc_entra_inteiro() {
         let mut m = LeituraMesa::nova("BTCUSDT", "teste");
         let p = 100_000_000_000i64;
         m.registrar(&neg(1, p, 1000, "buy", 1000));
         m.registrar(&neg(2, p, 5_000_000_000, "buy", 2000)); // 50 BTC
         m.registrar(&neg(3, p, 1000, "sell", 3000));
         let v = m.json(10);
-        assert_eq!(v["trecho"], 2);
-        assert_eq!(v["saldo_trecho_sats"], -1000);
+        assert_eq!(v["trecho"], 1);
+        assert_eq!(v["saldo_trecho_sats"], 1000 + 5_000_000_000i64 - 1000);
     }
 
     #[test]
