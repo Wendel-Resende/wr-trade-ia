@@ -3063,6 +3063,21 @@ mod testes {
         // parcial na última vela (instante 21000 < 25000)
         let velas = est["metricas"]["velas"].as_array().unwrap();
         assert_eq!(velas.last().unwrap()["parcial"], Value::from(true));
+        // troca de período EM PAUSA e retomada: pausa preserva acumulado,
+        // posição e agregado; retomar não duplica nem avança nada.
+        st.pausado = true;
+        st.periodo_ui = 15000;
+        assert_eq!((st.metricas.vwap_num, st.metricas.vwap_den), (vn, vd));
+        assert_eq!(st.metricas.n_contados, nc);
+        assert_eq!(st.pos, pos);
+        let c15 = st.metricas.candles_periodo(15000);
+        assert_eq!(c15.iter().map(|(b, _)| *b).collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(c15.iter().map(|(_, c)| c.n).sum::<u64>(), 4); // reenvio (uid repetido) fora; 4 efetivos
+        st.pausado = false; // retomada
+        let c15b = st.metricas.candles_periodo(15000);
+        assert_eq!(c15b.iter().map(|(b, c)| (*b, c.vol_sats)).collect::<Vec<_>>(),
+                   c15.iter().map(|(b, c)| (*b, c.vol_sats)).collect::<Vec<_>>());
+        assert_eq!((st.metricas.vwap_num, st.metricas.vwap_den), (vn, vd));
     }
 
     #[test]

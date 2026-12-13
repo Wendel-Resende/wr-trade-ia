@@ -514,10 +514,11 @@ agressor, horários e ids vêm da fita.
   recomputa o agregado em Python puro e compara bucket a bucket (OHLC,
   saldo, totais do footprint) nos 4 períodos da sessão de referência:
   82/21/7/2 velas conferidas, idênticas.
-- **Testes**: unit 28/28, incluindo
+- **Testes**: unit 29/29, incluindo
   `periodo_agrega_limites_silencio_reenvio_troca` (fronteira a 5000 ms,
   silêncio 10–20 s vira lacuna, reenvio exato contado uma vez, troca de
-  período preserva VWAP/totais/posição, parcial na última vela).
+  período preserva VWAP/totais/posição, parcial na última vela, troca em
+  pausa e retomada sem duplicar nem avançar o agregado).
 - **Evidências**: `r11-periodo-5s-largo.png` e
   `r11-periodo-5s-estreito.png` (estados comparáveis; toolbar estreita
   com todos os controles acessíveis).
