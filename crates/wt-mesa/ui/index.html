@@ -176,7 +176,8 @@
           title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
   <button id="btn-tab" class="primary">tabelas</button>
   <button id="btn-graf">gráficos</button>
-  <button id="btn-foot" title="volume executado por preço dentro da vela; lado desconhecido separado; sem ordens em repouso; com zoom/arrasto, a grade sincroniza com o recorte dos gráficos">footprint</button>
+  <button id="btn-foot" title="volume executado por preço dentro da vela; lado desconhecido separado; com zoom/arrasto, a grade sincroniza com o recorte dos gráficos">footprint</button>
+  <button id="btn-repouso" title="ordens em repouso no livro por vela (estado na última atualização aplicada); clique num nível para drill-down da série do tempo">repouso</button>
   <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
   <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores">+</button>
   <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações">voltar ao mais recente</button>
@@ -243,6 +244,11 @@
     <h2 id="foot-titulo">footprint — volume executado por preço dentro da vela</h2>
     <div id="foot-det" class="foot-det">clique numa célula para ver o detalhe exato (sats) da vela × preço</div>
     <div id="foot-grid" class="foot-grid"></div>
+  </section>
+  <section id="sec-repouso" style="display:none">
+    <h2 id="repouso-titulo">repouso — ordens em repouso no livro por vela</h2>
+    <div id="repouso-det" class="foot-det">clique num nível (DOM atual ou célula da grade) para ver a série do tempo naquele preço</div>
+    <div id="repouso-grid" class="foot-grid"></div>
   </section>
 </main>
 <div id="tooltip-celula"></div>
@@ -505,6 +511,7 @@ async function atualizar() {
     e_ultimo = e;
     if (visao === "graficos") renderGraficos(e);
     if (visao === "footprint") renderFoot(e);
+    if (visao === "repouso") renderRepouso(e);
     reconciliaTooltip(e);
   } catch (err) { /* janela fechando */ }
 }
@@ -803,9 +810,11 @@ function setVisao(v) {
   $("linha2-tabelas").style.display = v === "tabelas" ? "grid" : "none";
   $("linha2-graficos").style.display = v === "graficos" ? "grid" : "none";
   $("sec-foot").style.display = v === "footprint" ? "block" : "none";
+  $("sec-repouso").style.display = v === "repouso" ? "block" : "none";
   $("btn-tab").className = v === "tabelas" ? "primary" : "";
   $("btn-graf").className = v === "graficos" ? "primary" : "";
   $("btn-foot").className = v === "footprint" ? "primary" : "";
+  $("btn-repouso").className = v === "repouso" ? "primary" : "";
   if (e_ultimo) {
     if (visao === "graficos") { renderGraficos(e_ultimo); atualizaZoomChip(); }
     if (visao === "footprint") {
@@ -814,6 +823,7 @@ function setVisao(v) {
       renderFoot(e_ultimo); atualizaZoomChip();
       atualizar();
     }
+    if (visao === "repouso") { renderRepouso(e_ultimo); atualizar(); }
   }
 }
 $("sel-periodo").onchange = async () => {
@@ -829,6 +839,7 @@ $("sel-periodo").onchange = async () => {
 $("btn-tab").onclick = () => setVisao("tabelas");
 $("btn-graf").onclick = () => setVisao("graficos");
 $("btn-foot").onclick = () => setVisao("footprint");
+$("btn-repouso").onclick = () => setVisao("repouso");
 $("btn-zoom+").onclick = () => zoomPor(0.5); // + aproxima
 $("btn-zoom-").onclick = () => zoomPor(2);    // − afasta
 $("btn-fim").onclick = () => irAoFim();
@@ -992,6 +1003,90 @@ function renderFoot(e) {
     }
   }
 }
+// ---- repouso (r15): ordens em repouso no livro por vela + drill-down ----
+let repouso_sel = null;
+
+function renderRepouso(e) {
+  const rp = e.repouso || {};
+  const per = rp.periodo_ms || 1000;
+  const velas = rp.velas || [];
+  const precos = [];
+  const vistos = new Set();
+  for (const v of velas)
+    for (const r of (v.rows || []))
+      if (!vistos.has(r.preco_micros)) { vistos.add(r.preco_micros); precos.push(r.preco_micros); }
+  precos.sort((a, b) => b - a);
+  $("repouso-titulo").textContent =
+    `repouso — ordens em repouso na última atualização aplicada da vela ` +
+    `(${per / 1000} s, recepção local) · últimas ${velas.length} velas · ` +
+    `top ${rp.niveis_lim ?? "?"} níveis por lado · velas sem atualização ausentes · ` +
+    `sem futuro · sem duplicidade`;
+  // DOM atual (quadro do motor): escada com clique para drill-down
+  const q = e.quadro || {};
+  const asks = (q.asks || []).slice().reverse();
+  const bids = q.bids || [];
+  let s = `<table class="foot"><thead><tr><th class="txt">DOM atual (agora)</th><th>repouso BTC</th><th class="txt"></th><th>repouso BTC</th></tr></thead><tbody>`;
+  const n = Math.max(asks.length, bids.length);
+  for (let i = 0; i < n; i++) {
+    const b = bids[i], a = asks[i];
+    s += "<tr>";
+    s += b ? `<td class="txt bid cell" data-p="${b[0]}" title="preço ${(b[0] / 1e6).toFixed(2)} — clique: drill-down">C ${(b[0] / 1e6).toFixed(2)}</td><td class="bid">${(b[1] / 1e8).toFixed(5)}</td>`
+              : "<td>—</td><td>—</td>";
+    s += a ? `<td class="txt ask cell" data-p="${a[0]}" title="preço ${(a[0] / 1e6).toFixed(2)} — clique: drill-down">V ${(a[0] / 1e6).toFixed(2)}</td><td class="ask">${(a[1] / 1e8).toFixed(5)}</td>`
+              : "<td>—</td><td>—</td>";
+    s += "</tr>";
+  }
+  s += `</tbody></table>`;
+  // grade por vela: repouso por preço (estado da última atualização aplicada)
+  let t = `<table class="foot"><thead><tr><th class="txt">preço</th>` +
+    velas.map(v => `<th${v.parcial ? ` class="aberta"` : ""} title="as_of ${v.as_of_ms != null ? fmtH(v.as_of_ms) : "n/d"} · uid ${v.update_id ?? "n/d"}">${fmtH(v.ini_ms)}${v.parcial ? " ◐" : ""}</th>`).join("") +
+    `</tr></thead><tbody>`;
+  for (const p of precos) {
+    t += `<tr><td class="txt">${(p / 1e6).toFixed(2)}</td>`;
+    for (const v of velas) {
+      const r = (v.rows || []).find(x => x.preco_micros === p);
+      if (r) {
+        t += `<td class="cell" data-p="${p}" data-i="${v.ini_ms}" ` +
+          `title="preço ${(p / 1e6).toFixed(2)} · vela ${fmtH(v.ini_ms)} · ` +
+          `repouso C ${btcSats(r.bid_sats)} · V ${btcSats(r.ask_sats)} BTC">` +
+          (Number(r.bid_sats) > 0 ? `<span class="fb">C ${btcSats(r.bid_sats)}</span>` : "") +
+          (Number(r.ask_sats) > 0 ? `<span class="fs">V ${btcSats(r.ask_sats)}</span>` : "") +
+          `</td>`;
+      } else {
+        t += `<td></td>`;
+      }
+    }
+    t += `</tr>`;
+  }
+  t += `</tbody></table>`;
+  $("repouso-grid").innerHTML = s + t;
+  document.querySelectorAll("#repouso-grid td.cell").forEach(td => {
+    td.onclick = () => drillRepouso(Number(td.dataset.p));
+  });
+  if (repouso_sel != null) {
+    document.querySelectorAll(`#repouso-grid td.cell[data-p="${repouso_sel}"]`)
+      .forEach(td => td.classList.add("sel"));
+  }
+}
+
+async function drillRepouso(p) {
+  repouso_sel = p;
+  document.querySelectorAll("#repouso-grid td.cell.sel").forEach(td => td.classList.remove("sel"));
+  document.querySelectorAll(`#repouso-grid td.cell[data-p="${p}"]`)
+    .forEach(td => td.classList.add("sel"));
+  let d;
+  try { d = await invoke("repouso_nivel", { precoMicros: p }); } catch (err) { return; }
+  if (d.erro) { $("repouso-det").textContent = d.erro; return; }
+  const pts = (d.serie || []).slice(-40);
+  const linhas = pts.map(([ini, bid, ask]) =>
+    `${fmtH(ini)}  C ${(bid / 1e8).toFixed(5)}  V ${(ask / 1e8).toFixed(5)}`).join("\n");
+  $("repouso-det").textContent =
+    `drill-down nível ${(p / 1e6).toFixed(2)} USDT · ${d.pontos} velas com repouso ` +
+    `(últimas ${pts.length} exibidas) · atual no livro: ` +
+    (d.atual_sats == null ? "ausente" : `${(d.atual_sats / 1e8).toFixed(5)} BTC`) + "\n" +
+    (linhas || "sem velas registradas");
+}
+
 function texto_detalhe(p_str, i_str) {
   const fp = (e_ultimo || {}).footprint || {};
   const v = (fp.velas || []).find(x => String(x.ini_ms) === i_str);

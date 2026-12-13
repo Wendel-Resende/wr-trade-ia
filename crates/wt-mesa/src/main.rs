@@ -32,11 +32,18 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::{Manager, State};
-use wt_core::connectors::binance_livro::{parse_preco_micros, parse_qtd_sats};
+use wt_core::connectors::binance_livro::{
+    parse_preco_micros, parse_qtd_sats, EstadoLivro, Livro,
+};
 use wt_core::replay_livro::{formatar_preco, ReplaySessao};
 
 const PROFUNDIDADE_MESA: usize = 12;
 const FITA_EXIBIDA: usize = 140; // linhas de negócios exibidas na fita
+/// Níveis por lado gravados no footprint de ordens em repouso (estado por
+/// vela de 1 s): profundidade suficiente para a grade sem explodir a
+/// memória em sessões longas. Limite EXPLÍCITO (exibido no bloco); fora
+/// dele o repouso não é inventado.
+const REPOUSO_NIVEIS: usize = 60;
 
 /// Um negócio da gravação, com agressor oficial e saldo acumulado até ele.
 struct LinhaNegocio {
@@ -134,10 +141,25 @@ struct Footprint {
     total_unk: i128,
 }
 
+/// Ordens EM REPOUSO no livro na última atualização EFETIVAMENTE aplicada
+/// dentro de uma vela de 1 s (bucket pela recepção local da linha): por
+/// preço, (compra sats, venda sats). Sobrescrever dentro do bucket = estado
+/// ao fim da vela; velas sem atualização aplicada ficam AUSENTES (nunca se
+/// inventa estado). Distingue do footprint executado: aqui entra o que está
+/// no livro, não o que negociou.
+#[derive(Default, Clone)]
+struct RepousoVela {
+    por_preco: std::collections::BTreeMap<i64, (u64, u64)>, // preco -> (bid, ask) sats
+    as_of_ms: Option<i64>,     // recepção local da linha que aplicou o estado
+    update_id: Option<u64>,    // último update id aplicado (auditoria)
+}
+
 struct Metricas {
     periodo_ms: i64,
     candles: std::collections::BTreeMap<i64, CandleAgg>,
     foot: Footprint,
+    /// Footprint de ordens em repouso, bucket de 1 s (r15).
+    repouso: std::collections::BTreeMap<i64, RepousoVela>,
     vwap_num: i128, // Σ preço_micros * qtd_sats
     vwap_den: i128, // Σ qtd_sats
     vol_preco: std::collections::BTreeMap<i64, (u64, u64, u64)>, // tick -> (tot, buy, sell) sats
@@ -150,6 +172,7 @@ struct Metricas {
 impl Metricas {
     fn novo(periodo_ms: i64) -> Self {
         Metricas { periodo_ms, candles: Default::default(), foot: Default::default(),
+                   repouso: Default::default(),
                    vwap_num: 0, vwap_den: 0,
                    vol_preco: Default::default(), n_contados: 0, vwap_serie: Vec::new() }
     }
@@ -646,6 +669,152 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
 /// que intersectam [t0, t1) pelo critério único dos gráficos
 /// (`ini < t1 && ini+período > t0`, bordas incluídas), em vez das últimas
 /// `velas_lim`. Totais da sessão não mudam com o recorte.
+/// Registra o estado do livro em repouso na vela de 1 s da linha que
+/// EFETIVAMENTE aplicou uma atualização (snapshot/depth com mudança de
+/// update id). Só com livro válido; `hora` é a recepção local da linha.
+/// Mesmo caminho no replay e no ao vivo (única fonte de registro).
+fn registrar_repouso(metricas: &mut Metricas, livro: &Livro, hora: Option<i64>) {
+    let Some(h) = hora else { return };
+    if !matches!(livro.estado(), EstadoLivro::Valido) {
+        return; // livro inválido/ressincronizando: nenhum estado válido
+    }
+    let b = h.div_euclid(1000);
+    let (bids, asks) = livro.profundidade(REPOUSO_NIVEIS);
+    let mut por_preco: std::collections::BTreeMap<i64, (u64, u64)> =
+        std::collections::BTreeMap::new();
+    for &(p, q) in &bids {
+        por_preco.entry(p).or_insert((0, 0)).0 += q;
+    }
+    for &(p, q) in &asks {
+        por_preco.entry(p).or_insert((0, 0)).1 += q;
+    }
+    metricas.repouso.insert(b, RepousoVela {
+        por_preco,
+        as_of_ms: Some(h),
+        update_id: livro.ultimo_update_id(),
+    });
+}
+
+/// Footprint de repouso fundido pelo período de exibição: cada bucket traz
+/// o ÚLTIMO estado registrado dentro dele. NÃO soma velas: ordem em
+/// repouso persiste entre velas e somar contaria a mesma ordem várias vezes.
+fn repouso_periodo(metricas: &Metricas, periodo: i64) -> Vec<(i64, RepousoVela)> {
+    let mut out: Vec<(i64, RepousoVela)> = Vec::new();
+    for (b, r) in metricas.repouso.iter() {
+        let bucket = (b * 1000) / periodo;
+        match out.last_mut() {
+            Some((lb, lr)) if *lb == bucket => *lr = r.clone(),
+            _ => out.push((bucket, r.clone())),
+        }
+    }
+    out
+}
+
+/// Bloco `repouso` do estado/relatório: ordens em repouso por vela, mesma
+/// regra de recorte/janela do footprint executado (critério único de
+/// interseção da UI). Sem futuro: só buckets já registrados.
+fn repouso_json(metricas: &Metricas, velas_lim: usize, periodo: i64,
+                agora_ms: Option<i64>, recorte: Option<(i64, i64)>) -> Value {
+    let all = repouso_periodo(metricas, periodo);
+    let sel: &[(i64, RepousoVela)] = if let Some((t0, t1)) = recorte {
+        let mut ini = None;
+        let mut fim = None;
+        for (i, (bk, _)) in all.iter().enumerate() {
+            if bk * periodo < t1 && (bk + 1) * periodo > t0 {
+                if ini.is_none() { ini = Some(i); }
+                fim = Some(i + 1);
+            }
+        }
+        match (ini, fim) {
+            (Some(i), Some(j)) => &all[i..j],
+            _ => &all[..0],
+        }
+    } else if velas_lim > 0 && all.len() > velas_lim {
+        &all[all.len() - velas_lim..]
+    } else {
+        &all[..]
+    };
+    let velas: Vec<Value> = sel.iter().map(|(b, r)| {
+        // linhas por preço, melhor preço primeiro em cada lado (ordem DOM:
+        // preço descendente, vendas acima das compras)
+        let rows: Vec<Value> = r.por_preco.iter()
+            .rev()
+            .map(|(p, (bid, ask))| json!({
+                "preco_micros": p,
+                "preco": formatar_preco(*p).trim().to_string(),
+                "bid_sats": bid.to_string(), "ask_sats": ask.to_string(),
+                "bid_btc": btc_fmt(*bid), "ask_btc": btc_fmt(*ask),
+            }))
+            .collect();
+        let soma_bid: u64 = r.por_preco.values().map(|x| x.0).sum();
+        let soma_ask: u64 = r.por_preco.values().map(|x| x.1).sum();
+        json!({
+            "ini_ms": b * periodo,
+            "parcial": agora_ms.map_or(true, |a| (b + 1) * periodo > a),
+            "as_of_ms": r.as_of_ms,
+            "update_id": r.update_id,
+            "niveis": r.por_preco.len(),
+            "soma_compra_sats": soma_bid.to_string(),
+            "soma_venda_sats": soma_ask.to_string(),
+            "soma_compra_btc": btc_fmt(soma_bid),
+            "soma_venda_btc": btc_fmt(soma_ask),
+            "rows": rows,
+        })
+    }).collect();
+    json!({
+        "periodo_ms": periodo,
+        "nota": "ordens em repouso no livro na última atualização aplicada \
+                 da vela (recepção local); top níveis por lado; velas sem \
+                 atualização ausentes; sem futuro; sem duplicidade",
+        "niveis_lim": REPOUSO_NIVEIS,
+        "aberta_ms": all.last().filter(|(b, _)| {
+            agora_ms.map_or(true, |a| (b + 1) * periodo > a)
+        }).map(|(b, _)| b * periodo),
+        "janela_modo": if recorte.is_some() { "recorte" } else { "ultimas_velas" },
+        "recorte_ms": recorte.map(|(a, b)| json!([a, b])).unwrap_or(Value::Null),
+        "velas": velas,
+    })
+}
+
+/// Drill-down por nível (r15): série do repouso de um preço nas velas já
+/// processadas + quantidade atual no livro. Sem futuro: só o registrado.
+fn repouso_nivel_json(metricas: &Metricas, livro: &Livro, preco_micros: i64) -> Value {
+    let serie: Vec<[i64; 3]> = metricas.repouso.iter()
+        .filter(|(_, r)| r.por_preco.contains_key(&preco_micros))
+        .map(|(b, r)| {
+            let (bid, ask) = r.por_preco.get(&preco_micros).copied().unwrap_or((0, 0));
+            [b * 1000, bid as i64, ask as i64]
+        })
+        .collect();
+    // decimação para a UI (mantém forma e extremos, regra do VWAP)
+    let serie = if serie.len() > 900 {
+        let step = (serie.len() / 900).max(1);
+        let mut out: Vec<[i64; 3]> = serie.iter().step_by(step).copied().collect();
+        if let Some(last) = serie.last() {
+            if out.last() != Some(last) {
+                out.push(*last);
+            }
+        }
+        out
+    } else {
+        serie
+    };
+    let (bids, asks) = livro.profundidade(usize::MAX);
+    let atual = bids.iter().chain(asks.iter())
+        .find(|&&(p, _)| p == preco_micros)
+        .map(|&(_, q)| q);
+    json!({
+        "preco_micros": preco_micros,
+        "preco": formatar_preco(preco_micros).trim().to_string(),
+        "nota": "repouso por vela de 1 s (última atualização aplicada); \
+                 serie [ini_ms, bid_sats, ask_sats]; só o já processado",
+        "serie": serie,
+        "pontos": serie.len(),
+        "atual_sats": atual,
+        "estado_livro": livro.estado().nome(),
+    })
+}
+
 fn footprint_json(metricas: &Metricas, velas_lim: usize, rows_lim: usize,
                   periodo: i64, agora_ms: Option<i64>,
                   recorte: Option<(i64, i64)>) -> Value {
@@ -998,6 +1167,9 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
         "carga_seq": st.carga_seq,
         "footprint": footprint_json(&st.metricas, 12, 0, st.periodo_ui,
                                     st.instante_ms, recorte),
+        // r15: ordens em repouso por vela (mesmo recorte/janela do footprint)
+        "repouso": repouso_json(&st.metricas, 12, st.periodo_ui,
+                                st.instante_ms, recorte),
         "metricas": {
             // período EXIBIDO (o acumulador de 1 s não é o período da grade)
             "periodo_ms": st.periodo_ui,
@@ -1047,6 +1219,9 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
     {
         if let Some(r) = hora {
             st.last_prof_ms = Some(r);
+            // r15: ordens em repouso na vela da atualização EFETIVAMENTE
+            // aplicada (mesmo caminho no replay e no ao vivo)
+            registrar_repouso(&mut st.metricas, &st.replay.livro, Some(r));
         }
     }
     if tipo == "trade" {
@@ -1700,6 +1875,17 @@ fn mesa_set_periodo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, periodo: i64) -> 
     Ok(estado_json(&st))
 }
 
+/// Drill-down por nível (r15): clique num preço da grade de repouso pede a
+/// série daquele nível nas velas já processadas + quantidade atual.
+#[tauri::command]
+fn repouso_nivel(estado: State<'_, Arc<Mutex<EstadoFeed>>>, preco_micros: i64) -> Value {
+    let st = estado.lock().unwrap();
+    if st.sessao.is_none() {
+        return json!({ "erro": "sem sessão carregada" });
+    }
+    repouso_nivel_json(&st.metricas, &st.replay.livro, preco_micros)
+}
+
 #[tauri::command]
 fn mesa_estado(estado: State<'_, Arc<Mutex<EstadoFeed>>>,
                recorte: Option<Vec<i64>>) -> Value {
@@ -1943,9 +2129,17 @@ fn modo_verificar(args: &[String]) -> ! {
     let mut instante: Option<i64> = None; // mesmo instante exibido da UI
     let mut saida = Vec::new();
     for (n, v) in sessao.fita.iter().enumerate() {
+        let antes_prof_v = replay.livro.ultimo_update_id();
         replay.alimentar(v, (n + 1) as u64);
         if let Some(h) = hora_linha(v) {
             instante = Some(instante.map_or(h, |a| a.max(h)));
+        }
+        let tipo_v = v.get("tipo").and_then(|t| t.as_str()).unwrap_or("");
+        // r15: mesmo registro de repouso do caminho da UI (processar_proxima)
+        if matches!(tipo_v, "snapshot" | "depth")
+            && replay.livro.ultimo_update_id() != antes_prof_v
+        {
+            registrar_repouso(&mut metricas, &replay.livro, hora_linha(v));
         }
         if v.get("tipo").and_then(|t| t.as_str()) == Some("trade") {
             negocio_idx += 1;
@@ -1993,6 +2187,21 @@ fn modo_verificar(args: &[String]) -> ! {
                     .map(|x| x.saldo_compra_sats as i128 - x.saldo_venda_sats as i128)
                     .unwrap_or(0),
                 "negocios_vistos": negocio_idx,
+                // r15: repouso vigente no instante do ponto (última vela
+                // registrada até aqui; sem futuro)
+                "repouso_atual": metricas.repouso.iter()
+                    .filter(|&(b, _)| {
+                        instante.map_or(true, |h| b * 1000 <= h)
+                    })
+                    .next_back()
+                    .map(|(b, r)| json!({
+                        "vela_ms": b * 1000,
+                        "as_of_ms": r.as_of_ms,
+                        "update_id": r.update_id,
+                        "niveis": r.por_preco.len(),
+                        "soma_compra_sats": r.por_preco.values().map(|x| x.0).sum::<u64>().to_string(),
+                        "soma_venda_sats": r.por_preco.values().map(|x| x.1).sum::<u64>().to_string(),
+                    })),
                 // formato COMPLETO padrão (consumido por binance_mesa_testes.py):
                 // o relatório é que limita a saída compacta, não o verificar.
                 "metricas": {
@@ -2038,6 +2247,9 @@ fn modo_verificar(args: &[String]) -> ! {
         },
         "footprint": footprint_json(&metricas, 0, 0, metricas.periodo_ms,
                                     instante, None),
+        // r15: footprint de ordens em repouso (1 s e período de verificação)
+        "repouso": repouso_json(&metricas, 0, periodo_ver, instante, None),
+        "repouso_1s": repouso_json(&metricas, 0, 1000, instante, None),
         "vwap_serie": metricas.vwap_serie.iter()
             .map(|&(t, v)| json!([t, v])).collect::<Vec<_>>(),
         "relatorio": {
@@ -2597,6 +2809,7 @@ fn main() {
             mesa_passo,
             mesa_velocidade,
             mesa_set_periodo,
+            repouso_nivel,
             mesa_config,
             mesa_ao_vivo_parar,
             mesa_ao_vivo_iniciar,
@@ -3205,6 +3418,133 @@ mod testes {
         let rows_est = est["footprint"]["velas"][0]["rows"]
             .as_array().unwrap().len();
         assert_eq!(rows_est, 72, "estado da janela sem truncamento");
+    }
+
+    fn depth(t: i64, U: u64, u: u64, bids: &[(&str, &str)], asks: &[(&str, &str)]) -> Value {
+        json!({"tipo": "depth", "received_local_ms": t, "raw": {
+            "e": "depthUpdate", "s": "BTCUSDT", "E": t, "U": U, "u": u,
+            "b": bids.iter().map(|(p, q)| json!([p, q])).collect::<Vec<_>>(),
+            "a": asks.iter().map(|(p, q)| json!([p, q])).collect::<Vec<_>>(),
+        }})
+    }
+
+    #[test]
+    fn repouso_ultimo_estado_aplicado_por_vela() {
+        // r15: cada vela de 1 s traz o estado do livro na ÚLTIMA atualização
+        // efetivamente aplicada; velas sem aplicação ficam ausentes.
+        let dir = sessao_sintetica("repouso-1", &[
+            snapshot(1000), // luid 1: bid 90000.00=1.0, ask 90001.00=1.0
+            depth(1200, 2, 2, &[("90000.00", "2.0")], &[("90001.00", "1.0")]),
+            trade(1, 1500, "90000.00", "0.10000000", Some(false)),
+            depth(2400, 3, 3, &[("89999.99", "1.5")], &[]),
+            json!({"tipo": "fim_coleta", "received_local_ms": 3000}),
+        ]);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        while processar_proxima(&mut st) {}
+        let rep = repouso_json(&st.metricas, 0, 1000, None, None);
+        let velas = rep["velas"].as_array().unwrap();
+        assert_eq!(velas.len(), 2, "duas velas com atualização aplicada");
+        // vela 1 (ini 1000): estado final do bucket = diff de 1200 ms
+        // (bid 90000.00=2.0 substitui 1.0 do snapshot; ask permanece)
+        let v1 = &velas[0];
+        assert_eq!(v1["ini_ms"], Value::from(1000));
+        assert_eq!(v1["soma_compra_sats"], Value::from("200000000"));
+        assert_eq!(v1["soma_venda_sats"], Value::from("100000000"));
+        assert_eq!(v1["niveis"], Value::from(2));
+        let rows1 = v1["rows"].as_array().unwrap();
+        let r1 = rows1.iter().find(|r| r["preco_micros"].as_i64() == Some(90_000_000_000)).unwrap();
+        assert_eq!(r1["bid_sats"], Value::from("200000000"));
+        // vela 2 (ini 2000): diff só toca 89999.99; o resto persiste
+        let v2 = &velas[1];
+        assert_eq!(v2["ini_ms"], Value::from(2000));
+        assert_eq!(v2["niveis"], Value::from(3));
+        assert_eq!(v2["soma_compra_sats"], Value::from("350000000"),
+                   "2.0 + 1.5 BTC em repouso");
+        assert_eq!(v2["soma_venda_sats"], Value::from("100000000"));
+        // negócios NÃO entram no repouso (só o livro)
+        assert!(rep["nota"].as_str().unwrap().contains("repouso"));
+    }
+
+    #[test]
+    fn repouso_periodo_ultimo_estado_nao_soma_e_recorte() {
+        // período maior funde velas: úLTIMO estado vence, sem somar a mesma
+        // ordem em repouso várias vezes; recorte usa o critério único.
+        let dir = sessao_sintetica("repouso-2", &[
+            snapshot(1000),
+            depth(1200, 2, 2, &[("90000.00", "2.0")], &[("90001.00", "1.0")]),
+            depth(2400, 3, 3, &[("89999.99", "1.5")], &[]),
+            json!({"tipo": "fim_coleta", "received_local_ms": 3000}),
+        ]);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        while processar_proxima(&mut st) {}
+        let rep5 = repouso_json(&st.metricas, 0, 5000, None, None);
+        let velas = rep5["velas"].as_array().unwrap();
+        assert_eq!(velas.len(), 1, "um único bucket de 5 s");
+        assert_eq!(velas[0]["soma_compra_sats"], Value::from("350000000"),
+                   "último estado, não soma (seria 550000000)");
+        // recorte [2000, 3000): só a vela de 1 s que cruza (critério único)
+        let repc = repouso_json(&st.metricas, 0, 1000, None, Some((2000, 3000)));
+        let velasc = repc["velas"].as_array().unwrap();
+        assert_eq!(velasc.len(), 1);
+        assert_eq!(velasc[0]["ini_ms"], Value::from(2000));
+        assert_eq!(repc["janela_modo"], Value::from("recorte"));
+    }
+
+    #[test]
+    fn repouso_drilldown_por_nivel_so_processado() {
+        let dir = sessao_sintetica("repouso-3", &[
+            snapshot(1000),
+            depth(1200, 2, 2, &[("90000.00", "2.0")], &[("90001.00", "1.0")]),
+            depth(2400, 3, 3, &[("89999.99", "1.5")], &[]),
+            json!({"tipo": "fim_coleta", "received_local_ms": 3000}),
+        ]);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        // sem futuro: antes de processar nada, série vazia
+        let d0 = repouso_nivel_json(&st.metricas, &st.replay.livro, 90_000_000_000);
+        assert_eq!(d0["pontos"], Value::from(0));
+        assert!(d0["serie"].as_array().unwrap().is_empty());
+        // processa até a vela 2: preço 90000.00 aparece nas duas velas
+        while processar_proxima(&mut st) {}
+        let d = repouso_nivel_json(&st.metricas, &st.replay.livro, 90_000_000_000);
+        let serie = d["serie"].as_array().unwrap();
+        assert_eq!(serie.len(), 2);
+        assert_eq!(serie[0], json!([1000, 200000000, 0]));
+        assert_eq!(serie[1], json!([2000, 200000000, 0]));
+        // quantidade ATUAL no livro (não depende da janela)
+        assert_eq!(d["atual_sats"], Value::from(200000000));
+        // preço que só existe numa vela: série de 1 ponto
+        let d2 = repouso_nivel_json(&st.metricas, &st.replay.livro, 89_999_990_000);
+        assert_eq!(d2["pontos"], Value::from(1));
+        assert_eq!(d2["serie"][0], json!([2000, 150000000, 0]));
+        // preço inexistente: série vazia, atual null
+        let d3 = repouso_nivel_json(&st.metricas, &st.replay.livro, 91_000_000_000);
+        assert_eq!(d3["pontos"], Value::from(0));
+        assert_eq!(d3["atual_sats"], Value::Null);
+    }
+
+    #[test]
+    fn repouso_zera_em_troca_de_sessao() {
+        let dir = sessao_sintetica("repouso-troca", &[
+            snapshot(1000),
+            depth(1200, 2, 2, &[("90000.00", "2.0")], &[]),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let dir2 = sessao_sintetica("repouso-troca2", &[
+            snapshot(5000),
+            json!({"tipo": "fim_coleta", "received_local_ms": 6000}),
+        ]);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        while processar_proxima(&mut st) {}
+        assert!(!st.metricas.repouso.is_empty());
+        // troca de sessão: nenhum repouso da sessão passada persiste
+        carregar_no_estado(&mut st, dir2.to_str().unwrap()).unwrap();
+        assert!(st.metricas.repouso.is_empty());
+        let est = estado_json(&st);
+        assert!(est["repouso"]["velas"].as_array().unwrap().is_empty());
     }
 
     #[test]

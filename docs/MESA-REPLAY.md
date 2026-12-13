@@ -770,7 +770,66 @@ sem duplicidade, sem sinal, somente leitura pública).
   sessões longas (explícito no chip); relatório `--durante` mantém o
   sufixo de nome da geração r11 (pasta por captura é única).
 
+## r15 — footprint de ordens em repouso e drill-down por nível
+
+Ramo `feat/mesa-repouso` (base `14a57d7`, r14). Duas etapas:
+
+### Etapa 1 — motor, estado e drill-down
+
+- **Registro por vela de 1 s** (`registrar_repouso`): cada linha
+  `snapshot`/`depth` que EFETIVAMENTE aplica atualização (mudança de
+  update id, mesmo gancho das idades de profundidade) grava o estado do
+  livro no bucket da recepção local: por preço, (compra sats, venda sats),
+  top `REPOUSO_NIVEIS` = 60 níveis por lado, só com livro válido. Dentro
+  do bucket a última aplicação vence (estado ao fim da vela); velas sem
+  atualização ficam AUSENTES — nunca se inventa estado. Negócios não
+  tocam o repouso (só negócios contam no footprint executado).
+- **Fusão por período sem soma** (`repouso_periodo`): cada bucket de
+  exibição traz o ÚLTIMO estado registrado dentro dele; ordem em repouso
+  persiste entre velas e somar contaria a mesma ordem várias vezes.
+- **Bloco `repouso` no estado/relatório**: mesma regra de recorte/janela
+  do footprint (critério único de interseção da UI); `verificar` emite
+  `repouso` (período de verificação) e `repouso_1s`, mais `repouso_atual`
+  por ponto (última vela registrada até o instante, sem futuro).
+- **Drill-down por nível** (comando Tauri `repouso_nivel`): série
+  `[ini_ms, bid_sats, ask_sats]` do preço nas velas já processadas
+  (décima além de 900 pontos, regra do VWAP) + quantidade atual no livro
+  + estado do livro.
+- **Unitários novos (35/35)**: `repouso_ultimo_estado_aplicado_por_vela`
+  (diff substitui nível, resto persiste; negócios fora),
+  `repouso_periodo_ultimo_estado_nao_soma_e_recorte` (último vence, não
+  soma; recorte pelo critério único),
+  `repouso_drilldown_por_nivel_so_processado` (sem futuro; série por
+  vela; atual independente da janela), `repouso_zera_em_troca_de_sessao`.
+
+### Etapa 2 — UI e verificação independente
+
+- **Visão “repouso”** na mesa: DOM atual (escada do motor, clique em
+  qualquer nível abre o drill-down) + grade por vela (repouso C/V por
+  preço; cabeçalho traz as_of e uid de cada vela; parcial marcada). Mesma
+  rotina de polling do footprint, sem caminho paralelo.
+- **Verificador independente** `scripts/binance_repouso_check.py`: gera o
+  repouso ESPERADO pela simulação `decimal.Decimal` de
+  `binance_livro_check` (mesmo procedimento oficial) e exige do `verificar`
+  a mesma grade nos dois blocos (velas, as_of, update_id, níveis, somas,
+  linhas por preço). Sessão de referência 151902Z: 97 velas 1 s idênticas
+  campo a campo; `verificacao-repouso.json` na pasta da gravação.
+- **Evidências**: `data/binance/mesa-evidencia/r15-verificar-151902Z.json`.
+- **Suítes**: unit 35/35; mesa 11/11; ao vivo 8/8; negativos 16/16;
+  período 4/4 + pausa-passos; footprint idêntico ao independente; wt-core
+  59 lib + 9 integração.
+
+### Limitações registradas
+
+- Top 60 níveis por lado no repouso (limite explícito no bloco/UI); fora
+  dele o repouso não é exibido nem somado.
+- Sem Computer Use nesta rodada: visão “repouso” não capturada em tela
+  (CLI/headless cobrem o mesmo estado; a UI usa os mesmos dados do IPC).
+- Recorte dos gráficos não se aplica à visão repouso (janela padrão de
+  leitura); o bloco `repouso` do estado aceita recorte para uso futuro.
+
 ## Próximo passo
 
-Footprint de ordens em repouso e drill-down por nível (marcos
-seguintes, dentro das mesmas regras).
+Captura de tela da visão repouso quando Computer Use estiver disponível e
+revisão do PIT sobre a r15. Depois: agregação incremental medida sob carga
+(memória/latência/vazão) antes do uso contínuo.
