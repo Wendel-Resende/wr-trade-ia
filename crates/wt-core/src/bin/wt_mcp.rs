@@ -6,7 +6,8 @@
 //!
 //! Ferramentas:
 //!   leitura:   market.candles, market.ticks, market.book, account.info,
-//!              killswitch.get, trade.status, orders.list, flow.aggression
+//!              killswitch.get, trade.status, orders.list, flow.aggression,
+//!              flow.alerts, flow.sessions
 //!   operação:  trade.propose, trade.execute
 //!
 //! Regra de ouro: leitura irrestrita; execução sempre atrás de
@@ -20,6 +21,7 @@ use chrono::Utc;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use wt_core::agressao::alertas::Regras as RegrasAlerta;
 use wt_core::connectors::Mt5McpConnector;
 use wt_core::datasource::{CandleRequest, MarketDataSource, Period, TickRequest};
 use wt_core::executor::{GovernedExecutor, Mt5OrderGateway, OrderGateway};
@@ -77,7 +79,20 @@ fn tools_list() -> Value {
                  "until_line":{"type":"integer","description":"opcional: lê só as primeiras N linhas da fita (mesma contagem dos pontos do wt-mesa verificar)"},
                  "max_bursts":{"type":"integer","description":"rajadas devolvidas, padrão 20, máximo 200"}},
                "required":["session"]})),
-        tool("flow.sessions", "Sessões gravadas disponíveis para flow.aggression (só leitura)",
+        tool("flow.alerts", "Alertas de fluxo de uma sessão gravada (só leitura): os mesmos avisos da mesa (rajada grande de iniciativa, absorção, absorção com parede no livro, varredura, mudança de tendência pelo fluxo), recalculados da fita. Alerta é leitura do que já aconteceu, não sinal de entrada; absorção é hipótese",
+             json!({"type":"object","properties":{
+                 "session":{"type":"string","description":"pasta da sessão dentro da raiz --sessoes"},
+                 "until_ms":{"type":"integer","description":"opcional: para na primeira linha recebida depois desta hora local (epoch ms)"},
+                 "until_line":{"type":"integer","description":"opcional: lê só as primeiras N linhas da fita"},
+                 "max_alerts":{"type":"integer","description":"alertas devolvidos (mais recentes primeiro), padrão 50, máximo 500"},
+                 "rules":{"type":"object","description":"opcional: liga ou desliga cada alerta; o que faltar fica no padrão da mesa (tudo ligado, 10000 ms entre repetições do mesmo tipo e lado)",
+                     "properties":{
+                         "iniciativa_grande":{"type":"boolean"},"absorcao_grande":{"type":"boolean"},
+                         "absorcao_parede":{"type":"boolean"},"varredura_grande":{"type":"boolean"},
+                         "tendencia":{"type":"boolean"},
+                         "intervalo_ms":{"type":"integer","description":"0 a 3600000"}}}},
+               "required":["session"]})),
+        tool("flow.sessions", "Sessões gravadas disponíveis para flow.aggression e flow.alerts (só leitura)",
              json!({"type":"object","properties":{}})),
         tool("trade.execute", "Enviar intenção já aprovada pelo operador (kill switch, roteamento e limites checados no núcleo)",
              json!({"type":"object","properties":{"intent_id":{"type":"string"}},"required":["intent_id"]})),
@@ -147,6 +162,52 @@ fn flow_aggression(raiz: &std::path::Path, args: &Value) -> Value {
         ate_linha: args["until_line"].as_u64().map(|n| n as usize),
     };
     match wt_core::fita_mesa::leitura_agressao_pasta(&pasta, corte, max) {
+        Ok(v) => v,
+        Err(e) => json!({ "error": e }),
+    }
+}
+
+/// Regras de alerta: padrão da mesa, trocando só os campos informados.
+fn regras_alerta(v: &Value) -> Result<RegrasAlerta, String> {
+    let mut r = RegrasAlerta::default();
+    if v.is_null() {
+        return Ok(r);
+    }
+    let Some(o) = v.as_object() else { return Err("rules deve ser um objeto".into()) };
+    for (k, x) in o {
+        let b = || x.as_bool().ok_or_else(|| format!("rules.{k} deve ser true ou false"));
+        match k.as_str() {
+            "iniciativa_grande" => r.iniciativa_grande = b()?,
+            "absorcao_grande" => r.absorcao_grande = b()?,
+            "absorcao_parede" => r.absorcao_parede = b()?,
+            "varredura_grande" => r.varredura_grande = b()?,
+            "tendencia" => r.tendencia = b()?,
+            "intervalo_ms" => match x.as_i64() {
+                Some(n) if (0..=3_600_000).contains(&n) => r.intervalo_ms = n,
+                _ => return Err("rules.intervalo_ms deve ser inteiro de 0 a 3600000".into()),
+            },
+            outro => return Err(format!("regra desconhecida: {outro}")),
+        }
+    }
+    Ok(r)
+}
+
+/// `flow.alerts`: alertas de fluxo recalculados da fita (wt_core::fita_mesa).
+fn flow_alerts(raiz: &std::path::Path, args: &Value) -> Value {
+    let pasta = match pasta_sessao(raiz, args["session"].as_str().unwrap_or("")) {
+        Ok(p) => p,
+        Err(e) => return json!({ "error": e }),
+    };
+    let regras = match regras_alerta(&args["rules"]) {
+        Ok(r) => r,
+        Err(e) => return json!({ "error": e }),
+    };
+    let max = args["max_alerts"].as_u64().unwrap_or(50).clamp(1, 500) as usize;
+    let corte = wt_core::fita_mesa::Corte {
+        ate_ms: args["until_ms"].as_i64(),
+        ate_linha: args["until_line"].as_u64().map(|n| n as usize),
+    };
+    match wt_core::fita_mesa::alertas_fluxo_pasta(&pasta, corte, regras, max) {
         Ok(v) => v,
         Err(e) => json!({ "error": e }),
     }
@@ -241,6 +302,7 @@ impl Server {
                 }
             }
             "flow.aggression" => flow_aggression(&self.sessoes, &args),
+            "flow.alerts" => flow_alerts(&self.sessoes, &args),
             "flow.sessions" => match listar_sessoes(&self.sessoes) {
                 Ok(v) => json!({ "raiz": self.sessoes.display().to_string(), "sessions": v }),
                 Err(e) => json!({ "error": e }),
@@ -359,6 +421,23 @@ mod testes {
         let nomes: Vec<&str> = t["tools"].as_array().unwrap().iter()
             .filter_map(|x| x["name"].as_str()).collect();
         assert!(nomes.contains(&"flow.aggression") && nomes.contains(&"flow.sessions"));
+        assert!(nomes.contains(&"flow.alerts"));
+    }
+
+    #[test]
+    fn regras_de_alerta_parciais_e_invalidas() {
+        let r = regras_alerta(&json!({"tendencia": false, "intervalo_ms": 0})).unwrap();
+        assert!(!r.tendencia && r.iniciativa_grande && r.intervalo_ms == 0);
+        assert_eq!(regras_alerta(&Value::Null).unwrap(), RegrasAlerta::default());
+        assert!(regras_alerta(&json!({"tendencia": "sim"})).is_err());
+        assert!(regras_alerta(&json!({"intervalo_ms": -1})).is_err());
+        assert!(regras_alerta(&json!({"outra": true})).is_err());
+        assert!(regras_alerta(&json!([1])).is_err());
+        let r = raiz_teste("alertas");
+        let v = flow_alerts(&r, &json!({"session": "../x"}));
+        assert!(v["error"].is_string());
+        let v = flow_alerts(&r, &json!({"session": "s1", "rules": {"x": 1}}));
+        assert_eq!(v["error"], "regra desconhecida: x");
     }
 }
 

@@ -65,6 +65,14 @@ Cursor ou cliente próprio:
   bloqueada na mesa volta como erro aqui. Caminho fora da raiz é recusado,
   inclusive por link. É leitura descritiva: absorção é hipótese, não é
   previsão nem recomendação, e nenhuma dessas ferramentas propõe ou envia ordem.
+- `flow.alerts` — alertas de fluxo de uma sessão gravada (r30): os mesmos avisos
+  da mesa (iniciativa grande, absorção, absorção com parede no livro, varredura,
+  mudança de tendência pelo fluxo), recalculados da fita na ordem de chegada.
+  Argumentos: `session`, `until_ms` ou `until_line`, `max_alerts` (padrão 50,
+  máximo 500) e `rules` (opcional; liga ou desliga cada alerta e o intervalo
+  entre repetições; o que faltar fica no padrão da mesa). Cada alerta tem a hora
+  em que a rajada resolveu, nunca antes. Alerta é leitura do que já aconteceu,
+  não sinal de entrada.
 
 **Operação governada** (o trilho de segurança é fixo):
 - `killswitch.get` — só leitura. Liberar e acionar o kill switch é na tela da WR
