@@ -33,11 +33,14 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tauri::{Manager, State};
 use wt_core::connectors::binance_livro::{
-    parse_preco_micros, parse_qtd_sats, EstadoLivro, Livro,
+    EstadoLivro, Livro,
 };
 use wt_core::replay_livro::{formatar_preco, ReplaySessao};
 
-use wt_core::agressao::sessao::{LeituraSessao, NegocioSessao};
+use wt_core::agressao::sessao::LeituraSessao;
+use wt_core::fita_mesa::{
+    hora_linha, raw_e, validar_sessao, AcumuladorNegocios, LinhaNegocio,
+};
 
 const PROFUNDIDADE_MESA: usize = 12;
 const FITA_EXIBIDA: usize = 140; // linhas de negócios exibidas na fita
@@ -46,21 +49,6 @@ const FITA_EXIBIDA: usize = 140; // linhas de negócios exibidas na fita
 /// memória em sessões longas. Limite EXPLÍCITO (exibido no bloco); fora
 /// dele o repouso não é inventado.
 const REPOUSO_NIVEIS: usize = 60;
-
-/// Um negócio da gravação, com agressor oficial e saldo acumulado até ele.
-struct LinhaNegocio {
-    linha: u64,
-    t: i64,
-    preco_micros: i64,
-    qtd_sats: u64,
-    agressor: &'static str, // "buy" | "sell" | "unknown"
-    e_ms: Option<i64>,
-    t_ms: Option<i64>, // `T` da Binance (hora da execução)
-    recep_ms: i64,
-    saldo_compra_sats: u64, // acumulado até e incluindo este negócio
-    saldo_venda_sats: u64,
-    conta: bool, // false = reenvio exato (entra na fita, fora do saldo/métrica)
-}
 
 /// Leitura pública ao vivo: o processo de captura gravado pelo procedimento
 /// oficial escreve a fita; a mesa lê (tail) com o MESMO motor — sem lógica
@@ -245,15 +233,7 @@ impl Metricas {
         if !n.conta {
             return; // reenvio exato: uma única vez
         }
-        self.agressao.registrar(&NegocioSessao {
-            t: n.t,
-            preco_micros: n.preco_micros,
-            qtd_sats: n.qtd_sats,
-            agressor: n.agressor,
-            hora_negocio_ms: n.t_ms,
-            e_ms: n.e_ms,
-            recep_ms: n.recep_ms,
-        }, livro);
+        self.agressao.registrar(&n.para_sessao(), livro);
         let b = n.recep_ms.div_euclid(self.periodo_ms);
         let e = self.candles.entry(b).or_insert(CandleAgg {
             o: n.preco_micros, h: n.preco_micros, l: n.preco_micros,
@@ -387,24 +367,6 @@ impl EstadoFeed {
     }
 }
 
-/// `E` (hora do evento na bolsa) do conteúdo bruto da linha, se houver.
-fn raw_e(v: &Value) -> Option<i64> {
-    match v.get("raw") {
-        Some(Value::Object(o)) => o.get("E").and_then(|x| x.as_i64()),
-        Some(Value::String(t)) => serde_json::from_str::<Value>(t)
-            .ok()
-            .and_then(|x| x.get("E").and_then(|e| e.as_i64())),
-        _ => None,
-    }
-}
-
-/// Hora observada da linha (mesma ordem do replay).
-fn hora_linha(v: &Value) -> Option<i64> {
-    v.get("received_local_ms").and_then(|x| x.as_i64())
-        .or_else(|| v.get("em_ms").and_then(|x| x.as_i64()))
-        .or_else(|| v.get("recebido_ms").and_then(|x| x.as_i64()))
-        .or_else(|| v.get("ate_ms").and_then(|x| x.as_i64()))
-}
 
 /// Epoch ms -> "AAAA-MM-DD HH:MM:SS.mmm" (UTC), algoritmo civil sem deps.
 fn utc_hms_millis(ms: i64) -> String {
@@ -446,201 +408,9 @@ fn btc_signed(diff: i128) -> String {
     }
 }
 
-/// Porta de entrada da sessão: valida a gravação ANTES de exibir cotações.
-/// Sessão incompleta/truncada/sem sincronização é bloqueada com motivos.
-fn validar_sessao(fita: &[Value], meta: &Value) -> Vec<String> {
-    let mut motivos = Vec::new();
-    if fita.is_empty() {
-        motivos.push("fita vazia: nenhuma linha gravada".into());
-        return motivos;
-    }
-    let tem_fim = fita.iter().any(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("fim_coleta"));
-    if !tem_fim {
-        motivos.push("fita sem fim_coleta: sessão incompleta ou truncada".into());
-    } else {
-        let n_fim = fita.iter()
-            .filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("fim_coleta")).count();
-        if n_fim != 1 {
-            motivos.push(format!("fim_coleta: {} linhas na fita (contrato: 1)", n_fim));
-        }
-        let ultima = fita.last().and_then(|v| v.get("tipo")).and_then(|t| t.as_str());
-        if ultima != Some("fim_coleta") {
-            motivos.push("fim_coleta não é terminal: a última linha da fita não é fim_coleta".into());
-        }
-    }
-    // Horário do fim_coleta na fita x metadados x eventos processados:
-    // presença, posição e hora coerentes (o fim não pode anteceder evento).
-    if let Some(fim_row) = fita.iter().rev()
-        .find(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("fim_coleta")) {
-        let hora_fim = fim_row.get("received_local_ms").and_then(|x| x.as_i64());
-        if let Some(mf) = meta.get("fim_coleta_ms").and_then(|x| x.as_i64()) {
-            if let Some(hf) = hora_fim {
-                if hf != mf {
-                    motivos.push(format!(
-                        "fim_coleta da fita (hora {hf}) divergente da meta (fim_coleta_ms={mf})"));
-                }
-            } else {
-                motivos.push("fim_coleta da fita sem received_local_ms: hora não conferível".into());
-            }
-        }
-        let ultimo_evento = fita.iter()
-            .filter(|v| v.get("tipo").and_then(|t| t.as_str()) != Some("fim_coleta"))
-            .filter_map(|v| v.get("received_local_ms").and_then(|x| x.as_i64()))
-            .max();
-        if let (Some(hf), Some(he)) = (hora_fim, ultimo_evento) {
-            if hf < he {
-                motivos.push(format!(
-                    "fim_coleta (hora {hf}) anterior ao último evento da fita ({he})"));
-            }
-        }
-    }
-    let snapshots = fita.iter()
-        .filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("snapshot")).count();
-    if snapshots == 0 {
-        motivos.push("sem snapshot na fita: o livro nunca foi sincronizado".into());
-    }
-    let obrigatorios = ["inicio_ms", "fim_coleta_ms", "duracao_ms",
-                        "mensagens", "depths", "trades", "snapshots"];
-    let faltam: Vec<&str> = obrigatorios.iter()
-        .filter(|k| !meta.get(**k).and_then(|x| x.as_i64()).is_some()).copied().collect();
-    if !faltam.is_empty() {
-        motivos.push(format!("metadados incompletos: {}", faltam.join(", ")));
-    }
-    if let (Some(ini), Some(fim), Some(dur)) = (meta.get("inicio_ms").and_then(|x| x.as_i64()),
-                                                meta.get("fim_coleta_ms").and_then(|x| x.as_i64()),
-                                                meta.get("duracao_ms").and_then(|x| x.as_i64())) {
-        if fim < ini || dur < (fim - ini) {
-            motivos.push(format!("metadados com fim incoerente: inicio={ini} \
-                                  fim_coleta={fim} duracao={dur}"));
-        }
-    }
-    if let Some(f) = meta.get("falha").and_then(|x| x.as_str()) {
-        motivos.push(format!("captura terminou com falha declarada: {f}"));
-    }
-    if meta.get("intervalo_invalido_aberto").is_some() {
-        motivos.push("sessão terminou sem recuperação confirmada (intervalo inválido aberto)".into());
-    }
-    // Contagens brutas: fita x metadados (mensagens pelo contrato
-    // depths + trades + snapshots; linhas de auditoria e fim_coleta fora).
-    let d_fit = fita.iter().filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("depth")).count();
-    let t_fit = fita.iter().filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("trade")).count();
-    for (campo, na_fita) in [("depths", d_fit), ("trades", t_fit), ("snapshots", snapshots)] {
-        if let Some(m) = meta.get(campo).and_then(|x| x.as_i64()) {
-            if m as usize != na_fita {
-                motivos.push(format!("contagem divergente ({campo}): fita={na_fita} metadados={m}"));
-            }
-        }
-    }
-    if let Some(m) = meta.get("mensagens").and_then(|x| x.as_i64()) {
-        let contrato = (d_fit + t_fit + snapshots) as i64;
-        if m != contrato {
-            motivos.push(format!("contagem divergente (mensagens): meta={m} contrato depth+trade+snapshot={contrato}"));
-        }
-    }
-    motivos
-}
-
 /// Lê fita + metadados da pasta da sessão e monta a sessão carregada
 /// (negócios com agressor e saldo acumulado pré-computados pela ordem da
 /// gravação — saldo é função pura dos negócios até o ponto).
-/// Acumulador de negócios com as regras oficiais: agressor pela marca `m`,
-/// unidades exatas, reenvio EQUIVALENTE (preço/qtd/lado normalizados
-/// iguais) conta uma vez e mesmo `t` com conteúdo diferente é CONFLITO
-/// (bloqueio com motivo e linha). Compartilhado entre a carga do replay e
-/// a leitura ao vivo — mesma semântica nos dois caminhos.
-#[derive(Default)]
-struct AcumuladorNegocios {
-    // ID de negócio -> (preço, qtd, lado, primeira linha)
-    por_id: std::collections::HashMap<i64, (i64, u64, Option<bool>, usize)>,
-    sc: u64,
-    ss: u64,
-}
-
-impl AcumuladorNegocios {
-    fn novo() -> Self { Self::default() }
-
-    /// Processa uma linha da fita; devolve o negócio normalizado quando a
-    /// linha é um trade (não-trade devolve None). `linha` é 1-based.
-    fn acumular(&mut self, v: &Value, linha: usize,
-                bloqueios: &mut Vec<String>) -> Option<LinhaNegocio> {
-        if v.get("tipo").and_then(|t| t.as_str()) != Some("trade") {
-            return None;
-        }
-        let raw = match v.get("raw") {
-            Some(p) if p.is_object() => p.clone(),
-            Some(p) if p.is_string() => {
-                serde_json::from_str(p.as_str().unwrap_or("")).unwrap_or(Value::Null)
-            }
-            _ => Value::Null,
-        };
-        let t = raw.get("t").and_then(|x| x.as_i64());
-        let p_str = raw.get("p").and_then(|x| x.as_str()).unwrap_or("");
-        let q_str = raw.get("q").and_then(|x| x.as_str()).unwrap_or("");
-        let m = match raw.get("m") {
-            Some(Value::Bool(b)) => Some(*b),
-            _ => None,
-        };
-        let preco = parse_preco_micros(p_str).filter(|x| *x > 0);
-        let qtd = parse_qtd_sats(q_str).filter(|x| *x > 0);
-        let recep = v.get("received_local_ms").and_then(|x| x.as_i64());
-        if t.is_none() || preco.is_none() || qtd.is_none() || recep.is_none() {
-            let mut campos: Vec<&str> = Vec::new();
-            if t.is_none() { campos.push("t"); }
-            if preco.is_none() { campos.push("p"); }
-            if qtd.is_none() { campos.push("q"); }
-            if recep.is_none() { campos.push("received_local_ms"); }
-            bloqueios.push(format!(
-                "linha {}: negócio com campo numérico inválido ou ausente ({})",
-                linha, campos.join(", ")));
-        }
-        // Agressor OFICIAL pela marca `m`: nunca inferido por preço/cor.
-        let agressor = match m {
-            Some(true) => "sell",
-            Some(false) => "buy",
-            _ => "unknown",
-        };
-        let mut duplicata = false;
-        if let Some(tid) = t {
-            let novo = (preco.unwrap_or(0), qtd.unwrap_or(0), m);
-            match self.por_id.get(&tid).copied() {
-                Some((op, oq, om, primeira)) => {
-                    duplicata = true;
-                    if (op, oq, om) != novo {
-                        bloqueios.push(format!(
-                            "linha {}: negócio t={tid} conflita com linha {primeira}: \
-                             preço/quantidade/lado normalizados diferem \
-                             (mesmo ID, conteúdo diferente)",
-                            linha));
-                    }
-                }
-                None => {
-                    self.por_id.insert(tid, (novo.0, novo.1, novo.2, linha));
-                }
-            }
-        }
-        if !duplicata {
-            match agressor {
-                "buy" => self.sc += qtd.unwrap_or(0),
-                "sell" => self.ss += qtd.unwrap_or(0),
-                _ => {} // desconhecido: entra no volume, fora do saldo
-            }
-        }
-        Some(LinhaNegocio {
-            linha: linha as u64,
-            t: t.unwrap_or(0),
-            preco_micros: preco.unwrap_or(0),
-            qtd_sats: qtd.unwrap_or(0),
-            agressor,
-            e_ms: raw.get("E").and_then(|x| x.as_i64()),
-            t_ms: raw.get("T").and_then(|x| x.as_i64()),
-            recep_ms: recep.unwrap_or(0),
-            saldo_compra_sats: self.sc,
-            saldo_venda_sats: self.ss,
-            conta: !duplicata,
-        })
-    }
-}
-
 fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String> {
     let dir = std::path::Path::new(pasta);
     let arq_fita = dir.join("fita-raw.jsonl");
@@ -2487,7 +2257,7 @@ fn modo_vivo(args: &[String]) -> ! {
     }
     let final_reg = registro_ponto(&st, st.pos as u64, "vivo");
     let (sc, ss) = st.vivo.as_ref()
-        .map(|v| (v.acc.sc, v.acc.ss)).unwrap_or((0, 0));
+        .map(|v| v.acc.saldos()).unwrap_or((0, 0));
     let vivo = st.vivo.as_ref();
     println!("{}", json!({
         "pasta": pasta,
@@ -3292,6 +3062,22 @@ mod testes {
         assert_eq!(a["tendencia"]["motivo"], "aquecendo");
         assert_eq!(a["rajada_aberta"]["lado"], "venda");
         assert_eq!(a["rajadas_fechadas"], 1); // a rajada de compra com 2 negócios
+        // r23: a leitura só de leitura do núcleo (usada pelo MCP) dá o mesmo bloco
+        let mut nucleo = wt_core::fita_mesa::leitura_agressao_pasta(&dir, Default::default(), 20).unwrap();
+        nucleo.as_object_mut().unwrap().remove("fonte");
+        assert_eq!(&nucleo, a);
+        // recorte no meio da fita: igual à mesa parada no mesmo ponto
+        let mut st2 = estado_com(&dir);
+        while st2.pos < 3 { processar_proxima(&mut st2); }
+        let mut meio = wt_core::fita_mesa::leitura_agressao_pasta(
+            &dir, wt_core::fita_mesa::Corte { ate_ms: Some(1530), ate_linha: None }, 20).unwrap();
+        assert_eq!(meio["fonte"]["linhas_lidas"], 3);
+        meio.as_object_mut().unwrap().remove("fonte");
+        assert_eq!(meio, st2.metricas.agressao.json(20));
+        let mut por_linha = wt_core::fita_mesa::leitura_agressao_pasta(
+            &dir, wt_core::fita_mesa::Corte { ate_ms: None, ate_linha: Some(3) }, 20).unwrap();
+        por_linha.as_object_mut().unwrap().remove("fonte");
+        assert_eq!(por_linha, meio);
     }
 
     #[test]

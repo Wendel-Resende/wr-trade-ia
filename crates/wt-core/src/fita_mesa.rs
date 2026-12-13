@@ -1,0 +1,354 @@
+//! Fita gravada da mesa (`fita-raw.jsonl` + `captura.json`): validação da
+//! gravação, normalização dos negócios e leitura de agressão só de leitura.
+//!
+//! Este código saiu da `wt-mesa` (r23) para que a mesa e o servidor MCP
+//! usem as MESMAS regras: agressor oficial pela marca `m` (nunca inferido),
+//! reenvio equivalente conta uma vez, mesmo `t` com conteúdo diferente é
+//! conflito e bloqueia, sessão incompleta é bloqueada com motivos.
+//! Nada aqui abre rede, conta ou ordem.
+
+use serde_json::{json, Value};
+
+use crate::agressao::sessao::{LeituraSessao, NegocioSessao};
+use crate::connectors::binance_livro::{parse_preco_micros, parse_qtd_sats};
+use crate::replay_livro::ReplaySessao;
+
+/// Um negócio da gravação, com agressor oficial e saldo acumulado até ele.
+pub struct LinhaNegocio {
+    pub linha: u64,
+    pub t: i64,
+    pub preco_micros: i64,
+    pub qtd_sats: u64,
+    pub agressor: &'static str, // "buy" | "sell" | "unknown"
+    pub e_ms: Option<i64>,
+    pub t_ms: Option<i64>, // `T` da Binance (hora da execução)
+    pub recep_ms: i64,
+    pub saldo_compra_sats: u64, // acumulado até e incluindo este negócio
+    pub saldo_venda_sats: u64,
+    pub conta: bool, // false = reenvio exato (entra na fita, fora do saldo/métrica)
+}
+
+
+/// `E` (hora do evento na bolsa) do conteúdo bruto da linha, se houver.
+pub fn raw_e(v: &Value) -> Option<i64> {
+    match v.get("raw") {
+        Some(Value::Object(o)) => o.get("E").and_then(|x| x.as_i64()),
+        Some(Value::String(t)) => serde_json::from_str::<Value>(t)
+            .ok()
+            .and_then(|x| x.get("E").and_then(|e| e.as_i64())),
+        _ => None,
+    }
+}
+
+/// Hora observada da linha (mesma ordem do replay).
+pub fn hora_linha(v: &Value) -> Option<i64> {
+    v.get("received_local_ms").and_then(|x| x.as_i64())
+        .or_else(|| v.get("em_ms").and_then(|x| x.as_i64()))
+        .or_else(|| v.get("recebido_ms").and_then(|x| x.as_i64()))
+        .or_else(|| v.get("ate_ms").and_then(|x| x.as_i64()))
+}
+
+
+/// Porta de entrada da sessão: valida a gravação ANTES de exibir cotações.
+/// Sessão incompleta/truncada/sem sincronização é bloqueada com motivos.
+pub fn validar_sessao(fita: &[Value], meta: &Value) -> Vec<String> {
+    let mut motivos = Vec::new();
+    if fita.is_empty() {
+        motivos.push("fita vazia: nenhuma linha gravada".into());
+        return motivos;
+    }
+    let tem_fim = fita.iter().any(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("fim_coleta"));
+    if !tem_fim {
+        motivos.push("fita sem fim_coleta: sessão incompleta ou truncada".into());
+    } else {
+        let n_fim = fita.iter()
+            .filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("fim_coleta")).count();
+        if n_fim != 1 {
+            motivos.push(format!("fim_coleta: {} linhas na fita (contrato: 1)", n_fim));
+        }
+        let ultima = fita.last().and_then(|v| v.get("tipo")).and_then(|t| t.as_str());
+        if ultima != Some("fim_coleta") {
+            motivos.push("fim_coleta não é terminal: a última linha da fita não é fim_coleta".into());
+        }
+    }
+    // Horário do fim_coleta na fita x metadados x eventos processados:
+    // presença, posição e hora coerentes (o fim não pode anteceder evento).
+    if let Some(fim_row) = fita.iter().rev()
+        .find(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("fim_coleta")) {
+        let hora_fim = fim_row.get("received_local_ms").and_then(|x| x.as_i64());
+        if let Some(mf) = meta.get("fim_coleta_ms").and_then(|x| x.as_i64()) {
+            if let Some(hf) = hora_fim {
+                if hf != mf {
+                    motivos.push(format!(
+                        "fim_coleta da fita (hora {hf}) divergente da meta (fim_coleta_ms={mf})"));
+                }
+            } else {
+                motivos.push("fim_coleta da fita sem received_local_ms: hora não conferível".into());
+            }
+        }
+        let ultimo_evento = fita.iter()
+            .filter(|v| v.get("tipo").and_then(|t| t.as_str()) != Some("fim_coleta"))
+            .filter_map(|v| v.get("received_local_ms").and_then(|x| x.as_i64()))
+            .max();
+        if let (Some(hf), Some(he)) = (hora_fim, ultimo_evento) {
+            if hf < he {
+                motivos.push(format!(
+                    "fim_coleta (hora {hf}) anterior ao último evento da fita ({he})"));
+            }
+        }
+    }
+    let snapshots = fita.iter()
+        .filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("snapshot")).count();
+    if snapshots == 0 {
+        motivos.push("sem snapshot na fita: o livro nunca foi sincronizado".into());
+    }
+    let obrigatorios = ["inicio_ms", "fim_coleta_ms", "duracao_ms",
+                        "mensagens", "depths", "trades", "snapshots"];
+    let faltam: Vec<&str> = obrigatorios.iter()
+        .filter(|k| !meta.get(**k).and_then(|x| x.as_i64()).is_some()).copied().collect();
+    if !faltam.is_empty() {
+        motivos.push(format!("metadados incompletos: {}", faltam.join(", ")));
+    }
+    if let (Some(ini), Some(fim), Some(dur)) = (meta.get("inicio_ms").and_then(|x| x.as_i64()),
+                                                meta.get("fim_coleta_ms").and_then(|x| x.as_i64()),
+                                                meta.get("duracao_ms").and_then(|x| x.as_i64())) {
+        if fim < ini || dur < (fim - ini) {
+            motivos.push(format!("metadados com fim incoerente: inicio={ini} \
+                                  fim_coleta={fim} duracao={dur}"));
+        }
+    }
+    if let Some(f) = meta.get("falha").and_then(|x| x.as_str()) {
+        motivos.push(format!("captura terminou com falha declarada: {f}"));
+    }
+    if meta.get("intervalo_invalido_aberto").is_some() {
+        motivos.push("sessão terminou sem recuperação confirmada (intervalo inválido aberto)".into());
+    }
+    // Contagens brutas: fita x metadados (mensagens pelo contrato
+    // depths + trades + snapshots; linhas de auditoria e fim_coleta fora).
+    let d_fit = fita.iter().filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("depth")).count();
+    let t_fit = fita.iter().filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("trade")).count();
+    for (campo, na_fita) in [("depths", d_fit), ("trades", t_fit), ("snapshots", snapshots)] {
+        if let Some(m) = meta.get(campo).and_then(|x| x.as_i64()) {
+            if m as usize != na_fita {
+                motivos.push(format!("contagem divergente ({campo}): fita={na_fita} metadados={m}"));
+            }
+        }
+    }
+    if let Some(m) = meta.get("mensagens").and_then(|x| x.as_i64()) {
+        let contrato = (d_fit + t_fit + snapshots) as i64;
+        if m != contrato {
+            motivos.push(format!("contagem divergente (mensagens): meta={m} contrato depth+trade+snapshot={contrato}"));
+        }
+    }
+    motivos
+}
+
+
+/// Acumulador de negócios com as regras oficiais: agressor pela marca `m`,
+/// unidades exatas, reenvio EQUIVALENTE (preço/qtd/lado normalizados
+/// iguais) conta uma vez e mesmo `t` com conteúdo diferente é CONFLITO
+/// (bloqueio com motivo e linha). Compartilhado entre a carga do replay e
+/// a leitura ao vivo — mesma semântica nos dois caminhos.
+#[derive(Default)]
+pub struct AcumuladorNegocios {
+    // ID de negócio -> (preço, qtd, lado, primeira linha)
+    por_id: std::collections::HashMap<i64, (i64, u64, Option<bool>, usize)>,
+    sc: u64,
+    ss: u64,
+}
+
+impl AcumuladorNegocios {
+    pub fn novo() -> Self { Self::default() }
+
+    /// Saldos acumulados (compra, venda) em satoshis até o último negócio.
+    pub fn saldos(&self) -> (u64, u64) { (self.sc, self.ss) }
+
+    /// Processa uma linha da fita; devolve o negócio normalizado quando a
+    /// linha é um trade (não-trade devolve None). `linha` é 1-based.
+    pub fn acumular(&mut self, v: &Value, linha: usize,
+                bloqueios: &mut Vec<String>) -> Option<LinhaNegocio> {
+        if v.get("tipo").and_then(|t| t.as_str()) != Some("trade") {
+            return None;
+        }
+        let raw = match v.get("raw") {
+            Some(p) if p.is_object() => p.clone(),
+            Some(p) if p.is_string() => {
+                serde_json::from_str(p.as_str().unwrap_or("")).unwrap_or(Value::Null)
+            }
+            _ => Value::Null,
+        };
+        let t = raw.get("t").and_then(|x| x.as_i64());
+        let p_str = raw.get("p").and_then(|x| x.as_str()).unwrap_or("");
+        let q_str = raw.get("q").and_then(|x| x.as_str()).unwrap_or("");
+        let m = match raw.get("m") {
+            Some(Value::Bool(b)) => Some(*b),
+            _ => None,
+        };
+        let preco = parse_preco_micros(p_str).filter(|x| *x > 0);
+        let qtd = parse_qtd_sats(q_str).filter(|x| *x > 0);
+        let recep = v.get("received_local_ms").and_then(|x| x.as_i64());
+        if t.is_none() || preco.is_none() || qtd.is_none() || recep.is_none() {
+            let mut campos: Vec<&str> = Vec::new();
+            if t.is_none() { campos.push("t"); }
+            if preco.is_none() { campos.push("p"); }
+            if qtd.is_none() { campos.push("q"); }
+            if recep.is_none() { campos.push("received_local_ms"); }
+            bloqueios.push(format!(
+                "linha {}: negócio com campo numérico inválido ou ausente ({})",
+                linha, campos.join(", ")));
+        }
+        // Agressor OFICIAL pela marca `m`: nunca inferido por preço/cor.
+        let agressor = match m {
+            Some(true) => "sell",
+            Some(false) => "buy",
+            _ => "unknown",
+        };
+        let mut duplicata = false;
+        if let Some(tid) = t {
+            let novo = (preco.unwrap_or(0), qtd.unwrap_or(0), m);
+            match self.por_id.get(&tid).copied() {
+                Some((op, oq, om, primeira)) => {
+                    duplicata = true;
+                    if (op, oq, om) != novo {
+                        bloqueios.push(format!(
+                            "linha {}: negócio t={tid} conflita com linha {primeira}: \
+                             preço/quantidade/lado normalizados diferem \
+                             (mesmo ID, conteúdo diferente)",
+                            linha));
+                    }
+                }
+                None => {
+                    self.por_id.insert(tid, (novo.0, novo.1, novo.2, linha));
+                }
+            }
+        }
+        if !duplicata {
+            match agressor {
+                "buy" => self.sc += qtd.unwrap_or(0),
+                "sell" => self.ss += qtd.unwrap_or(0),
+                _ => {} // desconhecido: entra no volume, fora do saldo
+            }
+        }
+        Some(LinhaNegocio {
+            linha: linha as u64,
+            t: t.unwrap_or(0),
+            preco_micros: preco.unwrap_or(0),
+            qtd_sats: qtd.unwrap_or(0),
+            agressor,
+            e_ms: raw.get("E").and_then(|x| x.as_i64()),
+            t_ms: raw.get("T").and_then(|x| x.as_i64()),
+            recep_ms: recep.unwrap_or(0),
+            saldo_compra_sats: self.sc,
+            saldo_venda_sats: self.ss,
+            conta: !duplicata,
+        })
+    }
+}
+
+
+/// Profundidade do livro reconstruído para a leitura (igual à da mesa).
+const PROFUNDIDADE: usize = 12;
+
+/// Onde parar a leitura da fita. Sem corte, lê a fita inteira.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Corte {
+    /// Para na primeira linha recebida depois desta hora local (epoch ms).
+    pub ate_ms: Option<i64>,
+    /// Lê no máximo esta quantidade de linhas (mesma contagem dos pontos
+    /// do `wt-mesa verificar`).
+    pub ate_linha: Option<usize>,
+}
+
+/// Leitura de agressão de uma sessão gravada pela mesa, até o `corte` ou
+/// até o fim da fita.
+///
+/// Mesmo caminho da mesa: valida a gravação, reconstrói o livro na ordem
+/// das linhas, alimenta o relógio da leitura com o `E` do livro e registra
+/// cada negócio uma única vez com o livro do momento. Sessão bloqueada
+/// devolve `Err` com os motivos; nada é exibido a partir de dado inválido.
+pub fn leitura_agressao_pasta(pasta: &std::path::Path, corte: Corte,
+                              max_rajadas: usize) -> Result<Value, String> {
+    let arq_fita = pasta.join("fita-raw.jsonl");
+    let arq_meta = pasta.join("captura.json");
+    let texto = std::fs::read_to_string(&arq_fita)
+        .map_err(|e| format!("fita não encontrada ou ilegível ({}): {e}", arq_fita.display()))?;
+    let meta: Value = std::fs::read_to_string(&arq_meta).ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let fita: Vec<Value> = texto.lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    leitura_agressao_fita(&fita, &meta, corte, max_rajadas)
+}
+
+/// Igual a [`leitura_agressao_pasta`], com a fita já em memória.
+pub fn leitura_agressao_fita(fita: &[Value], meta: &Value, corte: Corte,
+                             max_rajadas: usize) -> Result<Value, String> {
+    let mut bloqueios = validar_sessao(fita, meta);
+    let mut acc = AcumuladorNegocios::novo();
+    let negocios: Vec<Option<LinhaNegocio>> = fita.iter().enumerate()
+        .map(|(n, v)| acc.acumular(v, n + 1, &mut bloqueios))
+        .collect();
+    if !bloqueios.is_empty() {
+        return Err(format!("sessão bloqueada: {}", bloqueios.join("; ")));
+    }
+    let mut replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE);
+    let mut leitura = LeituraSessao::btc_spot("mesa");
+    let mut linhas = 0u64;
+    let mut ultima_hora: Option<i64> = None;
+    for (n, v) in fita.iter().enumerate() {
+        if corte.ate_linha.is_some_and(|max| n >= max) {
+            break;
+        }
+        let hora = hora_linha(v);
+        if let (Some(lim), Some(h)) = (corte.ate_ms, hora) {
+            if h > lim {
+                break;
+            }
+        }
+        if hora.is_some() {
+            ultima_hora = hora;
+        }
+        linhas += 1;
+        let tipo = v.get("tipo").and_then(|t| t.as_str()).unwrap_or("");
+        replay.alimentar(v, (n + 1) as u64);
+        if matches!(tipo, "snapshot" | "depth") {
+            if let Some(e) = raw_e(v) {
+                leitura.relogio(e);
+            }
+        }
+        if let Some(neg) = &negocios[n] {
+            if neg.conta {
+                leitura.registrar(&neg.para_sessao(), Some(&replay.livro));
+            }
+        }
+    }
+    let mut out = leitura.json(max_rajadas);
+    if let Value::Object(o) = &mut out {
+        o.insert("fonte".into(), json!({
+            "simbolo": meta.get("simbolo").and_then(|x| x.as_str()).unwrap_or("?"),
+            "origem": meta.get("fonte_dados").and_then(|x| x.as_str())
+                .unwrap_or("origem não registrada"),
+            "linhas_lidas": linhas,
+            "linhas_na_fita": fita.len(),
+            "ate_recepcao_ms": ultima_hora,
+        }));
+    }
+    Ok(out)
+}
+
+impl LinhaNegocio {
+    /// Negócio no formato da leitura de agressão.
+    pub fn para_sessao(&self) -> NegocioSessao {
+        NegocioSessao {
+            t: self.t,
+            preco_micros: self.preco_micros,
+            qtd_sats: self.qtd_sats,
+            agressor: self.agressor,
+            hora_negocio_ms: self.t_ms,
+            e_ms: self.e_ms,
+            recep_ms: self.recep_ms,
+        }
+    }
+}

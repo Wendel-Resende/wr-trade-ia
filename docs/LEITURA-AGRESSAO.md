@@ -109,10 +109,14 @@ A leitura da sessão agora mora em `wt-core` (`agressao::sessao::LeituraSessao`)
 
 Limites desta parte: livro e negócios chegam em canais separados da Binance, então o "antes" pode estar alguns milissegundos atrasado ou adiantado em relação ao negócio. `reposicao` também aparece quando ordens ocultas ou icebergs executam. Continua sendo hipótese descritiva, não sinal.
 
+## No MCP (r23)
+
+As regras de fita da mesa (validação da gravação, agressor pela marca `m`, reenvio e conflito) saíram da `wt-mesa` para `wt_core::fita_mesa`, e a mesa passou a usá-las de lá. O `wt_mcp` ganhou `flow.sessions` e `flow.aggression`, que leem uma sessão gravada com o mesmo caminho da mesa. Na sessão sintética de 20 minutos, a leitura do MCP saiu idêntica, campo a campo, à da mesa nos quatro pontos do `wt-mesa verificar` (309, 4511, 8458 e 11331 linhas); um teste da mesa guarda essa igualdade.
+
 ## Limites
 
 1. Rajada não é ordem original. Na B3 (ProfitDLL) o agrupamento por milissegundo tem outro significado e precisa ser conferido com a fita autorizada.
 2. Absorção é hipótese. O cruzamento com o livro (r22) mostra se havia parede, reposição ou nível consumido, mas não prova intenção de quem estava parado.
 3. Correção de negócio (`TradeCorrection`) ou perda (`FeedGap`) exige `disconnect()` e reconstrução a partir de fita íntegra, como no motor.
-4. Já aparece na mesa; ainda não no MCP.
+4. Na mesa e no MCP (`flow.aggression`, só sessões gravadas). O MCP ainda não lê a sessão ao vivo da mesa.
 5. Resultado de cripto não valida WIN nem WDO.
