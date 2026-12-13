@@ -10,7 +10,7 @@
 use serde_json::{json, Value};
 
 use wt_core::connectors::Mt5McpConnector;
-use wt_core::governance::store::GovernanceStore;
+use wt_core::governance::store::{GovernanceStore, Role};
 
 #[tokio::main]
 async fn main() {
@@ -28,7 +28,7 @@ async fn main() {
     );
     let key = std::env::var("WR_MT5_MCP_KEY").unwrap_or_default();
 
-    let store = match GovernanceStore::open(&db) {
+    let store = match GovernanceStore::open(&db, Role::Agent) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("wt_reconcile: banco inválido: {e}");

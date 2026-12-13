@@ -5,12 +5,14 @@
 //! (protocolo MCP, sem dependências extras).
 //!
 //! Ferramentas:
-//!   leitura:   market.candles, market.ticks, market.book, account.info
-//!   operação:  killswitch.get, killswitch.set, trade.propose,
-//!              trade.status, trade.approve, trade.execute
+//!   leitura:   market.candles, market.ticks, market.book, account.info,
+//!              killswitch.get, trade.status
+//!   operação:  trade.propose, trade.execute
 //!
 //! Regra de ouro: leitura irrestrita; execução sempre atrás de
-//! RiskDecision + aprovação humana + kill switch.
+//! RiskDecision + aprovação humana NA TELA DA WR + kill switch + limites.
+//! O store é aberto como `Role::Agent`: este processo não consegue aprovar,
+//! rejeitar nem religar o kill switch, nem recebe código de aprovação.
 
 use std::io::Write;
 
@@ -21,9 +23,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use wt_core::connectors::Mt5McpConnector;
 use wt_core::datasource::{CandleRequest, MarketDataSource, Period, TickRequest};
 use wt_core::executor::{GovernedExecutor, Mt5OrderGateway, OrderGateway};
-use wt_core::governance::killswitch::KillSwitch;
+use wt_core::governance::limits::ExecutionLimits;
 use wt_core::governance::policy::{PortfolioContext, RiskPolicy};
-use wt_core::governance::store::GovernanceStore;
+use wt_core::governance::store::{GovernanceStore, Role};
 use wt_core::governance::types::*;
 use wt_core::governance::workflow::{GovernedWorkflow, Submission};
 use wt_core::instruments::InstrumentId;
@@ -50,11 +52,9 @@ fn tools_list() -> Value {
              json!({"type":"object","properties":{"symbol":{"type":"string"}},"required":["symbol"]})),
         tool("account.info", "Conta conectada (corretora, tipo, equity)",
              json!({"type":"object","properties":{}})),
-        tool("killswitch.get", "Estado do kill switch de operação",
+        tool("killswitch.get", "Estado do kill switch (só leitura; ligar e desligar é na tela da WR)",
              json!({"type":"object","properties":{}})),
-        tool("killswitch.set", "Ligar/desligar o kill switch (admin)",
-             json!({"type":"object","properties":{"enabled":{"type":"boolean"}},"required":["enabled"]})),
-        tool("trade.propose", "Propor operação (IA/cientista podem; risco decide; nunca executa)",
+        tool("trade.propose", "Propor operação (risco decide; o operador aprova na tela da WR; nunca executa)",
              json!({"type":"object","properties":{
                  "id":{"type":"string","description":"opcional; gerado se omitido"},
                  "symbol":{"type":"string"},"side":{"type":"string","enum":["buy","sell"]},
@@ -64,11 +64,7 @@ fn tools_list() -> Value {
                "required":["symbol","side","quantity","ref_price_micros","rationale"]})),
         tool("trade.status", "Estado de uma intenção de ordem",
              json!({"type":"object","properties":{"intent_id":{"type":"string"}},"required":["intent_id"]})),
-        tool("trade.approve", "Aprovar intenção com o código de 6 dígitos gerado na proposta",
-             json!({"type":"object","properties":{
-                 "intent_id":{"type":"string"},"code":{"type":"string"}},
-               "required":["intent_id","code"]})),
-        tool("trade.execute", "Executar intenção APROVADA na conta demo (exige kill switch ligado)",
+        tool("trade.execute", "Enviar intenção já aprovada pelo operador (kill switch, roteamento e limites checados no núcleo)",
              json!({"type":"object","properties":{"intent_id":{"type":"string"}},"required":["intent_id"]})),
     ]})
 }
@@ -76,6 +72,7 @@ fn tools_list() -> Value {
 struct Server {
     store: GovernanceStore,
     connector: Mt5McpConnector,
+    limits: ExecutionLimits,
 }
 
 impl Server {
@@ -166,17 +163,7 @@ impl Server {
                     Err(e) => json!({ "error": e.to_string() }),
                 }
             }
-            "killswitch.get" => json!({ "enabled": KillSwitch::new(&self.store.conn).is_enabled().unwrap_or(false) }),
-            "killswitch.set" => {
-                let enabled = args["enabled"].as_bool().unwrap_or(false);
-                match KillSwitch::new(&self.store.conn).set_enabled(enabled) {
-                    Ok(()) => {
-                        self.store.audit_public("killswitch-set", &enabled.to_string()).ok();
-                        json!({ "ok": true, "enabled": enabled })
-                    }
-                    Err(e) => json!({ "error": e.to_string() }),
-                }
-            }
+            "killswitch.get" => json!({ "enabled": self.store.kill_switch_enabled().unwrap_or(false) }),
             "trade.propose" => {
                 let id = args["id"]
                     .as_str()
@@ -199,13 +186,12 @@ impl Server {
                     Ok(Submission::RejectedByRisk(d)) => json!({
                         "status": "rejected_by_risk", "reasons": d.reasons,
                     }),
-                    Ok(Submission::PendingApproval { intent, approval_code }) => json!({
+                    Ok(Submission::PendingApproval { intent }) => json!({
                         "status": "pending_approval",
                         "intent_id": intent.id,
                         "symbol": intent.symbol, "side": format!("{:?}", intent.side),
                         "quantity": intent.quantity, "notional_micros": intent.notional_micros,
-                        "approval_code": approval_code,
-                        "note": "mostre o código ao usuário humano; ele aprova via trade.approve",
+                        "note": "aguardando o operador aprovar na tela da WR; acompanhe com trade.status",
                     }),
                     Err(e) => json!({ "status": "error", "error": e.to_string() }),
                 }
@@ -217,19 +203,10 @@ impl Server {
                     Err(e) => json!({ "error": e.to_string() }),
                 }
             }
-            "trade.approve" => {
-                let id = args["intent_id"].as_str().unwrap_or("");
-                let code = args["code"].as_str().unwrap_or("");
-                // desafio em memória do workflow: precisa do mesmo processo/instância
-                match self.workflow().approve(id, code) {
-                    Ok(receipt) => json!({ "status": "approved", "receipt": receipt }),
-                    Err(e) => json!({ "status": "error", "error": e.to_string() }),
-                }
-            }
             "trade.execute" => {
                 let id = args["intent_id"].as_str().unwrap_or("");
                 let gw = Mt5OrderGateway::new(self.connector.clone());
-                let ex = GovernedExecutor::new(&self.store, &gw);
+                let ex = GovernedExecutor::new(&self.store, &gw, self.limits.clone());
                 match ex.execute(id).await {
                     Ok(res) => serde_json::to_value(res).unwrap_or(json!({})),
                     Err(e) => json!({ "error": e.to_string() }),
@@ -273,14 +250,22 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let store = match GovernanceStore::open(&db_path) {
+    let store = match GovernanceStore::open(&db_path, Role::Agent) {
         Ok(s) => s,
         Err(e) => { eprintln!("wt-mcp: banco inválido: {e}"); std::process::exit(1); }
+    };
+    // Limites de execução: arquivo ausente = padrão conservador (nenhum
+    // ativo liberado). Arquivo inválido = não sobe.
+    let limits_path = arg("limits", "./data/limits.json");
+    let limits = match ExecutionLimits::load(&limits_path) {
+        Ok(l) => l,
+        Err(e) => { eprintln!("wt-mcp: limites inválidos em {limits_path}: {e}"); std::process::exit(1); }
     };
 
     let mut server = Server {
         store,
         connector,
+        limits,
     };
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();
@@ -302,7 +287,7 @@ async fn main() {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "wt-trade-ia", "version": wt_core::version() },
-                "instructions": "Leitura irrestrita de mercado; operação sempre governada (proposta → risco → aprovação humana → execução demo)."
+                "instructions": "Leitura irrestrita de mercado; operação sempre governada (proposta → risco → aprovação do operador na tela da WR → envio com limites no núcleo). Este servidor não aprova ordens nem mexe no kill switch."
             }),
             "tools/list" => tools_list(),
             "tools/call" => {
