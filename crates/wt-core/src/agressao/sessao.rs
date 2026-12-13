@@ -206,6 +206,8 @@ pub struct LeituraSessao {
     negocios: u64,
     recentes: VecDeque<Recente>,
     marcas: VecDeque<Marca>,
+    /// Marcas já criadas na sessão (contador que não volta; a fila corta).
+    marcas_total: u64,
     /// Última diferença recepção − hora da bolsa, para marcar uma rajada
     /// cujo primeiro negócio já saiu da memória curta.
     desloc_recep: i64,
@@ -245,6 +247,7 @@ impl LeituraSessao {
             negocios: 0,
             recentes: VecDeque::new(),
             marcas: VecDeque::new(),
+            marcas_total: 0,
             desloc_recep: 0,
             falha_config,
         }
@@ -391,6 +394,7 @@ impl LeituraSessao {
         if self.marcas.len() == MARCAS {
             self.marcas.pop_front();
         }
+        self.marcas_total += 1;
         self.marcas.push_back(Marca {
             recep_ms,
             hora_ms: r.time_ms,
@@ -418,6 +422,22 @@ impl LeituraSessao {
             .collect();
         v.reverse();
         json!(v)
+    }
+
+    /// Marcas criadas depois das primeiras `desde` da sessão, e o total
+    /// atual (para quem acompanha a sessão em ordem, como os alertas).
+    pub fn marcas_desde(&self, desde: u64) -> (impl Iterator<Item = &Marca>, u64) {
+        let novas = self.marcas_total.saturating_sub(desde).min(self.marcas.len() as u64) as usize;
+        (self.marcas.iter().skip(self.marcas.len() - novas), self.marcas_total)
+    }
+
+    /// Tendência no relógio atual: (estado, confirmada, rótulo). `None`
+    /// sem leitura (sem negócios, falha ou configuração inválida).
+    pub fn tendencia(&self) -> Option<(&'static str, bool, String)> {
+        let (l, agora) = (self.leitor.as_ref()?, self.relogio_ms?);
+        let leitura = l.snapshot(agora).ok()??;
+        let t = leitura.tendencia;
+        Some((estado_txt(t.estado), t.confirmada, rotulo_tendencia(t.estado, t.motivo, t.confirmada)))
     }
 
     /// Quantas marcas estão guardadas (para testes e diagnóstico).

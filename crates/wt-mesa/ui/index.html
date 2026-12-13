@@ -158,6 +158,13 @@
   table.ag th, table.ag td { padding: 2px 6px; border-bottom: 1px solid var(--line); text-align: right; }
   table.ag th.txt, table.ag td.txt { text-align: left; }
   .ag-nota { color: var(--dim); font-size: 11px; margin-top: 6px; }
+  /* r26: alertas de fluxo */
+  #alerta-chip.novo { color: var(--amber); font-weight: 700; }
+  ul.alertas { list-style: none; padding: 0; max-height: 220px; overflow: auto; font-size: 12px; }
+  ul.alertas li { padding: 2px 4px; border-bottom: 1px solid var(--line); }
+  ul.alertas li.compra b { color: var(--green); } ul.alertas li.venda b { color: var(--red); }
+  ul.alertas li.novo { background: #2a2310; }
+  .alerta-regras label { margin-right: 10px; color: var(--dim); font-size: 12px; }
   #bloqueio { padding: 26px; display: none; }
   #bloqueio h1 { color: var(--red); font-size: 17px; margin-bottom: 12px; }
   #bloqueio li { margin: 6px 0 6px 18px; color: var(--txt); }
@@ -215,6 +222,8 @@
   <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
   <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores">+</button>
   <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações">voltar ao mais recente</button>
+  <span class="chip" id="alerta-chip" title="alertas de fluxo da sessão; leitura do que já aconteceu, não sinal de entrada">alertas: —</span>
+  <button id="btn-som" title="toca um aviso curto a cada alerta novo (desligado por padrão)">som: não</button>
   <span class="chip" id="zoom-chip" title="janela temporal exibida nos gráficos; o motor não é afetado por zoom/pan"></span>
 </div>
 <div id="bloqueio">
@@ -257,6 +266,22 @@
     <h3>absorvidas pelo livro (compra / venda)</h3>
     <div id="ag-livro" class="chip">—</div>
     <div class="ag-nota" id="ag-nota">Leitura descritiva do fluxo. Absorção é hipótese (agressão grande sem o preço seguir). Não é previsão nem recomendação.</div>
+  </section>
+  <section id="sec-alertas">
+    <h2>alertas de fluxo — leitura do que já aconteceu, não sinal de entrada</h2>
+    <div class="alerta-regras">
+      <label><input type="checkbox" data-r="iniciativa_grande" checked> iniciativa grande</label>
+      <label><input type="checkbox" data-r="absorcao_grande" checked> absorção grande</label>
+      <label><input type="checkbox" data-r="absorcao_parede" checked> absorção com parede</label>
+      <label><input type="checkbox" data-r="varredura_grande" checked> varredura grande</label>
+      <label><input type="checkbox" data-r="tendencia" checked> tendência confirmada</label>
+      <label>repetir após <select id="sel-alerta-int">
+        <option value="0">0 s</option><option value="5000">5 s</option>
+        <option value="10000" selected>10 s</option><option value="30000">30 s</option>
+        <option value="60000">60 s</option></select></label>
+    </div>
+    <ul class="alertas" id="alertas-lista"><li class="nd">sem alertas ainda</li></ul>
+    <div class="ag-nota" id="alertas-nota">Mesmo tipo e lado não repetem dentro do intervalo. A tendência descreve os últimos 300 s; no teste de 12/12 o preço andou contra ela na maior parte das vezes.</div>
   </section>
   <div id="linha2-tabelas" class="linha2">
   <section id="sec-velas">
@@ -652,6 +677,7 @@ async function atualizar() {
     renderLivro(q);
     renderFita(e.negocios || []);
     renderAgressao(e.agressao);
+    renderAlertas(e.alertas);
     const m = e.metricas || {};
     const ps = fmtPer(m.periodo_ms || 1000);
     $("h2-velas").textContent =
@@ -682,6 +708,51 @@ async function atualizar() {
     reconciliaTooltip(e);
   } catch (err) { /* janela fechando */ }
 }
+
+// ---- r26: alertas de fluxo (bloco "alertas" do estado; só leitura) ----
+let alerta_visto = 0;   // maior número de alerta já exibido
+let som_on = false;
+let audio_ctx = null;
+function bip() {
+  try {
+    audio_ctx = audio_ctx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audio_ctx.createOscillator(), g = audio_ctx.createGain();
+    o.frequency.value = 880; g.gain.value = 0.05;
+    o.connect(g); g.connect(audio_ctx.destination);
+    o.start(); o.stop(audio_ctx.currentTime + 0.12);
+  } catch (e) { /* sem áudio: só visual */ }
+}
+function renderAlertas(a) {
+  if (!a) return;
+  if (a.total < alerta_visto) alerta_visto = 0; // sessão nova
+  const novos = a.total - alerta_visto;
+  const lista = a.lista || [];
+  $("alertas-lista").innerHTML = lista.length ? lista.slice(0, 15).map(x =>
+    `<li class='${x.lado || ""}${x.n > alerta_visto ? " novo" : ""}'>${fmtH(x.recep_ms)} <b>${x.lado === "compra" ? "▲" : x.lado === "venda" ? "▼" : "•"}</b> ${esc(x.texto)}</li>`
+  ).join("") : "<li class='nd'>sem alertas ainda</li>";
+  const chip = $("alerta-chip");
+  chip.textContent = `alertas: ${a.total}` + (a.suprimidos ? ` (+${a.suprimidos} repetidos)` : "");
+  chip.classList.toggle("novo", novos > 0);
+  if (novos > 0 && som_on && alerta_visto > 0) bip();
+  alerta_visto = a.total;
+  // espelha as regras do motor (fonte de verdade)
+  const r = a.regras || {};
+  document.querySelectorAll(".alerta-regras input[data-r]").forEach(c => { c.checked = !!r[c.dataset.r]; });
+  if (r.intervalo_ms !== undefined) $("sel-alerta-int").value = String(r.intervalo_ms);
+}
+async function enviarRegrasAlerta() {
+  const regras = { intervalo_ms: Number($("sel-alerta-int").value) };
+  document.querySelectorAll(".alerta-regras input[data-r]").forEach(c => { regras[c.dataset.r] = c.checked; });
+  try { await invoke("mesa_set_alertas", { regras }); } catch (e) { /* inválido: nada muda */ }
+  await atualizar();
+}
+document.querySelectorAll(".alerta-regras input[data-r]").forEach(c => c.onchange = enviarRegrasAlerta);
+$("sel-alerta-int").onchange = enviarRegrasAlerta;
+$("btn-som").onclick = () => {
+  som_on = !som_on;
+  $("btn-som").textContent = som_on ? "som: sim" : "som: não";
+  if (som_on) bip(); // o navegador só libera áudio depois de um clique
+};
 
 // ---- r25: Super DOM com fluxo (bloco "dom" do estado; só leitura) ----
 function domBar(cls, val, max, txt) {
