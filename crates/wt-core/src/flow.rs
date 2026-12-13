@@ -33,6 +33,16 @@ pub struct Trade {
     pub price_micros: i64,
     pub quantity: u32,
     pub aggressor: Aggressor,
+    /// Corretora compradora (B3/ProfitDLL). `None` quando a fonte não informa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buy_agent: Option<i32>,
+    /// Corretora vendedora (B3/ProfitDLL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sell_agent: Option<i32>,
+    /// Tipo do negócio na fonte (ProfitDLL: 2 compra agressão, 3 venda
+    /// agressão, 4 leilão...). Guardado para auditoria.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trade_type: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
