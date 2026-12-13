@@ -85,7 +85,7 @@ fn closed_right_windows_previous_and_session_after_eviction() {
     let mut e = engine();
     for i in 0..=1250 {
         let mut p = trade(i);
-        p.quantity = i as u32 + 1;
+        p.quantity = i as u64 + 1;
         e.push(p).unwrap();
     }
     let f = e.snapshot(1_250_000).unwrap().unwrap();
