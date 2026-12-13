@@ -176,7 +176,7 @@
           title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
   <button id="btn-tab" class="primary">tabelas</button>
   <button id="btn-graf">gráficos</button>
-  <button id="btn-foot" title="volume executado por preço dentro da vela (1 s); lado desconhecido separado; sem ordens em repouso">footprint</button>
+  <button id="btn-foot" title="volume executado por preço dentro da vela; lado desconhecido separado; sem ordens em repouso; com zoom/arrasto, a grade sincroniza com o recorte dos gráficos">footprint</button>
   <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
   <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores">+</button>
   <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações">voltar ao mais recente</button>
@@ -343,7 +343,28 @@ function controles_vivo(e) {
 
 async function atualizar() {
   try {
-    const e = await invoke("mesa_estado");
+    // r14 (C6): na visão footprint com recorte EXPLÍCITO (zoom/arrasto),
+    // o estado é pedido já recortado no mesmo [t0, t1] dos gráficos
+    // (critério único de interseção); sem recorte, janela padrão
+    // (últimas 12 velas, rotulada). Payload só quando a grade é exibida.
+    let args = {};
+    if (visao === "footprint" && view != null && e_ultimo) {
+      const tr = trechoAtual(e_ultimo);
+      // arrasto/zoom produzem ms fracionados; o IPC exige inteiro (i64)
+      if (tr) args.recorte = [Math.round(tr[0]), Math.round(tr[1])];
+    }
+    const e = await invoke("mesa_estado", args);
+    // r14 (C4): sessão NOVA (carregar, iniciar ao vivo, reinício por
+    // truncamento) avança carga_seq: recorte e seleção não atravessam
+    // segmentos (nenhum intervalo antigo se mistura com o novo)
+    if (e.carga_seq !== undefined && e.carga_seq !== ultima_carga_seq) {
+      ultima_carga_seq = e.carga_seq;
+      view = null;
+      foot_sel = null;
+      esconderTooltip();
+      $("foot-det").textContent =
+        "clique numa célula para ver o detalhe exato (sats) da vela × preço";
+    }
     if (e.bloqueado || (e.motivos && e.motivos.length)) {
       $("painel").style.display = "none";
       $("bloqueio").style.display = "block";
@@ -511,10 +532,13 @@ function renderGraficos(e) {
 }
 
 // ---- navegação temporal: zoom/deslocamento SINCRONIZADOS entre candles
-// e volume/saldo. Vista de recorte `view` (ms); null = acompanhar o fim.
+// e volume/saldo (e com a grade do footprint na visão footprint). Vista
+// de recorte `view` (ms); null = acompanhar o fim.
 // Puro: não toca relógio, pausa, acumulados nem consome eventos futuros;
 // o limite direito para no ponto processado (sem período futuro executado).
 let view = null;
+// identidade da última carga vista (r14 C4): troca de sessão/reinício
+let ultima_carga_seq = null;
 // critério ÚNICO de interseção com o recorte (bordas incluídas): a vela
 // aparece se [ini, ini+período) cruza [t0, t1). Contagem e desenho usam o
 // mesmo critério, então o chip e as barras nunca divergem.
@@ -529,6 +553,10 @@ function limitesGraficos(e) {
   return { t0: vel[0].ini_ms, t1: vel[vel.length - 1].ini_ms + per, per, vel };
 }
 function clampView(L) {
+  // sanitização: vista não finita (evento sobre painel oculto, rect zero)
+  // nunca contamina o recorte; volta a acompanhar o fim
+  if (!Array.isArray(view) || !Number.isFinite(view[0])
+      || !Number.isFinite(view[1])) { view = null; return; }
   const span = Math.min(Math.max(view[1] - view[0], L.per), L.t1 - L.t0);
   let a = Math.min(Math.max(view[0], L.t0), L.t1 - span);
   view = [a, a + span];
@@ -780,7 +808,12 @@ function setVisao(v) {
   $("btn-foot").className = v === "footprint" ? "primary" : "";
   if (e_ultimo) {
     if (visao === "graficos") { renderGraficos(e_ultimo); atualizaZoomChip(); }
-    if (visao === "footprint") renderFoot(e_ultimo);
+    if (visao === "footprint") {
+      // primeiro pinta com o último estado; em seguida pede o estado já
+      // recortado (mesma rotina de polling, sem caminho paralelo)
+      renderFoot(e_ultimo); atualizaZoomChip();
+      atualizar();
+    }
   }
 }
 $("sel-periodo").onchange = async () => {
@@ -804,9 +837,13 @@ $("btn-fim").onclick = () => irAoFim();
 // horizontal. Ambos chamam as MESMAS funções nomedadas dos botões.
 function ligarNavegacao(id, W, PL, PR) {
   const box = $(id);
+  // navegação sobre painel OCULTO (visão outra) tem rect zero: o evento
+  // não pode calcular ms fracionado/infinito — ignorado sem efeito
+  const rectOk = (r) => r.width > 0 && r.height > 0;
   box.addEventListener("wheel", (ev) => {
     ev.preventDefault();
     const r = box.getBoundingClientRect();
+    if (!rectOk(r)) return;
     const frac = Math.min(Math.max((ev.clientX - r.left - PL / W * r.width)
       / ((W - PL - PR) / W * r.width), 0), 1);
     const tr = trechoAtual(e_ultimo);
@@ -826,12 +863,15 @@ function ligarNavegacao(id, W, PL, PR) {
   box.addEventListener("mousedown", (ev) => {
     const v = trechoAtual(e_ultimo);
     if (!v) return; // sem dados: arrasto protegido
+    const r0 = box.getBoundingClientRect();
+    if (!rectOk(r0)) return; // painel oculto: sem arrasto
     arrasto = { x: ev.clientX, v };
   });
   addEventListener("mousemove", (ev) => {
     mouse_xy = { x: ev.clientX, y: ev.clientY };
     if (!arrasto || !arrasto.v) return; // arrasto sem dados protegido
     const r = box.getBoundingClientRect();
+    if (!rectOk(r)) return; // painel oculto: sem deslocamento
     const span = arrasto.v[1] - arrasto.v[0];
     const ms = (ev.clientX - arrasto.x) / ((W - PL - PR) / W * r.width) * span;
     view = [arrasto.v[0] - ms, arrasto.v[1] - ms];
@@ -844,6 +884,7 @@ function ligarNavegacao(id, W, PL, PR) {
   box.addEventListener("mousemove", (ev) => {
     mouse_xy = { x: ev.clientX, y: ev.clientY };
     const r = box.getBoundingClientRect();
+    if (!rectOk(r)) return;
     const tr = trechoAtual(e_ultimo);
     if (!tr) return;
     const frac = Math.min(Math.max((ev.clientX - r.left - PL / W * r.width)
@@ -870,27 +911,45 @@ const btcSigned = (s) => {
 };
 function renderFoot(e) {
   const fp = e.footprint || {};
-  const velas = fp.velas || [];
+  const per = fp.periodo_ms || 1000;
+  const recorte = fp.recorte_ms || null;
+  // r14 (C6): a grade exibe EXATAMENTE as velas do recorte dos gráficos
+  // (o servidor já cortou; o filtro client-side aplica o MESMO critério
+  // único de interseção, conferência dupla sem divergir)
+  let velas = fp.velas || [];
+  if (recorte) velas = velas.filter(v => interseca(v, recorte, per));
   const precos = [];
   const vistos = new Set();
   for (const v of velas)
     for (const r of (v.rows || []))
       if (!vistos.has(r.preco_micros)) { vistos.add(r.preco_micros); precos.push(r.preco_micros); }
   precos.sort((a, b) => b - a);
-  // sem truncamento silencioso: todos os preços da janela, cobertura explícita
+  // sem truncamento silencioso: todos os preços DA JANELA EXIBIDA,
+  // cobertura explícita; totais da sessão sempre à parte (C10)
   let totC = 0, totV = 0, totU = 0;
   for (const v of velas) {
     totC += Number(v.buy); totV += Number(v.sell); totU += Number(v.unk);
   }
+  // vela aberta (C7): marcada na grade; fora do recorte o título diz
+  const aberta = fp.aberta_ms;
+  let txt_aberta;
+  if (aberta == null) txt_aberta = "nenhuma — todas fechadas";
+  else {
+    const visivel = velas.some(v => v.ini_ms === aberta);
+    txt_aberta = visivel ? fmtH(aberta) : `${fmtH(aberta)} (fora do recorte)`;
+  }
+  const nv = (e.metricas || {}).velas || [];
+  const janela_txt = recorte
+    ? `RECORTE DOS GRÁFICOS (${fmtH(recorte[0])}–${fmtH(recorte[1])}): ${velas.length} velas · compra ${btcSats(totC)} · venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} BTC`
+    : `JANELA PADRÃO DE LEITURA (seguindo o fim): últimas ${velas.length} velas · recorte completo do gráfico: ${nv.length} velas · zoom/arrasto sincroniza a grade com o recorte · compra ${btcSats(totC)} · venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} BTC`;
   $("foot-titulo").textContent =
-    `footprint — executado por preço dentro da vela (${(fp.periodo_ms || 1000) / 1000} s, recepção local) · ` +
+    `footprint — executado por preço dentro da vela (${per / 1000} s, recepção local) · ` +
     `SESSÃO: compra ${btcSats(fp.total_compra_sats)} · venda ${btcSats(fp.total_venda_sats)} · ` +
     `desconhecido ${btcSats(fp.total_desconhecido_sats)} BTC · ${fp.negocios} negócios · ` +
-    `JANELA (${velas.length} velas de ${(fp.periodo_ms || 1000) / 1000} s): compra ${btcSats(totC)} · ` +
-    `venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} BTC · ` +
+    `${janela_txt} · ` +
     `lacunas de tempo: ${(e.lacunas || []).length} · ` +
-    `vela aberta (parcial): ${fp.aberta_ms != null ? fmtH(fp.aberta_ms) : "nenhuma — todas fechadas"} · ` +
-    `cobertura completa: ${precos.length} preços × ${velas.length} velas, sem truncamento · sem ordens em repouso`;
+    `vela aberta (parcial): ${txt_aberta} · ` +
+    `cobertura: ${precos.length} preços × ${velas.length} velas exibidas, sem truncamento · sem ordens em repouso`;
   let s = `<table class="foot"><thead><tr><th class="txt">preço</th>` +
     velas.map(v => `<th${v.parcial ? ` class="aberta" title="vela aberta: o intervalo ainda não fechou no instante processado"` : ""}>${fmtH(v.ini_ms)}${v.parcial ? " ◐" : ""}</th>`).join("") +
     `</tr></thead><tbody>`;

@@ -633,9 +633,144 @@ agressor, horários e ids vêm da fita.
   nativa (verificados pelo mesmo handler nomedado via gancho); o footprint
   não tem zoom (grade horizontal com scroll manual).
 
+## Marco r14 — critérios de aceite (definidos ANTES da implementação)
+
+Sobre `ff3afa4` (r13). Duas etapas funcionais, mesmas regras (sem futuro,
+sem duplicidade, sem sinal, somente leitura pública).
+
+### Etapa 1 — navegação temporal na leitura pública ao vivo
+
+- **C1 intervalo estável**: com recorte explícito (zoom/arrasto), chegarem
+  negócios novos NÃO move o recorte `[t0, t1]`; o chip mostra os mesmos
+  horários antes e depois das atualizações.
+- **C2 dica só na vela visível**: a dica aparece apenas para vela que
+  intersecta o recorte (mesmo critério único `interseca`); em cada
+  atualização ela some se a vela sair do recorte.
+- **C3 retorno ao acompanhamento**: “voltar ao mais recente” volta a
+  seguir o fim (chip “seguindo o fim”) sem perda nem duplicação: progresso
+  e saldo continuam avançando normalmente.
+- **C4 recorte não atravessa segmento**: troca de sessão (carregar, iniciar
+  ao vivo, reinício por truncamento) zera recorte e seleção do footprint
+  (`carga_seq` no estado; a UI compara e reinicia).
+- **C5 motor intacto**: navegar não altera totais, VWAP nem ingestão
+  (conferência independente); o limite direito para no ponto processado
+  (sem período futuro executado).
+
+### Etapa 2 — grade Footprint sincronizada com o recorte dos gráficos
+
+- **C6 mesmo recorte**: a grade exibe exatamente as velas que intersectam
+  o recorte dos gráficos no replay E no ao vivo, com o MESMO critério
+  (`ini < t1 && ini+período > t0`, bordas incluídas).
+- **C7 vela aberta**: a vela aberta (parcial ◐ âmbar) continua marcada;
+  fora do recorte o título diz que está fora (não some sem aviso).
+- **C8 troca de período**: trocar período reagrega grade e gráficos com o
+  MESMO recorte; totais da sessão e VWAP não mudam.
+- **C9 janela estreita**: nada cortado em janela estreita (seção em largura
+  toda, grade rolável na horizontal).
+- **C10 cobertura explícita**: totais da sessão sempre explícitos; a
+  janela exibida é explícita — seguindo o fim, janela padrão de leitura
+  (últimas 12 velas, rotulada); com recorte explícito, o recorte exato.
+  Sem truncamento silencioso.
+
+### Plano de verificação
+
+- **Determinístico (sem internet)**: unitários Rust (`carga_seq`, recorte
+  por interseção, compatibilidade da janela padrão de 12 velas);
+  suítes existentes (wt-mesa, mesa, ao vivo, período, footprint).
+- **Captura pública real (separada)**: coleta nova com navegação por
+  eventos sintéticos nos MESMOS listeners dos botões (roda, arrasto,
+  movimento, botões nomeados) — estabilidade do recorte enquanto chegam
+  negócios, dica na vela visível, retorno ao fim; reconciliação headless
+  `vivo` × `verificar` × cálculo Python após a navegação.
+
+## Resultados da r14 — navegação temporal ao vivo e footprint
+## sincronizado com o recorte (sobre ff3afa4)
+
+- **Etapa 1 (C1–C5)**: a navegação temporal (zoom/arrasto/roda/tooltip) já
+  vivia nos gráficos desde a r12; nesta rodada foi verificada na leitura
+  pública ao vivo e corrigidos dois defeitos reais:
+  - **Recorte não atravessa segmento (C4)**: `carga_seq` no estado avança
+    em toda sessão nova (carregar, iniciar ao vivo, reinício por
+    truncamento); a UI compara e reinicia recorte/seleção. Unit
+    `carga_seq_incrementa_em_troca_e_reinicio` + evidência da troca
+    (`r14-replay-troca-sessao.png`: sessão 145129Z, chip “seguindo o
+    fim”).
+  - **Navegação sobre painel oculto (achado da rodada)**: com a visão
+    footprint, os gráficos ficam `display:none` e o rect é zero: o
+    arrasto sintético (e qualquer evento de ponteiro) calculava ms
+    infinito/NaN e contaminava a vista; o IPC então recebia `null` e o
+    estado parava de atualizar. Corrigido: eventos com rect zero são
+    ignorados nos listeners e `clampView` sanitiza vista não finita
+    (volta a acompanhar o fim). Sem isso, troca de período com recorte
+    deixava a grade presa ao período antigo.
+  - **IPC inteiro**: recorte viaja arredondado (`Math.round`): arrasto
+    produz ms fracionados e Tauri exige i64.
+- **Etapa 2 (C6–C10)**: `mesa_estado` aceita `recorte [t0, t1]`; com ele,
+  o bloco footprint traz EXATAMENTE as velas que intersectam o recorte
+  (critério único `ini < t1 && ini+período > t0`, bordas incluídas, o
+  mesmo `interseca` dos gráficos), dentro da mesma janela de 900 velas
+  dos candles. Sem recorte, a janela padrão de leitura (últimas 12
+  velas) permanece e está rotulada no título. `aberta_ms` passou a ser
+  computada sobre TODAS as velas da sessão: com recorte que exclui a
+  vela aberta, o título diz “(fora do recorte)” (C7), nunca some sem
+  aviso. Unit `footprint_estado_recorte_interseccao_bordas` (bordas
+  coladas excluem; totais da sessão inalterados; recorte fora de tudo =
+  grade vazia com totais; compatibilidade da janela padrão).
+- **Verificação independente (C5)**: navegar não altera motor nem
+  ingestão. Replay: saldo no ponto pausado 1500/3006 conferido contra
+  cálculo Python (−3,10437 BTC / 969 negócios, igual na captura).
+  Ao vivo (captura pública `ao-vivo-1797176010081`, 150 s, 9338
+  negócios, sem quedas): `vivo` × `verificar` idênticos campo a campo em
+  6 pontos (1…10825); footprint e agregado por período idênticos ao
+  cálculo Python nos 4 períodos; observações DURANTE × replay idênticas
+  nas 1807 linhas.
+- **Validador corrigido (achado)**: o checador `--durante` sinalizava
+  “uid do livro regressivo” nesta captura; o campo conferido era o id do
+  último evento (`uid`), que recua legitimamente na decisão de ponte (o
+  id do snapshot antecede os updates aplicados depois dele) e mistura ids
+  de negócio com ids de atualização. O campo certo é o do livro
+  (`ultimo_update_id`), agora conferido; livro permaneceu íntegro
+  (ponte ok, 14 eventos superados descartados, 6 aplicados).
+- **Testes**: unit **31/31** (2 novos); mesa **11/11**; ao vivo **8/8**;
+  período **4/4** + pausa-passos; footprint idêntico nas duas sessões
+  (gravada e pública nova); negativos **16/16**; wt-core 59 lib +
+  9 integração; `--durante` 1807 linhas.
+- **Evidências** (`data/binance/mesa-evidencia/`):
+  - `r14-replay-recorte-1.png` (recorte histórico 15:19:31–15:19:43 ·
+    11 velas, tooltip na vela visível, 1500/3006 PAUSADO,
+    −3,10437 BTC/969 == cálculo independente);
+  - `r14-replay-foot-recorte2.png` (grade = recorte dos gráficos,
+    11 velas, cobertura explícita, vela aberta “fora do recorte”);
+  - `r14-replay-foot-padrao.png` (janela padrão rotulada, 41 velas no
+    recorte completo);
+  - `r14-replay-foot-per5s-recorte.png` e
+    `r14-replay-foot-per1s-recorte2.png` (C8: período 5 s e volta a 1 s
+    com o MESMO recorte; totais da sessão inalterados);
+  - `r14-replay-foot-estreito.png` (C9: 1000×720, seção em largura
+    toda, grade rolável, controles intactos);
+  - `r14-replay-troca-sessao.png` (C4: troca de sessão reinicia recorte);
+  - ao vivo: `r14-vivo-recorte-1.png` e `r14-vivo-recorte-2.png`
+    (mesmo recorte 15:33:52–15:34:03 · 12 velas com 986→1189 negócios
+    chegando — C1), `r14-vivo-tooltip.png` (C2),
+    `r14-vivo-foot-recorte.png` (C6 ao vivo, 128 preços × 12 velas),
+    `r14-vivo-fim.png` (C3: “seguindo o fim”, 74 velas),
+    `r14-vivo-foot-padrao.png`, `r14-vivo-encerrado.png` (ciclo
+    encerrado com navegação feita durante a coleta);
+  - reconciliação: `relatorio-ao-vivo-replay-ao-vivo-1797176010081.*`
+    e `relatorio-durante-ao-vivo-1797176010081-r11.*`.
+- **Determinístico × real**: as capturas de replay usam eventos
+  sintéticos nos MESMOS listeners dos botões (roda/arrasto/movimento/
+  botões nomeados; sem Computer Use não há ponteiro nativo em janela);
+  a captura ao vivo é leitura pública real da Binance (sem credencial,
+  sem conta, sem sinal, sem ordem).
+- **Limitações**: sem Computer Use, clique/arrasto de ponteiro em
+  janela nativa não foi executado (ganchos percorrem os mesmos
+  listeners); o recorte não sobrevive a troca de sessão/reinício (por
+  projeto, C4); janela de 900 velas limita o recorte histórico em
+  sessões longas (explícito no chip); relatório `--durante` mantém o
+  sufixo de nome da geração r11 (pasta por captura é única).
+
 ## Próximo passo
 
-Leitura pública ao vivo com a navegação temporal (recorte e tooltip nas
-leituras ao vivo) e integração da grade do footprint com o recorte —
-marcos seguintes da WR Trade IA, dentro das mesmas regras (sem futuro,
-sem duplicidade, sem sinal).
+Footprint de ordens em repouso e drill-down por nível (marcos
+seguintes, dentro das mesmas regras).

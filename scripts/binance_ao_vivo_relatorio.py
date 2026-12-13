@@ -110,10 +110,15 @@ def validar_observacoes(obs, fim_ms):
         else:
             diffs.append(f"ordem de linha quebrada sem sinal: {l} após "
                          f"{ordem[-1]}")
-    # uid do livro monotônico em pre (ressinc com sinal é exceção)
+    # uid do livro monotônico em pre (ressinc com sinal é exceção).
+    # Campo certo é o do LIVRO (ultimo_update_id), não o id do último
+    # evento ("uid"): esse recua legitimamente na decisão de ponte (o id
+    # do snapshot antecede os updates aplicados depois dele) e mistura
+    # ids de negócio com ids de atualização — r14: a captura
+    # 1797176010081 sinalizou recuo artefato por isso, com o livro íntegro.
     ant = None
     for o in pre:
-        u = o.get("uid")
+        u = o.get("ultimo_update_id")
         if u is None or o.get("bloqueios"):
             continue
         try:

@@ -292,6 +292,11 @@ struct EstadoFeed {
     pausado: bool,
     passo_pendente: bool,
     carga_requisitada: bool, // --carregar explícito: auto-carga da UI não substitui
+    // Identidade da carga da sessão: incrementa a cada sessão NOVA
+    // (carregar, iniciar ao vivo, reinício por truncamento). A UI compara
+    // e reinicia recorte/seleção: nenhum segmento antigo se mistura com
+    // o novo na tela (critério r14 C4).
+    carga_seq: u64,
     // Idades REAIS (relógio de parede) por fonte, ao vivo: profundidade
     // só renova com atualização de livro EFETIVAMENTE aplicada; negócios
     // com o último negócio; bolsa com qualquer evento recebido.
@@ -325,6 +330,7 @@ impl EstadoFeed {
             pausado: false,
             passo_pendente: false,
             carga_requisitada: false,
+            carga_seq: 0,
             last_prof_ms: None,
             last_neg_ms: None,
             last_evt_ms: None,
@@ -636,10 +642,31 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
 /// Footprint para a tela/relatório: `velas_lim` últimas velas (0 = todas),
 /// `rows_lim` linhas de preço por vela (0 = todas). Totais da sessão sempre
 /// explícitos; período (vela) explícito.
+/// `recorte` (r14, C6): quando presente, a grade traz EXATAMENTE as velas
+/// que intersectam [t0, t1) pelo critério único dos gráficos
+/// (`ini < t1 && ini+período > t0`, bordas incluídas), em vez das últimas
+/// `velas_lim`. Totais da sessão não mudam com o recorte.
 fn footprint_json(metricas: &Metricas, velas_lim: usize, rows_lim: usize,
-                  periodo: i64, agora_ms: Option<i64>) -> Value {
+                  periodo: i64, agora_ms: Option<i64>,
+                  recorte: Option<(i64, i64)>) -> Value {
     let all: Vec<(i64, FootprintVela)> = metricas.foot_periodo(periodo);
-    let sel: &[(i64, FootprintVela)] = if velas_lim > 0 && all.len() > velas_lim {
+    let sel: &[(i64, FootprintVela)] = if let Some((t0, t1)) = recorte {
+        // critério ÚNICO de interseção (o mesmo `interseca` da UI): a vela
+        // aparece se [ini, ini+período) cruza [t0, t1). Buckets ordenados:
+        // as velas que cruzam formam um bloco contínuo.
+        let mut ini = None;
+        let mut fim = None;
+        for (i, (bk, _)) in all.iter().enumerate() {
+            if bk * periodo < t1 && (bk + 1) * periodo > t0 {
+                if ini.is_none() { ini = Some(i); }
+                fim = Some(i + 1);
+            }
+        }
+        match (ini, fim) {
+            (Some(i), Some(j)) => &all[i..j],
+            _ => &all[..0],
+        }
+    } else if velas_lim > 0 && all.len() > velas_lim {
         &all[all.len() - velas_lim..]
     } else {
         &all[..]
@@ -677,21 +704,37 @@ fn footprint_json(metricas: &Metricas, velas_lim: usize, rows_lim: usize,
         "total_venda_sats": metricas.foot.total_sell.to_string(),
         "total_desconhecido_sats": metricas.foot.total_unk.to_string(),
         "negocios": metricas.n_contados,
-        // qual vela está aberta (ini da última parcial), ou null se todas fechadas
-        "aberta_ms": sel.last().filter(|(b, _)| {
+        // qual vela está aberta (ini da última parcial) — computada sobre
+        // TODAS as velas da sessão (não só a janela exibida): com recorte
+        // que exclude a vela aberta, o título diz que ela está fora
+        // (r14 C7), nunca some sem aviso
+        "aberta_ms": all.last().filter(|(b, _)| {
             agora_ms.map_or(true, |a| (b + 1) * periodo > a)
         }).map(|(b, _)| b * periodo),
+        // janela explícita (r14 C10): recorte pedido ou últimas velas;
+        // totais da sessão acima NÃO dependem da janela exibida
+        "janela_modo": if recorte.is_some() { "recorte" } else { "ultimas_velas" },
+        "recorte_ms": recorte.map(|(a, b)| json!([a, b])).unwrap_or(Value::Null),
         "velas": velas,
     })
 }
 
+/// Estado para a tela/relatório sem recorte de footprint (janela padrão).
 fn estado_json(st: &EstadoFeed) -> Value {
+    estado_json_com(st, None)
+}
+
+/// `recorte` (r14, C6): quando presente, o bloco footprint traz exatamente
+/// as velas que intersectam [t0, t1) (critério único dos gráficos); a UI
+/// pede quando a visão footprint está ativa com recorte explícito.
+fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     let Some(sessao) = &st.sessao else {
         return json!({
             "bloqueado": !st.bloqueios.is_empty(),
             "motivos": st.bloqueios,
             "ao_vivo": st.vivo.is_some(),
             "aviso_ao_vivo": "",
+            "carga_seq": st.carga_seq,
             "carga_requisitada": st.carga_requisitada,
             "ciclo_vivo": st.vivo.as_ref().map(|v| v.ciclo.clone()),
             "relogio_ref": match st.vivo.as_ref().map(|v| v.ciclo.as_str()) {
@@ -952,8 +995,9 @@ fn estado_json(st: &EstadoFeed) -> Value {
         "ini_observado_ms": ini,
         "periodo_exibido_ms": st.periodo_ui,
         "lacunas": lacunas,
+        "carga_seq": st.carga_seq,
         "footprint": footprint_json(&st.metricas, 12, 0, st.periodo_ui,
-                                    st.instante_ms),
+                                    st.instante_ms, recorte),
         "metricas": {
             // período EXIBIDO (o acumulador de 1 s não é o período da grade)
             "periodo_ms": st.periodo_ui,
@@ -1540,6 +1584,8 @@ fn vivo_novo(dir: String, child: Option<std::process::Child>) -> VivoEstado {
 /// Falha na carga (arquivo ilegível, pasta errada) LIMPA o estado: a mesa
 /// nunca continua exibindo cotações de uma sessão antiga.
 fn limpar_estado(st: &mut EstadoFeed) {
+    // sessão nova: identidade avança (a UI reinicia recorte/seleção)
+    st.carga_seq += 1;
     st.sessao = None;
     st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
     st.metricas = Metricas::novo(1000);
@@ -1563,6 +1609,8 @@ fn limpar_estado(st: &mut EstadoFeed) {
 /// Zera a sessão viva mantendo o leitor (truncamento): a fita é relida do
 /// zero e nenhum segmento antigo se mistura com o novo.
 fn reiniciar_sessao_viva(st: &mut EstadoFeed) {
+    // reinício por truncamento: sessão NOVA, identidade avança
+    st.carga_seq += 1;
     st.sessao = None;
     st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
     st.metricas = Metricas::novo(1000);
@@ -1653,9 +1701,15 @@ fn mesa_set_periodo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, periodo: i64) -> 
 }
 
 #[tauri::command]
-fn mesa_estado(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
+fn mesa_estado(estado: State<'_, Arc<Mutex<EstadoFeed>>>,
+               recorte: Option<Vec<i64>>) -> Value {
     let st = estado.lock().unwrap();
-    estado_json(&st)
+    // recorte do footprint pedido pela UI (visão footprint + zoom/arrasto
+    // explícito): [t0, t1] em ms; inválido é ignorado (janela padrão)
+    let r = recorte.and_then(|v| {
+        if v.len() == 2 && v[0] < v[1] { Some((v[0], v[1])) } else { None }
+    });
+    estado_json_com(&st, r)
 }
 
 fn cmd_pausar(st: &mut EstadoFeed) {
@@ -1980,10 +2034,10 @@ fn modo_verificar(args: &[String]) -> ! {
                 "vol_sats": c.vol_sats, "vol_buy_sats": c.vol_buy_sats,
                 "vol_sell_sats": c.vol_sell_sats, "liq_sats": c.liq, "n": c.n,
             })).collect::<Vec<_>>(),
-            "foot": footprint_json(&metricas, 0, 0, periodo_ver, instante),
+            "foot": footprint_json(&metricas, 0, 0, periodo_ver, instante, None),
         },
         "footprint": footprint_json(&metricas, 0, 0, metricas.periodo_ms,
-                                    instante),
+                                    instante, None),
         "vwap_serie": metricas.vwap_serie.iter()
             .map(|&(t, v)| json!([t, v])).collect::<Vec<_>>(),
         "relatorio": {
@@ -2414,6 +2468,12 @@ fn main() {
                                      dispatchEvent(new MouseEvent('mouseup',{{clientX:cx+{dx},clientY:cy,bubbles:true}}));")
                         }
                         "scrollfoot" => "var s=document.getElementById('sec-foot'); var m=document.querySelector('main'); if (s && m) { m.scrollTop = Math.max(0, s.offsetTop - 8); } var g=document.querySelector('.foot-grid'); if (g) { g.scrollTop = 0; }".to_string(),
+                        _ if acao.starts_with("per:") => {
+                            // troca de período pelo MESMO handler do seletor
+                            // (onchange real), para evidência de C8 com recorte
+                            let p = acao[4..].to_string();
+                            format!("var s=document.getElementById('sel-periodo'); s.value='{p}'; s.dispatchEvent(new Event('change'));")
+                        },
                         "gridtop" => "var g=document.querySelector('.foot-grid');var m=document.querySelector('main');if(g&&m){m.scrollTop += g.getBoundingClientRect().top - 4;}".to_string(),
                         "redhead" => "document.querySelectorAll('.foot thead th').forEach(function(t){t.style.background='red';t.style.color='white';});".to_string(),
                         "nosticky" => "document.querySelectorAll('.foot thead th').forEach(function(t){t.style.position='relative';});".to_string(),
@@ -3066,7 +3126,7 @@ mod testes {
         st.pausado = true;
         st.pausado = false;
         while processar_proxima(&mut st) {}
-        let fp = footprint_json(&st.metricas, 0, 0, 1000, None);
+        let fp = footprint_json(&st.metricas, 0, 0, 1000, None, None);
         assert_eq!(fp["total_compra_sats"], Value::from("10000000"));
         assert_eq!(fp["total_venda_sats"], Value::from("5000000"));
         assert_eq!(fp["total_desconhecido_sats"], Value::from("2000000"));
@@ -3075,7 +3135,7 @@ mod testes {
         assert_eq!(vela["rows"].as_array().unwrap().len(), 3);
         // troca de sessão: footprint zera, nada da sessão passada persiste
         carregar_no_estado(&mut st, dir2.to_str().unwrap()).unwrap();
-        let fp2 = footprint_json(&st.metricas, 0, 0, 1000, None);
+        let fp2 = footprint_json(&st.metricas, 0, 0, 1000, None, None);
         assert_eq!(fp2["total_compra_sats"], Value::from("0"));
         assert!(fp2["velas"].as_array().unwrap().is_empty());
     }
@@ -3103,7 +3163,7 @@ mod testes {
         for _ in 0..11 {
             processar_proxima(&mut st);
         }
-        let fp10 = footprint_json(&st.metricas, 0, 0, 1000, None);
+        let fp10 = footprint_json(&st.metricas, 0, 0, 1000, None, None);
         assert_eq!(fp10["total_compra_sats"], Value::from("1000000"));
         assert_eq!(fp10["total_venda_sats"], Value::from("0"));
         // pausa suspende mesmo o processamento
@@ -3113,7 +3173,7 @@ mod testes {
         assert_eq!(st.pos, pos_pausa, "pausado não pode processar");
         st.pausado = false;
         while processar_proxima(&mut st) {}
-        let fp = footprint_json(&st.metricas, 0, 0, 1000, None);
+        let fp = footprint_json(&st.metricas, 0, 0, 1000, None, None);
         // reenvio contado uma vez: compra = 70 × 100000 sats
         assert_eq!(fp["total_compra_sats"], Value::from("7000000"));
         assert_eq!(fp["total_venda_sats"], Value::from("200000"));
@@ -3145,6 +3205,73 @@ mod testes {
         let rows_est = est["footprint"]["velas"][0]["rows"]
             .as_array().unwrap().len();
         assert_eq!(rows_est, 72, "estado da janela sem truncamento");
+    }
+
+    #[test]
+    fn carga_seq_incrementa_em_troca_e_reinicio() {
+        // r14 C4: identidade da carga avança em toda sessão NOVA; a UI
+        // compara e reinicia recorte/seleção (nenhum segmento antigo
+        // atravessa a troca na tela)
+        let dir = sessao_sintetica("carga-seq", &[
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.10000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let mut st = EstadoFeed::novo();
+        assert_eq!(estado_json(&st)["carga_seq"], Value::from(0));
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        assert_eq!(estado_json(&st)["carga_seq"], Value::from(1),
+                   "carregar sessão nova incrementa carga_seq");
+        reiniciar_sessao_viva(&mut st);
+        assert_eq!(estado_json(&st)["carga_seq"], Value::from(2),
+                   "reinício por truncamento incrementa carga_seq");
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        assert_eq!(estado_json(&st)["carga_seq"], Value::from(3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn footprint_estado_recorte_interseccao_bordas() {
+        // r14 C6/C10: recorte pedido traz EXATAMENTE as velas que
+        // intersectam [t0, t1) pelo critério único (bordas incluídas);
+        // totais da sessão NÃO mudam; sem recorte, janela padrão
+        // (últimas 12 velas) segue compatível
+        let mut linhas: Vec<Value> = vec![snapshot(900)];
+        for i in 0..5 {
+            // buckets de 1 s: recep 1500, 2500, 3500, 4500, 5500
+            linhas.push(trade(i + 1, 1500 + i * 1000, "90000.00",
+                              "0.10000000", Some(false)));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 6000}));
+        let dir = sessao_sintetica("foot-recorte", &linhas);
+        let mut st = EstadoFeed::novo();
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        while processar_proxima(&mut st) {}
+        // recorte [2000, 4000): buckets 2 e 3 (velas [1000,2000) e
+        // [4000,5000) NÃO intersectam: borda colada exclui)
+        let est = estado_json_com(&st, Some((2000, 4000)));
+        let fp = &est["footprint"];
+        let velas = fp["velas"].as_array().unwrap();
+        assert_eq!(velas.len(), 2, "só as velas que intersectam o recorte");
+        assert_eq!(velas[0]["ini_ms"], Value::from(2000));
+        assert_eq!(velas[1]["ini_ms"], Value::from(3000));
+        assert_eq!(fp["janela_modo"], Value::from("recorte"));
+        assert_eq!(fp["recorte_ms"], json!([2000, 4000]));
+        // totais da sessão intactos (independem do recorte)
+        assert_eq!(fp["total_compra_sats"], Value::from("50000000"));
+        assert_eq!(fp["negocios"], Value::from(5));
+        // recorte fora de tudo: grade vazia, totais da sessão continuam
+        let est2 = estado_json_com(&st, Some((99000, 100000)));
+        assert!(est2["footprint"]["velas"].as_array().unwrap().is_empty());
+        assert_eq!(est2["footprint"]["total_compra_sats"],
+                   Value::from("50000000"));
+        // sem recorte: janela padrão (últimas 12 velas) — compatibilidade
+        let est3 = estado_json(&st);
+        assert_eq!(est3["footprint"]["janela_modo"],
+                   Value::from("ultimas_velas"));
+        assert_eq!(est3["footprint"]["velas"].as_array().unwrap().len(), 5);
+        assert!(est3["footprint"]["recorte_ms"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
