@@ -7,6 +7,7 @@
 
 pub mod events;
 pub mod flow;
+pub mod agressao;
 pub mod executor;
 pub mod governance;
 pub mod instruments;
