@@ -21,6 +21,7 @@ use wt_core::governance::policy::{PortfolioContext, RiskPolicy};
 use wt_core::governance::store::{GovernanceStore, Role};
 use wt_core::governance::types::{Side, TradeProposal};
 use wt_core::governance::workflow::{GovernedWorkflow, Submission};
+use wt_core::orders::{GatewayBroker, OrderEngine};
 use wt_core::store::parquet_store::ParquetStore;
 
 struct AppState {
@@ -71,7 +72,8 @@ fn reject(state: State<'_, AppState>, intent_id: String) -> Result<Value, String
 fn execute(state: State<'_, AppState>, intent_id: String) -> Result<Value, String> {
     let s = state.store.lock().unwrap();
     let gw = Mt5OrderGateway::new(state.connector.clone());
-    let ex = GovernedExecutor::new(&s, &gw, state.limits.clone());
+    let br = GatewayBroker::new(&gw);
+    let ex = GovernedExecutor::new(&s, &br, state.limits.clone());
     match local_rt()?.block_on(ex.execute(&intent_id)).map_err(|e| e.to_string())? {
         wt_core::governance::types::ExecutionResult::Submitted { intent_id, broker_ref } => {
             Ok(json!({ "status": "Submitted", "intent_id": intent_id, "broker_ref": broker_ref }))
@@ -94,7 +96,7 @@ fn killswitch_trip(state: State<'_, AppState>) -> Result<Value, String> {
     let s = state.store.lock().unwrap();
     let gw = Mt5OrderGateway::new(state.connector.clone());
     let rep = local_rt()?
-        .block_on(trip_kill_switch(&s, &gw, "operador na tela"))
+        .block_on(trip_kill_switch(&s, &GatewayBroker::new(&gw), "operador na tela"))
         .map_err(|e| e.to_string())?;
     Ok(json!(rep))
 }
@@ -105,6 +107,39 @@ fn killswitch_release(state: State<'_, AppState>) -> Result<Value, String> {
     let s = state.store.lock().unwrap();
     s.kill_switch_release().map_err(|e| e.to_string())?;
     Ok(json!({ "enabled": true }))
+}
+
+/// Ordens como o núcleo as conhece (estado, executado, preço médio).
+#[tauri::command]
+fn orders(state: State<'_, AppState>) -> Result<Value, String> {
+    let s = state.store.lock().unwrap();
+    Ok(json!(s.orders_recent(50).map_err(|e| e.to_string())?))
+}
+
+/// Pede o cancelamento de uma ordem aberta.
+#[tauri::command]
+fn order_cancel(state: State<'_, AppState>, client_id: String) -> Result<Value, String> {
+    let s = state.store.lock().unwrap();
+    let gw = Mt5OrderGateway::new(state.connector.clone());
+    let br = GatewayBroker::new(&gw);
+    let o = local_rt()?
+        .block_on(OrderEngine::new(&s, &br).cancel(&client_id))
+        .map_err(|e| e.to_string())?;
+    Ok(json!(o))
+}
+
+/// Confere ordens, posições e intenções em dúvida contra a corretora.
+#[tauri::command]
+fn orders_reconcile(state: State<'_, AppState>) -> Result<Value, String> {
+    let s = state.store.lock().unwrap();
+    let gw = Mt5OrderGateway::new(state.connector.clone());
+    let br = GatewayBroker::new(&gw);
+    let symbols = state.limits.allowed_symbols.clone();
+    let refs: Vec<&str> = symbols.iter().map(String::as_str).collect();
+    let rep = local_rt()?
+        .block_on(OrderEngine::new(&s, &br).reconcile(&refs))
+        .map_err(|e| e.to_string())?;
+    Ok(json!(rep))
 }
 
 #[tauri::command]
@@ -209,6 +244,7 @@ fn propose(
     });
     let wf = GovernedWorkflow::new(&s, RiskPolicy::default());
     let proposal = TradeProposal {
+        spec: Default::default(),
         id: format!("ui-{}", chrono::Utc::now().timestamp_millis()),
         symbol: symbol.clone(),
         side,
@@ -361,6 +397,9 @@ fn main() {
             killswitch_get,
             killswitch_trip,
             killswitch_release,
+            orders,
+            order_cancel,
+            orders_reconcile,
             positions,
             book,
             propose,
