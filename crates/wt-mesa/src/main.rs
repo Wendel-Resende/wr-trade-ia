@@ -637,7 +637,7 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
 /// `rows_lim` linhas de preço por vela (0 = todas). Totais da sessão sempre
 /// explícitos; período (vela) explícito.
 fn footprint_json(metricas: &Metricas, velas_lim: usize, rows_lim: usize,
-                  periodo: i64) -> Value {
+                  periodo: i64, agora_ms: Option<i64>) -> Value {
     let all: Vec<(i64, FootprintVela)> = metricas.foot_periodo(periodo);
     let sel: &[(i64, FootprintVela)] = if velas_lim > 0 && all.len() > velas_lim {
         &all[all.len() - velas_lim..]
@@ -653,6 +653,9 @@ fn footprint_json(metricas: &Metricas, velas_lim: usize, rows_lim: usize,
         }
         json!({
             "ini_ms": b * periodo,
+            // vela ABERTA: o intervalo [ini, ini+período) ainda não fechou
+            // no instante processado — marcada na grade e no título.
+            "parcial": agora_ms.map_or(true, |a| (b + 1) * periodo > a),
             "buy": f.buy.to_string(),
             "sell": f.sell.to_string(),
             "unk": f.unk.to_string(),
@@ -674,6 +677,10 @@ fn footprint_json(metricas: &Metricas, velas_lim: usize, rows_lim: usize,
         "total_venda_sats": metricas.foot.total_sell.to_string(),
         "total_desconhecido_sats": metricas.foot.total_unk.to_string(),
         "negocios": metricas.n_contados,
+        // qual vela está aberta (ini da última parcial), ou null se todas fechadas
+        "aberta_ms": sel.last().filter(|(b, _)| {
+            agora_ms.map_or(true, |a| (b + 1) * periodo > a)
+        }).map(|(b, _)| b * periodo),
         "velas": velas,
     })
 }
@@ -945,9 +952,11 @@ fn estado_json(st: &EstadoFeed) -> Value {
         "ini_observado_ms": ini,
         "periodo_exibido_ms": st.periodo_ui,
         "lacunas": lacunas,
-        "footprint": footprint_json(&st.metricas, 12, 0, st.periodo_ui),
+        "footprint": footprint_json(&st.metricas, 12, 0, st.periodo_ui,
+                                    st.instante_ms),
         "metricas": {
-            "periodo_ms": st.metricas.periodo_ms,
+            // período EXIBIDO (o acumulador de 1 s não é o período da grade)
+            "periodo_ms": st.periodo_ui,
             "fonte_horario": "recepcao_local",
             "vwap_micros": vwap_micros,
             "vwap": vwap_micros.map(|x| formatar_preco(i64::try_from(x).unwrap_or(0)).trim().to_string()),
@@ -1764,6 +1773,60 @@ fn mesa_velocidade(estado: State<'_, Arc<Mutex<EstadoFeed>>>, pct: i64) -> Value
 
 // ---- modo headless (testes): estado da mesa em pontos da gravação ----------
 
+/// Evidência CLI: pausa intermediária, passos, troca de período pelo
+/// comando real (mesmo handler do seletor da janela) e retomada. Grava o
+/// estado em cada ponto para conferência independente; consome eventos
+/// somente pela recepção da fita, sem futuro e sem duplicidade.
+fn modo_pausa_passos(args: &[String]) -> ! {
+    fn get(args: &[String], name: &str) -> Option<String> {
+        args.iter().position(|a| a == name)
+            .and_then(|i| args.get(i + 1).cloned())
+    }
+    let pasta = get(args, "--pasta")
+        .unwrap_or_else(|| { eprintln!("--pasta obrigatória"); std::process::exit(1) });
+    let passos: usize = get(args, "--passos").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let p1: i64 = get(args, "--periodo").and_then(|s| s.parse().ok()).unwrap_or(1000);
+    let saida1 = get(args, "--saida")
+        .unwrap_or_else(|| { eprintln!("--saida obrigatória"); std::process::exit(1) });
+    let passos2: usize = get(args, "--passos2").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let p2: i64 = get(args, "--periodo2").and_then(|s| s.parse().ok()).unwrap_or(5000);
+    let saida2 = get(args, "--saida2");
+    if !matches!(p1, 1000 | 5000 | 15000 | 60000) {
+        eprintln!("período inválido: {p1} (1 s, 5 s, 15 s ou 1 min)");
+        std::process::exit(1);
+    }
+    if !matches!(p2, 1000 | 5000 | 15000 | 60000) {
+        eprintln!("período2 inválido: {p2} (1 s, 5 s, 15 s ou 1 min)");
+        std::process::exit(1);
+    }
+    let mut st = EstadoFeed::novo();
+    if let Err(e) = carregar_no_estado(&mut st, &pasta) {
+        println!("{}", json!({ "erro": e }));
+        std::process::exit(1);
+    }
+    // pausa intermediária (mesmo caminho do botão pausar)
+    st.pausado = true;
+    for _ in 0..passos {
+        if !processar_proxima(&mut st) { break; }
+    }
+    st.periodo_ui = p1; // troca pelo comando (mesmo handler do seletor)
+    std::fs::write(&saida1, estado_json(&st).to_string()).unwrap_or_else(|e| {
+        eprintln!("{e}"); std::process::exit(1)
+    });
+    let Some(saida2) = saida2 else { std::process::exit(0) };
+    // retomada (mesmo caminho do botão retomar): não pula relógio, limpa
+    // o ponto de parada de evidência
+    st.pausado = false;
+    st.ultimo_tick = Instant::now();
+    st.parar_em = None;
+    for _ in 0..passos2 {
+        if !processar_proxima(&mut st) { break; }
+    }
+    st.periodo_ui = p2;
+    std::fs::write(saida2, estado_json(&st).to_string()).unwrap();
+    std::process::exit(0)
+}
+
 fn modo_verificar(args: &[String]) -> ! {
     let mut pasta = None;
     let mut pontos = Vec::new();
@@ -1902,9 +1965,10 @@ fn modo_verificar(args: &[String]) -> ! {
                 "vol_sats": c.vol_sats, "vol_buy_sats": c.vol_buy_sats,
                 "vol_sell_sats": c.vol_sell_sats, "liq_sats": c.liq, "n": c.n,
             })).collect::<Vec<_>>(),
-            "foot": footprint_json(&metricas, 0, 0, periodo_ver),
+            "foot": footprint_json(&metricas, 0, 0, periodo_ver, instante),
         },
-        "footprint": footprint_json(&metricas, 0, 0, metricas.periodo_ms),
+        "footprint": footprint_json(&metricas, 0, 0, metricas.periodo_ms,
+                                    instante),
         "vwap_serie": metricas.vwap_serie.iter()
             .map(|&(t, v)| json!([t, v])).collect::<Vec<_>>(),
         "relatorio": {
@@ -2130,6 +2194,9 @@ fn main() {
     }
     if args.first().map(|s| s.as_str()) == Some("vivo") {
         modo_vivo(&args[1..]);
+    }
+    if args.first().map(|s| s.as_str()) == Some("pausa-passos") {
+        modo_pausa_passos(&args[1..]);
     }
     // Auto-load opcional: wt-mesa --carregar PASTA abre já com a sessão
     // carregada (demonstração e evidência visual; o portão vale igual).
@@ -2892,7 +2959,7 @@ mod testes {
         st.pausado = true;
         st.pausado = false;
         while processar_proxima(&mut st) {}
-        let fp = footprint_json(&st.metricas, 0, 0, 1000);
+        let fp = footprint_json(&st.metricas, 0, 0, 1000, None);
         assert_eq!(fp["total_compra_sats"], Value::from("10000000"));
         assert_eq!(fp["total_venda_sats"], Value::from("5000000"));
         assert_eq!(fp["total_desconhecido_sats"], Value::from("2000000"));
@@ -2901,7 +2968,7 @@ mod testes {
         assert_eq!(vela["rows"].as_array().unwrap().len(), 3);
         // troca de sessão: footprint zera, nada da sessão passada persiste
         carregar_no_estado(&mut st, dir2.to_str().unwrap()).unwrap();
-        let fp2 = footprint_json(&st.metricas, 0, 0, 1000);
+        let fp2 = footprint_json(&st.metricas, 0, 0, 1000, None);
         assert_eq!(fp2["total_compra_sats"], Value::from("0"));
         assert!(fp2["velas"].as_array().unwrap().is_empty());
     }
@@ -2929,7 +2996,7 @@ mod testes {
         for _ in 0..11 {
             processar_proxima(&mut st);
         }
-        let fp10 = footprint_json(&st.metricas, 0, 0, 1000);
+        let fp10 = footprint_json(&st.metricas, 0, 0, 1000, None);
         assert_eq!(fp10["total_compra_sats"], Value::from("1000000"));
         assert_eq!(fp10["total_venda_sats"], Value::from("0"));
         // pausa suspende mesmo o processamento
@@ -2939,7 +3006,7 @@ mod testes {
         assert_eq!(st.pos, pos_pausa, "pausado não pode processar");
         st.pausado = false;
         while processar_proxima(&mut st) {}
-        let fp = footprint_json(&st.metricas, 0, 0, 1000);
+        let fp = footprint_json(&st.metricas, 0, 0, 1000, None);
         // reenvio contado uma vez: compra = 70 × 100000 sats
         assert_eq!(fp["total_compra_sats"], Value::from("7000000"));
         assert_eq!(fp["total_venda_sats"], Value::from("200000"));

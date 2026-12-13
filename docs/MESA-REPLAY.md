@@ -551,6 +551,41 @@ agressor, horários e ids vêm da fita.
 - **Testes**: unit 29/29; mesa 11/11; ao vivo 8/8; livro 31/31; negativos
   16/16; período 4/4 (verificador independente).
 
+## Rodada r12 — escala temporal do período exibido e footprint com vela aberta (sobre bb780f2)
+
+- **Divergência visual corrigida**: `estado_json` enviava
+  `metricas.periodo_ms` do acumulador de 1 s enquanto as velas eram do
+  período exibido; agora o bloco manda o período exibido. Gráficos de
+  candles e volume/saldo usam a mesma escala temporal do período: largura
+  REAL das velas (centro em ini+período/2, limite direito em ini+período),
+  lacunas de tempo vazias, primeira/última barra no lugar, VWAP até o
+  último negócio processado; títulos das seções, aria-labels e legenda
+  dinâmicos (1 s/5 s/15 s/60 s). Sem sinalizar período futuro como
+  executado: o eixo direito para no limite do último vela processada.
+- **Footprint**: cada vela traz `parcial` e o bloco traz `aberta_ms`
+  (qual vela está aberta); o título nomeia a vela aberta e o cabeçalho da
+  coluna parcial fica âmbar com ◐. A seleção (`foot_sel`) sobrevive às
+  atualizações COM o detalhe recomputado (valores novos); se a célula sai
+  da grade (troca de período/sessão), a seleção e o detalhe se limpam;
+  `carregarPasta` limpa seleção/detalhe na troca; seleção nova centraliza
+  a célula sem brigar com o scroll do usuário.
+- **Verificador independente completo**
+  (`scripts/binance_periodo_check.py`): células POR PREÇO E POR VELA nos
+  4 períodos (não só totais), parcial/aberta conferidos, e fase
+  `pausa-passos` (pausa intermediária em 500 linhas, troca de período
+  pelo comando, retomada e troca para 60 s) comparando o estado gravado
+  com o recomputado em Python no mesmo ponto.
+- **Testes**: unit 29/29; verificador 4/4 períodos + pausa/retomada;
+  footprint idêntico; mesa 11/11; ao vivo 8/8; livro 31/31; negativos 16/16.
+- **Evidências** (área cliente, estados comparáveis): `r12-1min-largo.png`,
+  `r12-1min-estreito.png`, `r12-5s-graficos.png`, `r12-15s-graficos.png`,
+  `r12-foot-aberta-estreito.png` (seleção via handler real, célula
+  centralizada).
+- **Limitações**: a grade do footprint mantém 12 velas por janela (o
+  verificador confere o corte); o scroll horizontal da grade é manual
+  (zoom/deslocamento vêm na etapa seguinte); sem Computer Use, seleção é
+  via handler real (gancho CLI), nunca declarada como clique de ponteiro.
+
 ## Limitações desta fatia
 
 - Leitura ao vivo é EXPLÍCITA (--ao-vivo) e limitada à fita gravada pelo

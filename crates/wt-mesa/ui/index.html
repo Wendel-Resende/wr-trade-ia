@@ -25,6 +25,7 @@
   .badge.defasado { background: #33270d; color: var(--amber); border: 1px solid var(--amber); }
   .badge.ressinc { background: #331212; color: var(--red); border: 1px solid var(--red); }
   .badge.final { background: var(--panel); color: var(--dim); border: 1px solid var(--line); }
+  .foot th.aberta { color: var(--amber); }
   .toolbar { padding: 6px 14px; border-bottom: 1px solid var(--line);
              display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
              background: var(--panel2); }
@@ -194,7 +195,7 @@
   </section>
   <div id="linha2-tabelas" class="linha2">
   <section id="sec-velas">
-    <h2>candles temporais OHLCV + saldo por intervalo (1 s) — fonte de horário: recepção local; vela parcial marcada</h2>
+    <h2 id="h2-velas">candles temporais OHLCV + saldo por intervalo (1 s) — fonte de horário: recepção local; vela parcial marcada</h2>
     <table id="velas">
       <thead><tr>
         <th class="txt">ini</th><th>O</th><th>H</th><th>L</th><th>C</th>
@@ -218,11 +219,11 @@
   </div>
   <div id="linha2-graficos" class="linha2 graficos" style="display:none">
     <section id="sec-candles">
-      <h2>candles 1 s + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)</h2>
+      <h2 id="h2-candles">candles 1 s + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)</h2>
       <div class="chart" id="ch-candles"></div>
     </section>
     <section id="sec-volliq">
-      <h2>volume e saldo por intervalo (1 s)</h2>
+      <h2 id="h2-volliq">volume e saldo por intervalo (1 s)</h2>
       <div class="chart" id="ch-volliq"></div>
     </section>
     <section id="sec-perfil">
@@ -450,6 +451,13 @@ async function atualizar() {
     renderLivro(q);
     renderFita(e.negocios || []);
     const m = e.metricas || {};
+    const ps = (m.periodo_ms || 1000) / 1000;
+    $("h2-velas").textContent =
+      `candles temporais OHLCV + saldo por intervalo (${ps} s) — fonte de horário: recepção local; vela parcial marcada`;
+    $("h2-candles").textContent =
+      `candles de ${ps} s + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)`;
+    $("h2-volliq").textContent =
+      `volume e saldo por intervalo de ${ps} s`;
     $("vwap").textContent = m.vwap || "—";
     $("vwap-n").textContent = m.n_contados === undefined ? "—" : m.n_contados;
     $("velas-corpo").innerHTML = (m.velas || []).slice(-12).map(v => {
@@ -495,9 +503,12 @@ function renderCandles(m) {
   const vel = m.velas || [];
   const serie = m.vwap_serie || [];
   if (!vel.length) return vazio(box, "sem velas processadas ainda");
+  // escala temporal do PERÍODO EXIBIDO: largura real das velas, lacunas
+  // de tempo vazias, sem sinalizar período futuro como executado
+  const per = m.periodo_ms || 1000;
   const W = 1000, H = 430, PL = 74, PR = 12, PT = 14, PB = 30;
   const t0 = vel[0].ini_ms;
-  const t1 = Math.max(vel[vel.length - 1].ini_ms + 1000, t0 + 1000);
+  const t1 = Math.max(vel[vel.length - 1].ini_ms + per, t0 + per);
   let lo = Infinity, hi = -Infinity;
   for (const v of vel) { lo = Math.min(lo, v.l_micros); hi = Math.max(hi, v.h_micros); }
   for (const s of serie) { lo = Math.min(lo, s[1]); hi = Math.max(hi, s[1]); }
@@ -516,10 +527,9 @@ function renderCandles(m) {
     s += `<text x='${X(t).toFixed(1)}' y='${H - 8}' fill='#7a8699' font-size='11' text-anchor='middle'>${fmtH(t)}</text>`;
   }
   // Largura pelo DURADOR REAL do eixo: lacunas de tempo ficam vazias.
-  const per = m.periodo_ms || 1000;
   const cw = Math.max(1.5, per / (t1 - t0) * (W - PL - PR) * 0.6);
   for (const v of vel) {
-    const x = X(v.ini_ms + 500);
+    const x = X(v.ini_ms + per / 2);
     const cor = v.c_micros >= v.o_micros ? "#2ecc71" : "#e74c3c";
     s += `<line x1='${x.toFixed(1)}' y1='${Y(v.h_micros).toFixed(1)}' x2='${x.toFixed(1)}' y2='${Y(v.l_micros).toFixed(1)}' stroke='${cor}'/>`;
     const yO = Y(v.o_micros), yC = Y(v.c_micros);
@@ -533,27 +543,29 @@ function renderCandles(m) {
   }
   s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
        `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial</text>`;
-  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles 1 s e VWAP cumulativo'>${s}</svg>`;
+  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles de ${per / 1000} s e VWAP cumulativo'>${s}</svg>`;
 }
 
 function renderVolLiq(m) {
   const box = $("ch-volliq");
   const vel = m.velas || [];
   if (!vel.length) return vazio(box, "sem intervalos processados ainda");
+  const per = m.periodo_ms || 1000;
   const W = 620, H = 430, PL = 64, PR = 10, PT = 12, PB = 26;
-  const t0 = vel[0].ini_ms, t1 = Math.max(vel[vel.length - 1].ini_ms + 1000, t0 + 1000);
+  const t0 = vel[0].ini_ms, t1 = Math.max(vel[vel.length - 1].ini_ms + per, t0 + per);
   const vmax = Math.max(1, ...vel.map(v => v.vol_sats));
   const lmax = Math.max(1, ...vel.map(v => Math.abs(v.liq_sats)));
   const volTop = PT, volBase = PT + (H - PT - PB) * 0.55;
   const zeroLiq = (volBase + H - PB) / 2;
   const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
-  const bw = Math.max(2, (W - PL - PR) / vel.length * 0.7);
+  // barras pela largura REAL do período no eixo (lacunas ficam vazias)
+  const bw = Math.max(2, per / (t1 - t0) * (W - PL - PR) * 0.7);
   let s = "";
   s += `<text x='${PL - 6}' y='${volTop + 10}' fill='#7a8699' font-size='11' text-anchor='end'>${(vmax / 1e8).toFixed(3)}</text>`;
   s += `<line x1='${PL}' y1='${volBase}' x2='${W - PR}' y2='${volBase}' stroke='#1d2733'/>`;
   s += `<line x1='${PL}' y1='${zeroLiq}' x2='${W - PR}' y2='${zeroLiq}' stroke='#1d2733'/>`;
   for (const v of vel) {
-    const x = X(v.ini_ms + 500);
+    const x = X(v.ini_ms + per / 2);
     const hvol = v.vol_sats / vmax * (volBase - volTop - 6);
     s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${(volBase - hvol).toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hvol).toFixed(1)}' fill='#2c4a33'/>`;
     // zero de saldo não vira barra positiva
@@ -566,7 +578,7 @@ function renderVolLiq(m) {
   }
   s += `<text x='${PL}' y='${PT - 0}' fill='#7a8699' font-size='11'>` +
        `volume do intervalo (bar) · saldo verde/vermelho; zero sem barra</text>`;
-  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='volume e saldo por intervalo'>${s}</svg>`;
+  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='volume e saldo por intervalo de ${per / 1000} s'>${s}</svg>`;
 }
 
 function renderPerfil(m) {
@@ -688,10 +700,10 @@ function renderFoot(e) {
     `JANELA (${velas.length} velas de ${(fp.periodo_ms || 1000) / 1000} s): compra ${btcSats(totC)} · ` +
     `venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} BTC · ` +
     `lacunas de tempo: ${(e.lacunas || []).length} · ` +
-    `parcial na última vela quando o relógio ainda não fechou o intervalo · ` +
+    `vela aberta (parcial): ${fp.aberta_ms != null ? fmtH(fp.aberta_ms) : "nenhuma — todas fechadas"} · ` +
     `cobertura completa: ${precos.length} preços × ${velas.length} velas, sem truncamento · sem ordens em repouso`;
   let s = `<table class="foot"><thead><tr><th class="txt">preço</th>` +
-    velas.map(v => `<th>${fmtH(v.ini_ms)}</th>`).join("") +
+    velas.map(v => `<th${v.parcial ? ` class="aberta" title="vela aberta: o intervalo ainda não fechou no instante processado"` : ""}>${fmtH(v.ini_ms)}${v.parcial ? " ◐" : ""}</th>`).join("") +
     `</tr></thead><tbody>`;
   for (const p of precos) {
     s += `<tr><td class="txt">${(p / 1e6).toFixed(2)}</td>`;
@@ -716,27 +728,47 @@ function renderFoot(e) {
   s += `</tbody></table>`;
   $("foot-grid").innerHTML = s;
   if (foot_sel) {
+    // seleção estável e DETALHE ATUALIZADO: a célula selecionada volta a
+    // ficar marcada e o detalhe é recomputado com os novos valores; se a
+    // célula saiu da grade (período/sessão trocados), a seleção se limpa.
     const td = document.querySelector(
       `td.cell[data-p="${foot_sel.p}"][data-i="${foot_sel.i}"]`);
-    if (td) td.classList.add("sel");
+    if (td) {
+      td.classList.add("sel");
+      const txt = texto_detalhe(foot_sel.p, foot_sel.i);
+      if (txt) $("foot-det").textContent = txt;
+    } else {
+      foot_sel = null;
+      $("foot-det").textContent =
+        "clique numa célula para ver o detalhe exato (sats) da vela × preço";
+    }
   }
 }
-function mostrarDetalheCelula(p_str, i_str) {
+function texto_detalhe(p_str, i_str) {
   const fp = (e_ultimo || {}).footprint || {};
   const v = (fp.velas || []).find(x => String(x.ini_ms) === i_str);
   const r = v && (v.rows || []).find(x => String(x.preco_micros) === p_str);
-  if (!r) return;
-  foot_sel = { p: p_str, i: i_str };
-  document.querySelectorAll("td.cell.sel").forEach(td => td.classList.remove("sel"));
-  const td = document.querySelector(
-    `td.cell[data-p="${p_str}"][data-i="${i_str}"]`);
-  if (td) td.classList.add("sel");
-  $("foot-det").textContent =
-    `vela ${fmtH(v.ini_ms)} (período ${(fp.periodo_ms || 1000) / 1000} s) × preço ${ (p_str / 1e6).toFixed(2) } USDT\n` +
+  if (!r) return null;
+  return `vela ${fmtH(v.ini_ms)} (período ${(fp.periodo_ms || 1000) / 1000} s) × preço ${ (p_str / 1e6).toFixed(2) } USDT\n` +
     `C (compra)  ${btcSats(r.buy)} BTC  (${r.buy} sats)\n` +
     `V (venda)   ${btcSats(r.sell)} BTC  (${r.sell} sats)\n` +
     `? (desconhecido) ${btcSats(r.unk)} BTC  (${r.unk} sats)\n` +
     `Δ saldo da célula ${btcSigned(r.liq_sats)} BTC  (${r.liq_sats} sats)`;
+}
+function mostrarDetalheCelula(p_str, i_str) {
+  const txt = texto_detalhe(p_str, i_str);
+  if (!txt) return;
+  foot_sel = { p: p_str, i: i_str };
+  document.querySelectorAll("td.cell.sel").forEach(td => td.classList.remove("sel"));
+  const td = document.querySelector(
+    `td.cell[data-p="${p_str}"][data-i="${i_str}"]`);
+  if (td) {
+    td.classList.add("sel");
+    // só na seleção nova: traz a célula (e o cabeçalho da vela) para a
+    // tela; o re-render não reposiciona, não briga com o scroll do usuário
+    td.scrollIntoView({ block: "nearest", inline: "center" });
+  }
+  $("foot-det").textContent = txt;
 }
 $("foot-grid").addEventListener("click", (ev) => {
   const td = ev.target.closest("td.cell");
@@ -747,6 +779,10 @@ $("foot-grid").addEventListener("click", (ev) => {
 // Caminho real do botão “carregar sessão” (a troca automática da janela
 // usa o MESMO handler, com texto literal nos motivos).
 async function carregarPasta(p) {
+  // troca de sessão: seleção/detalhe do footprint não sobrevivem à troca
+  foot_sel = null;
+  $("foot-det").textContent =
+    "clique numa célula para ver o detalhe exato (sats) da vela × preço";
   const r = await invoke("mesa_carregar", { pasta: p });
   if (r && r.motivos && r.motivos.length) {
     $("painel").style.display = "none";

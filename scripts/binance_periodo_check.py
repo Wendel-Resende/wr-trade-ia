@@ -1,10 +1,13 @@
 """Conferência INDEPENDENTE do agregado por período (1 s/5 s/15 s/1 min).
 
-Recomputa em Python puro, a partir da fita gravada, os candles OHLCV, o
-volume, o saldo por intervalo e os totais do footprint para cada período,
-e compara com a saída do motor (`wt-mesa verificar --periodo P`): mesmo
-ponto de inserção (negócios executados pela recepção local), sem futuro,
-sem duplicidade (reenvio exato fora), desconhecido separado.
+Caminho independente em Python puro, a partir da fita gravada, para cada
+período: candles OHLCV, volume, saldo por intervalo e o footprint POR
+PREÇO E POR VELA (células, não só totais). Compara com o motor Rust
+(`wt-mesa verificar --periodo P`) e, na fase de pausa, com o estado
+gravado por `wt-mesa pausa-passos` (pausa intermediária, troca de
+período pelo comando e retomada): mesmo ponto de inserção (negócios
+executados pela recepção local), sem futuro, sem duplicidade (reenvio
+exato conta uma vez), desconhecido separado, vela aberta explícita.
 
 Uso: python scripts/binance_periodo_check.py [--pasta DIR]
 """
@@ -19,122 +22,207 @@ from pathlib import Path
 
 AQUI = Path(__file__).resolve().parent
 RAIZ = AQUI.parent
+sys.path.insert(0, str(AQUI))
+import binance_footprint_check as fpc  # regras oficiais de negócio/normalização
+
 EXE = RAIZ / "target" / "debug" / "wt-mesa.exe"
 PERIODOS = [1000, 5000, 15000, 60000]
+EVID = RAIZ / "data" / "binance" / "mesa-evidencia"
 
 
-def parse_1e8(texto):
-    return int(Decimal(texto) * 10**8)
-
-
-def linha_negocio(v):
-    raw = v.get("raw") or {}
-    t, p, q = raw.get("t"), raw.get("p"), raw.get("q")
-    if t is None or p is None or q is None:
-        return None
-    m = raw.get("m")
-    lado = None if m is None else ("sell" if m else "buy")
-    return t, p, q, m, lado
-
-
-def agregado(fita, periodo):
-    """Candles e totais do footprint pelo período, pela ordem da fita."""
+def agregar_1s(linhas):
+    """Buckets de 1 s (recepção local) com OHLC, volumes e células por
+    preço; reenvio exato (mesmo t) conta uma única vez."""
     vistos = set()
-    buckets: dict[int, dict] = {}
-    ordem: list[int] = []
-    tot_c = tot_v = tot_u = 0
-    for v in fita:
+    velas: dict[int, dict] = {}
+    for v in linhas:
         if v.get("tipo") != "trade":
             continue
-        ln = linha_negocio(v)
-        if ln is None:
+        reg = fpc.linha_negocio(v)
+        if reg is None:
             continue
-        t, p, q, m, lado = ln
-        chave = (t, str(p), str(q), m)
-        if chave in vistos:
-            continue  # reenvio exato: uma única vez
-        vistos.add(chave)
-        hora = v.get("received_local_ms")
-        if hora is None:
+        t, preco, qtd, agressor, recep, _m = reg
+        if t in vistos:
             continue
-        b1 = int(hora) // 1000
-        bp = (b1 * 1000) // periodo
-        if bp not in buckets:
-            buckets[bp] = {"o": None, "h": None, "l": None, "c": None,
-                           "vol": 0, "buy": 0, "sell": 0, "unk": 0, "n": 0}
-            ordem.append(bp)
-        d = buckets[bp]
-        pm = int(Decimal(str(p)) * 10**6)
-        qts = parse_1e8(str(q))
-        if d["o"] is None:
-            d["o"] = d["h"] = d["l"] = d["c"] = pm
-        else:
-            d["h"] = max(d["h"], pm)
-            d["l"] = min(d["l"], pm)
-            d["c"] = pm
-        d["vol"] += qts
+        vistos.add(t)
+        b = recep // 1000
+        d = velas.setdefault(b, {"o": preco, "h": preco, "l": preco, "c": preco,
+                                 "vol": 0, "buy": 0, "sell": 0, "unk": 0,
+                                 "n": 0, "cel": {}})
+        d["h"] = max(d["h"], preco)
+        d["l"] = min(d["l"], preco)
+        d["c"] = preco
+        d["vol"] += qtd
         d["n"] += 1
-        if lado == "buy":
-            d["buy"] += qts
-            tot_c += qts
-        elif lado == "sell":
-            d["sell"] += qts
-            tot_v += qts
-        else:
-            d["unk"] += qts
-            tot_u += qts
-    return {b: buckets[b] for b in sorted(ordem)}, tot_c, tot_v, tot_u
+        campo = {"buy": "buy", "sell": "sell", "unknown": "unk"}[agressor]
+        d[campo] += qtd
+        cel = d["cel"].setdefault(preco, [0, 0, 0])
+        cel[{"buy": 0, "sell": 1, "unk": 2}[campo]] += qtd
+    return velas
+
+
+def fundir(velas1s, periodo):
+    """Funde buckets de 1 s pelo período (ordem de recepção), como o motor."""
+    out: dict[int, dict] = {}
+    for b in sorted(velas1s):
+        d = velas1s[b]
+        bp = (b * 1000) // periodo
+        o = out.setdefault(bp, {"o": d["o"], "h": d["h"], "l": d["l"],
+                                "c": d["c"], "vol": 0, "buy": 0, "sell": 0,
+                                "unk": 0, "n": 0, "cel": {}})
+        o["h"] = max(o["h"], d["h"])
+        o["l"] = min(o["l"], d["l"])
+        o["c"] = d["c"]
+        o["vol"] += d["vol"]
+        o["buy"] += d["buy"]
+        o["sell"] += d["sell"]
+        o["unk"] += d["unk"]
+        o["n"] += d["n"]
+        for p, cel in d["cel"].items():
+            c = o["cel"].setdefault(p, [0, 0, 0])
+            for i in range(3):
+                c[i] += cel[i]
+    return out
+
+
+def conf_candle(falhas, rot, esper, got, periodo):
+    campos = [("o_micros", esper["o"]), ("h_micros", esper["h"]),
+              ("l_micros", esper["l"]), ("c_micros", esper["c"]),
+              ("vol_sats", esper["vol"]), ("vol_buy_sats", esper["buy"]),
+              ("vol_sell_sats", esper["sell"]),
+              ("liq_sats", esper["buy"] - esper["sell"]), ("n", esper["n"])]
+    for nome, esp in campos:
+        if int(got.get(nome, -1)) != int(esp):
+            falhas.append(f"{rot}: {nome} motor {got.get(nome)} != {esp}")
+
+
+def conf_foot_celulas(falhas, rot, esper, velas_motor, periodo, instante):
+    """Células por preço e vela + parcial/aberta, como o motor."""
+    velas_motor = {int(v["ini_ms"]) // periodo: v for v in velas_motor}
+    if set(esper) != set(velas_motor):
+        falhas.append(f"{rot}: buckets {sorted(velas_motor)} != {sorted(esper)}")
+        return
+    for bp, d in esper.items():
+        vm = velas_motor[bp]
+        for nome, esp in [("buy", d["buy"]), ("sell", d["sell"]),
+                          ("unk", d["unk"]), ("n", d["n"])]:
+            if int(vm.get(nome, -1)) != int(esp):
+                falhas.append(f"{rot} vela {bp}: {nome} motor {vm.get(nome)} != {esp}")
+        parcial = instante is None or (bp + 1) * periodo > instante
+        if bool(vm.get("parcial", True)) != parcial:
+            falhas.append(f"{rot} vela {bp}: parcial motor {vm.get('parcial')} != {parcial}")
+        cells = {int(r["preco_micros"]): r for r in vm.get("rows") or []}
+        if set(cells) != set(d["cel"]):
+            falhas.append(f"{rot} vela {bp}: preços {sorted(cells)[:4]}… != "
+                          f"{sorted(d['cel'])[:4]}…")
+            continue
+        for p, cel in d["cel"].items():
+            r = cells[p]
+            for i, nome in enumerate(("buy", "sell", "unk")):
+                if int(r.get(nome, -1)) != int(cel[i]):
+                    falhas.append(f"{rot} vela {bp} preço {p}: {nome} "
+                                  f"motor {r.get(nome)} != {cel[i]}")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pasta", default=str(
         RAIZ / "data" / "binance" / "livro-20261212T151902Z"))
+    ap.add_argument("--passos", type=int, default=500)
+    ap.add_argument("--passos2", type=int, default=400)
     args = ap.parse_args()
     pasta = Path(args.pasta)
     fita = [json.loads(l) for l in
             (pasta / "fita-raw.jsonl").read_text(encoding="utf-8").splitlines()
             if l.strip()]
     falhas = []
+
+    # ---- fase 1: verificar --periodo, células por preço e vela ----
     for periodo in PERIODOS:
-        cmd = [str(EXE), "verificar", "--pasta", str(pasta),
-               "--periodo", str(periodo)]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        r = subprocess.run([str(EXE), "verificar", "--pasta", str(pasta),
+                            "--periodo", str(periodo)],
+                           capture_output=True, text=True)
         if r.returncode != 0:
             falhas.append(f"período {periodo}: verificar falhou: {r.stderr[:200]}")
             continue
         out = json.loads(r.stdout)
-        esper, tc, tv, tu = agregado(fita, periodo)
+        instante = max((v.get("received_local_ms", 0) for v in fita
+                        if isinstance(v.get("received_local_ms"), int)),
+                       default=None)
+        esper = fundir(agregar_1s(fita), periodo)
         got = {int(c["b"]): c for c in out["agregado"]["candles"]}
         if set(got) != set(esper):
-            falhas.append(f"período {periodo}: buckets {sorted(got)} != {sorted(esper)}")
+            falhas.append(f"período {periodo}: buckets {sorted(got)} != "
+                          f"{sorted(esper)}")
             continue
         for b, e in esper.items():
-            g = got[b]
-            campos = [("o_micros", e["o"]), ("h_micros", e["h"]),
-                      ("l_micros", e["l"]), ("c_micros", e["c"]),
-                      ("vol_sats", e["vol"]), ("vol_buy_sats", e["buy"]),
-                      ("vol_sell_sats", e["sell"]),
-                      ("liq_sats", e["buy"] - e["sell"]), ("n", e["n"])]
-            for nome, esp in campos:
-                if int(g[nome]) != int(esp):
-                    falhas.append(f"período {periodo} bucket {b}: {nome} "
-                                  f"{g[nome]} != {esp}")
+            conf_candle(falhas, f"período {periodo} bucket {b}", e, got[b], periodo)
         foot = out["agregado"]["foot"]
-        if (int(foot["total_compra_sats"]) != tc
-                or int(foot["total_venda_sats"]) != tv
-                or int(foot["total_desconhecido_sats"]) != tu):
-            falhas.append(f"período {periodo}: totais footprint "
-                          f"{foot['total_compra_sats']}/{foot['total_venda_sats']}/"
-                          f"{foot['total_desconhecido_sats']} != {tc}/{tv}/{tu}")
+        tot = {"buy": sum(d["buy"] for d in esper.values()),
+               "sell": sum(d["sell"] for d in esper.values()),
+               "unk": sum(d["unk"] for d in esper.values())}
+        for nome, esp in (("total_compra_sats", tot["buy"]),
+                          ("total_venda_sats", tot["sell"]),
+                          ("total_desconhecido_sats", tot["unk"])):
+            if int(foot[nome]) != int(esp):
+                falhas.append(f"período {periodo}: {nome} {foot[nome]} != {esp}")
+        conf_foot_celulas(falhas, f"período {periodo}", esper,
+                          foot.get("velas") or [], periodo, instante)
         print(f"período {periodo} ms: {len(esper)} velas conferidas "
-              f"(OHLCV, saldo, footprint) — OK")
+              f"(OHLCV, saldo, células footprint por preço) — OK")
+
+    # ---- fase 2: pausa intermediária + troca pelo comando + retomada ----
+    EVID.mkdir(parents=True, exist_ok=True)
+    f1 = EVID / "pausa-passos-r12-f1.json"
+    f2 = EVID / "pausa-passos-r12-f2.json"
+    r = subprocess.run([str(EXE), "pausa-passos", "--pasta", str(pasta),
+                        "--passos", str(args.passos), "--periodo", "5000",
+                        "--saida", str(f1), "--passos2", str(args.passos2),
+                        "--periodo2", "60000", "--saida2", str(f2)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        falhas.append(f"pausa-passos falhou: {r.stderr[:300]}")
+    else:
+        for arq, periodo, rot in ((f1, 5000, "pausa+5s"), (f2, 60000, "retomada+1min")):
+            e = json.loads(arq.read_text(encoding="utf-8"))
+            if int(e["metricas"]["periodo_ms"]) != periodo:
+                falhas.append(f"{rot}: metricas.periodo_ms "
+                              f"{e['metricas']['periodo_ms']} != {periodo}")
+            pos = int(e["progresso"]["processado"])
+            prefixo = fita[:pos]
+            instante = max((v.get("received_local_ms", 0) for v in prefixo
+                            if isinstance(v.get("received_local_ms"), int)),
+                           default=None)
+            esper = fundir(agregar_1s(prefixo), periodo)
+            got = {int(c["ini_ms"]) // periodo: c
+                   for c in e["metricas"]["velas"]}
+            if set(got) != set(esper):
+                falhas.append(f"{rot}: velas do estado {sorted(got)} != "
+                              f"{sorted(esper)}")
+            else:
+                for b, d in esper.items():
+                    conf_candle(falhas, f"{rot} bucket {b}", d, got[b], periodo)
+            fp = e["footprint"]
+            # estado limita o footprint às últimas 12 velas: confere o corte
+            esper12 = dict(sorted(esper.items())[-12:])
+            conf_foot_celulas(falhas, f"{rot} footprint", esper12,
+                              fp.get("velas") or [], periodo, instante)
+            aberta = fp.get("aberta_ms")
+            parciais = [bp for bp in esper12
+                        if instante is None or (bp + 1) * periodo > instante]
+            esp_aberta = max(parciais) * periodo if parciais else None
+            if aberta != esp_aberta:
+                falhas.append(f"{rot}: aberta_ms motor {aberta} != {esp_aberta}")
+            print(f"{rot}: pos {pos}, período {periodo} ms, "
+                  f"{len(esper)} velas no estado — OK")
+
     if falhas:
-        for f in falhas[:10]:
+        for f in falhas[:12]:
             print("DIVERGÊNCIA:", f)
         return 1
     print("agregado por período idêntico ao cálculo independente nos "
-          f"{len(PERIODOS)} períodos (executado; sem futuro, sem duplicidade)")
+          f"{len(PERIODOS)} períodos e na pausa/troca/retomada (executado; "
+          "sem futuro, sem duplicidade, células por preço conferidas)")
     return 0
 
 
