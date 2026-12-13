@@ -103,7 +103,7 @@ def main():
     def evaluate_once():
         ks = tool("killswitch.get", {})
         if not ks.get("enabled"):
-            print("[agente] kill switch DESLIGADO — não opero (fail-closed). Ligue pelo painel.")
+            print("[agente] kill switch DESLIGADO — não opero (fail-closed). Libere na tela da WR.")
             return
         now = datetime.now(timezone.utc)
         c = tool("market.candles", {
@@ -129,8 +129,8 @@ def main():
         })
         if p.get("status") == "pending_approval":
             print(f"[agente] PROPUESTA {side} {args.quantity}x {args.symbol} @ {last:.2f}")
-            print(f"[agente]   intent={p['intent_id']} código={p['approval_code']} (15 min)")
-            print(f"[agente]   aprovar pelo painel (WR Trade IA) ou com o código; eu NÃO executo.")
+            print(f"[agente]   intent={p['intent_id']}")
+            print(f"[agente]   aprovação só na tela da WR Trade IA; eu NÃO aprovo nem executo.")
         else:
             print(f"[agente] risco recusou: {p.get('reasons', p)}")
 

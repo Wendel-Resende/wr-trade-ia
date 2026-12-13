@@ -1,5 +1,9 @@
 //! Kill switch persistente — fail-closed: ausente ou novo = DESLIGADO.
 //! Portado da WR Trade Pro (WR_TRADING_ENABLED desligado por padrão).
+//!
+//! `enabled = true` significa operação liberada. Escrever no kill switch é
+//! interno ao núcleo: quem está fora passa por `GovernanceStore`, que exige
+//! o papel de operador para religar (ver `store.rs`).
 
 use rusqlite::Connection;
 
@@ -25,7 +29,7 @@ impl<'a> KillSwitch<'a> {
         Ok(v.map(|x| x == 1).unwrap_or(false))
     }
 
-    pub fn set_enabled(&self, enabled: bool) -> Result<(), GovernanceError> {
+    pub(crate) fn set_enabled(&self, enabled: bool) -> Result<(), GovernanceError> {
         self.conn.execute(
             "INSERT INTO governance_kill_switch (id, enabled) VALUES (1, ?1)
              ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled",

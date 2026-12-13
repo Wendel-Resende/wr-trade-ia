@@ -69,7 +69,13 @@ pub enum IntentStatus {
     Draft,
     Approved,
     Rejected,
+    /// Envio em curso: marcado de forma atômica ANTES de chamar a corretora,
+    /// para que a mesma intenção nunca gere duas ordens.
+    Submitting,
     Executed,
+    /// O envio falhou depois de sair do núcleo (ex.: tempo esgotado). A ordem
+    /// pode ou não ter chegado à corretora: não reenvia; exige reconciliação.
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,5 +115,15 @@ pub enum GovernanceError {
     Storage(String),
     #[error("gateway de execução: {0}")]
     Gateway(String),
+    #[error("ação reservada ao operador na tela da WR: {0}")]
+    OperatorOnly(&'static str),
+    #[error("limite de execução: {}", .0.join("; "))]
+    LimitBreached(Vec<String>),
+    #[error("roteamento indisponível: {0}")]
+    RoutingDown(String),
+    #[error("intenção {0} já saiu para a corretora (envio único)")]
+    AlreadySubmitted(String),
+    #[error("configuração de limites inválida: {0}")]
+    BadLimits(String),
 }
 

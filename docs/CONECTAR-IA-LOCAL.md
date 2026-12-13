@@ -57,24 +57,37 @@ Cursor ou cliente próprio:
 - `account.info` — conta conectada (corretora, tipo, equity)
 
 **Operação governada** (o trilho de segurança é fixo):
-- `killswitch.get` / `killswitch.set` — liga/desliga (desligado = nada passa)
+- `killswitch.get` — só leitura. Liberar e acionar o kill switch é na tela da WR
 - `trade.propose` — propõe uma operação (IA/cientista podem; **nunca executa**)
 - `trade.status` — consulta o estado de uma intenção
-- `trade.approve` — aprovação humana com código de 6 dígitos (15 min, uso único)
-- `trade.execute` — executa só o que já está `Approved`
+- `trade.execute` — envia só o que o operador já aprovou na tela
+
+Não existem `trade.approve` nem `killswitch.set` no MCP (r16). O servidor abre
+o banco de governança como **agente** e não consegue aprovar, rejeitar nem
+religar a operação, nem recebe código de aprovação.
 
 ## O contrato de segurança (não negociável)
 
 ```
-IA propõe  →  motor de risco decide  →  humano aprova (código)  →  executa  →  recibo
+IA propõe  →  risco decide  →  operador aprova NA TELA  →  limites no núcleo  →  envio único  →  recibo
 ```
 
 - A IA **lê tudo** sem restrição.
-- A IA **propõe**; ela **não aprova nem executa**. Quem aprova é o humano,
-  com o código de 6 dígitos gerado no ato.
-- Kill switch desligado, carteira indisponível ou risco reprovado = **nada
-  passa** (fail-closed).
+- A IA **propõe**; ela **não aprova**. Quem aprova é o operador na tela da WR
+  (Tauri): a tela gera um código de confirmação de 2 minutos, que fica só na
+  memória dela, e o operador digita de volta.
+- Antes de cada envio o núcleo confere kill switch, roteamento e os limites
+  de `docs/LIMITES-EXECUCAO.md`. Qualquer dado ausente = **nada passa**.
+- Cada intenção aprovada vira no máximo uma ordem. Se o envio falhar no meio,
+  a intenção fica `unknown` e precisa ser conferida na corretora.
+- Acionar o kill switch na tela bloqueia novos envios e cancela as ordens
+  abertas.
 - Tudo vai para trilha de auditoria append-only.
+
+**Limite conhecido:** o papel de agente é aplicado pelo código. Um agente com
+acesso direto ao arquivo `governance.db` ou ao terminal ainda conseguiria
+editá-lo. Para isolamento real, rode o `wt_mcp` com um usuário do Windows que
+só tenha leitura na pasta da tela, ou separe os bancos.
 
 ## Agente de referência
 
