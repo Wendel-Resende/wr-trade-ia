@@ -177,8 +177,8 @@
   <button id="btn-tab" class="primary">tabelas</button>
   <button id="btn-graf">gráficos</button>
   <button id="btn-foot" title="volume executado por preço dentro da vela (1 s); lado desconhecido separado; sem ordens em repouso">footprint</button>
-  <button id="btn-zoom-" title="aproximar o recorte temporal dos gráficos (zoom in)">−</button>
-  <button id="btn-zoom+" title="afastar o recorte temporal dos gráficos (zoom out)">+</button>
+  <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
+  <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores">+</button>
   <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações">voltar ao mais recente</button>
   <span class="chip" id="zoom-chip" title="janela temporal exibida nos gráficos; o motor não é afetado por zoom/pan"></span>
 </div>
@@ -484,6 +484,7 @@ async function atualizar() {
     e_ultimo = e;
     if (visao === "graficos") renderGraficos(e);
     if (visao === "footprint") renderFoot(e);
+    reconciliaTooltip(e);
   } catch (err) { /* janela fechando */ }
 }
 
@@ -514,6 +515,12 @@ function renderGraficos(e) {
 // Puro: não toca relógio, pausa, acumulados nem consome eventos futuros;
 // o limite direito para no ponto processado (sem período futuro executado).
 let view = null;
+// critério ÚNICO de interseção com o recorte (bordas incluídas): a vela
+// aparece se [ini, ini+período) cruza [t0, t1). Contagem e desenho usam o
+// mesmo critério, então o chip e as barras nunca divergem.
+function interseca(v, tr, per) {
+  return v.ini_ms < tr[1] && v.ini_ms + per > tr[0];
+}
 function limitesGraficos(e) {
   const m = (e || {}).metricas || {};
   const vel = m.velas || [];
@@ -540,6 +547,7 @@ function zoomPor(f) {
   const span = Math.min(Math.max(half * 2, L.per), L.t1 - L.t0);
   view = [c - span / 2, c + span / 2];
   clampView(L);
+  esconderTooltip();
   if (visao === "graficos") renderGraficos(e);
   atualizaZoomChip();
 }
@@ -549,11 +557,13 @@ function deslocarPor(ms) {
   const span = tr[1] - tr[0];
   view = [tr[0] + ms, tr[1] + ms];
   clampView(L);
+  esconderTooltip();
   if (visao === "graficos") renderGraficos(e);
   atualizaZoomChip();
 }
 function irAoFim() {
   view = null;
+  esconderTooltip();
   if (visao === "graficos" && e_ultimo) renderGraficos(e_ultimo);
   atualizaZoomChip();
 }
@@ -563,19 +573,24 @@ function atualizaZoomChip() {
   const e = e_ultimo, L = limitesGraficos(e);
   if (!L) { chip.textContent = "recorte: —"; return; }
   const tr = trechoAtual(e);
-  const nv = tr ? L.vel.filter(v => v.ini_ms >= tr[0] - 1 && v.ini_ms < tr[1]).length : 0;
+  const nv = tr ? L.vel.filter(v => interseca(v, tr, L.per)).length : 0;
   chip.textContent = view == null
     ? `recorte: janela completa ${fmtH(tr[0])}–${fmtH(tr[1])} · ${nv} velas · seguindo o fim`
     : `recorte histórico ${fmtH(tr[0])}–${fmtH(tr[1])} · ${nv} velas · botão “voltar ao mais recente” para acompanhar de novo`;
 }
 // tooltip: horário/valores da vela sob o cursor (mesmo caminho do mousemove)
 let mouse_xy = null;
+let tooltip_t = null; // instante da vela sob a dica (limpeza ao navegar)
 function tooltipEm(t, xy) {
   const e = e_ultimo, L = limitesGraficos(e);
   const el = $("tooltip-celula");
   if (!L || !el) return;
-  const v = L.vel.find(x => t >= x.ini_ms && t < x.ini_ms + L.per);
-  if (!v) { el.style.display = "none"; return; }
+  // dica limitada à área e às velas VISÍVEIS: fora do recorte, some
+  const tr = trechoAtual(e);
+  const v = tr ? L.vel.find(x => t >= x.ini_ms && t < x.ini_ms + L.per
+                           && interseca(x, tr, L.per)) : null;
+  if (!v) { el.style.display = "none"; tooltip_t = null; return; }
+  tooltip_t = t;
   el.textContent =
     `vela ${fmtH(v.ini_ms)}–${fmtH(v.ini_ms + L.per)}${v.parcial ? " (aberta)" : ""}\n` +
     `O ${v.o}  H ${v.h}  L ${v.l}  C ${v.c}\n` +
@@ -585,7 +600,22 @@ function tooltipEm(t, xy) {
   el.style.left = Math.min(p.x + 14, innerWidth - 260) + "px";
   el.style.top = Math.min(p.y + 12, innerHeight - 120) + "px";
 }
-function esconderTooltip() { const el = $("tooltip-celula"); if (el) el.style.display = "none"; }
+function esconderTooltip() {
+  const el = $("tooltip-celula");
+  if (el) el.style.display = "none";
+  tooltip_t = null;
+}
+// ao receber eventos novos, a dica some se a vela sob o cursor saiu do
+// recorte ou da grade
+function reconciliaTooltip(e) {
+  const el = $("tooltip-celula");
+  if (!el || el.style.display !== "block" || tooltip_t == null) return;
+  const L = limitesGraficos(e);
+  const tr = trechoAtual(e);
+  const v = L && tr ? L.vel.find(x => tooltip_t >= x.ini_ms
+                              && tooltip_t < x.ini_ms + L.per) : null;
+  if (!v || !interseca(v, tr, L.per)) esconderTooltip();
+}
 
 function renderCandles(m, tr) {
   const box = $("ch-candles");
@@ -616,20 +646,26 @@ function renderCandles(m, tr) {
     s += `<text x='${X(t).toFixed(1)}' y='${H - 8}' fill='#7a8699' font-size='11' text-anchor='middle'>${fmtH(t)}</text>`;
   }
   // Largura pelo DURADOR REAL do eixo: lacunas de tempo ficam vazias.
+  // Recorte do desenho na área útil (clip): a barra não invade os eixos.
   const cw = Math.max(1.5, per / (t1 - t0) * (W - PL - PR) * 0.6);
+  let plot = `<clipPath id='clip-c'><rect x='${PL}' y='${PT - 6}' ` +
+    `width='${W - PL - PR}' height='${H - PT - PB + 6}'/></clipPath><g clip-path='url(#clip-c)'>`;
   for (const v of vel) {
+    if (tr && !interseca(v, tr, per)) continue; // critério único de interseção
     const x = X(v.ini_ms + per / 2);
     const cor = v.c_micros >= v.o_micros ? "#2ecc71" : "#e74c3c";
     s += `<line x1='${x.toFixed(1)}' y1='${Y(v.h_micros).toFixed(1)}' x2='${x.toFixed(1)}' y2='${Y(v.l_micros).toFixed(1)}' stroke='${cor}'/>`;
     const yO = Y(v.o_micros), yC = Y(v.c_micros);
     const top = Math.min(yO, yC), hgt = Math.max(1, Math.abs(yO - yC));
-    s += `<rect x='${(x - cw / 2).toFixed(1)}' y='${top.toFixed(1)}' width='${cw.toFixed(1)}' height='${hgt.toFixed(1)}' fill='${cor}'` +
+    plot += `<rect x='${(x - cw / 2).toFixed(1)}' y='${top.toFixed(1)}' width='${cw.toFixed(1)}' height='${hgt.toFixed(1)}' fill='${cor}'` +
          (v.parcial ? ` stroke='#d29922' stroke-dasharray='3 2'` : "") + `/>`;
   }
   if (serie.length > 1) {
-    const pts = serie.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
-    s += `<polyline points='${pts}' fill='none' stroke='#58a6ff' stroke-width='1.6'/>`;
+    const pts = serie.filter(p => p[0] >= t0 - per && p[0] <= t1 + per)
+      .map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
+    plot += `<polyline points='${pts}' fill='none' stroke='#58a6ff' stroke-width='1.6'/>`;
   }
+  s += plot + `</g>`;
   s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
        `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial</text>`;
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles de ${per / 1000} s e VWAP cumulativo'>${s}</svg>`;
@@ -648,13 +684,16 @@ function renderVolLiq(m, tr) {
   const volTop = PT, volBase = PT + (H - PT - PB) * 0.55;
   const zeroLiq = (volBase + H - PB) / 2;
   const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
-  // barras pela largura REAL do período no eixo (lacunas ficam vazias)
+  // barras pela largura REAL do período no eixo (lacunas ficam vazias);
+  // clip na área útil: sem invadir os eixos
   const bw = Math.max(2, per / (t1 - t0) * (W - PL - PR) * 0.7);
-  let s = "";
+  let s = `<clipPath id='clip-v'><rect x='${PL}' y='${PT - 6}' ` +
+    `width='${W - PL - PR}' height='${H - PT - PB + 6}'/></clipPath><g clip-path='url(#clip-v)'>`;
   s += `<text x='${PL - 6}' y='${volTop + 10}' fill='#7a8699' font-size='11' text-anchor='end'>${(vmax / 1e8).toFixed(3)}</text>`;
   s += `<line x1='${PL}' y1='${volBase}' x2='${W - PR}' y2='${volBase}' stroke='#1d2733'/>`;
   s += `<line x1='${PL}' y1='${zeroLiq}' x2='${W - PR}' y2='${zeroLiq}' stroke='#1d2733'/>`;
   for (const v of vel) {
+    if (tr && !interseca(v, tr, per)) continue; // critério único
     const x = X(v.ini_ms + per / 2);
     const hvol = v.vol_sats / vmax * (volBase - volTop - 6);
     s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${(volBase - hvol).toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hvol).toFixed(1)}' fill='#2c4a33'/>`;
@@ -666,6 +705,7 @@ function renderVolLiq(m, tr) {
       s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${y.toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hliq).toFixed(1)}' fill='${cor}'/>`;
     }
   }
+  s += `</g>`;
   s += `<text x='${PL}' y='${PT - 0}' fill='#7a8699' font-size='11'>` +
        `volume do intervalo (bar) · saldo verde/vermelho; zero sem barra</text>`;
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='volume e saldo por intervalo de ${per / 1000} s'>${s}</svg>`;
@@ -731,6 +771,7 @@ function renderPerfil(m) {
 
 function setVisao(v) {
   visao = v;
+  esconderTooltip(); // troca de modo: a dica não sobrevive ao modo
   $("linha2-tabelas").style.display = v === "tabelas" ? "grid" : "none";
   $("linha2-graficos").style.display = v === "graficos" ? "grid" : "none";
   $("sec-foot").style.display = v === "footprint" ? "block" : "none";
@@ -755,8 +796,8 @@ $("sel-periodo").onchange = async () => {
 $("btn-tab").onclick = () => setVisao("tabelas");
 $("btn-graf").onclick = () => setVisao("graficos");
 $("btn-foot").onclick = () => setVisao("footprint");
-$("btn-zoom-").onclick = () => zoomPor(0.5);
-$("btn-zoom+").onclick = () => zoomPor(2);
+$("btn-zoom+").onclick = () => zoomPor(0.5); // + aproxima
+$("btn-zoom-").onclick = () => zoomPor(2);    // − afasta
 $("btn-fim").onclick = () => irAoFim();
 
 // roda do mouse = zoom no instante sob o cursor; arrasto = deslocamento
@@ -783,11 +824,13 @@ function ligarNavegacao(id, W, PL, PR) {
   }, { passive: false });
   let arrasto = null;
   box.addEventListener("mousedown", (ev) => {
-    arrasto = { x: ev.clientX, v: trechoAtual(e_ultimo) };
+    const v = trechoAtual(e_ultimo);
+    if (!v) return; // sem dados: arrasto protegido
+    arrasto = { x: ev.clientX, v };
   });
   addEventListener("mousemove", (ev) => {
     mouse_xy = { x: ev.clientX, y: ev.clientY };
-    if (!arrasto) return;
+    if (!arrasto || !arrasto.v) return; // arrasto sem dados protegido
     const r = box.getBoundingClientRect();
     const span = arrasto.v[1] - arrasto.v[0];
     const ms = (ev.clientX - arrasto.x) / ((W - PL - PR) / W * r.width) * span;
@@ -925,7 +968,10 @@ $("foot-grid").addEventListener("click", (ev) => {
 // Caminho real do botão “carregar sessão” (a troca automática da janela
 // usa o MESMO handler, com texto literal nos motivos).
 async function carregarPasta(p) {
-  // troca de sessão: seleção/detalhe do footprint não sobrevivem à troca
+  // troca de sessão: recorte temporal e seleção/detalhe do footprint
+  // não sobrevivem à troca (recorte reinicia no fim)
+  view = null;
+  esconderTooltip();
   foot_sel = null;
   $("foot-det").textContent =
     "clique numa célula para ver o detalhe exato (sats) da vela × preço";

@@ -1628,13 +1628,27 @@ fn mesa_carregar(estado: State<'_, Arc<Mutex<EstadoFeed>>>, pasta: String) -> Re
     Ok(estado_json(&st))
 }
 
+fn validar_periodo(periodo: i64) -> Result<i64, String> {
+    if matches!(periodo, 1000 | 5000 | 15000 | 60000) {
+        Ok(periodo)
+    } else {
+        Err(format!("período inválido: {periodo} (1 s, 5 s, 15 s ou 1 min)"))
+    }
+}
+
+/// Mesma rotina de alteração de período usada pelo seletor da UI:
+/// validação + atribuição num único ponto (botões, seletor e CLI não
+/// divergem).
+fn set_periodo_ui(st: &mut EstadoFeed, periodo: i64) -> Result<(), String> {
+    let periodo = validar_periodo(periodo)?;
+    st.periodo_ui = periodo;
+    Ok(())
+}
+
 #[tauri::command]
 fn mesa_set_periodo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, periodo: i64) -> Result<Value, String> {
-    if !matches!(periodo, 1000 | 5000 | 15000 | 60000) {
-        return Err(format!("período inválido: {periodo} (1 s, 5 s, 15 s ou 1 min)"));
-    }
     let mut st = estado.lock().unwrap();
-    st.periodo_ui = periodo;
+    set_periodo_ui(&mut st, periodo)?;
     Ok(estado_json(&st))
 }
 
@@ -1786,44 +1800,45 @@ fn modo_pausa_passos(args: &[String]) -> ! {
         .unwrap_or_else(|| { eprintln!("--pasta obrigatória"); std::process::exit(1) });
     let passos: usize = get(args, "--passos").and_then(|s| s.parse().ok()).unwrap_or(0);
     let p1: i64 = get(args, "--periodo").and_then(|s| s.parse().ok()).unwrap_or(1000);
-    let saida1 = get(args, "--saida")
-        .unwrap_or_else(|| { eprintln!("--saida obrigatória"); std::process::exit(1) });
+    let saida1 = get(args, "--saida-antes")
+        .unwrap_or_else(|| { eprintln!("--saida-antes obrigatória"); std::process::exit(1) });
+    let saida2 = get(args, "--saida-depois")
+        .unwrap_or_else(|| { eprintln!("--saida-depois obrigatória"); std::process::exit(1) });
     let passos2: usize = get(args, "--passos2").and_then(|s| s.parse().ok()).unwrap_or(0);
     let p2: i64 = get(args, "--periodo2").and_then(|s| s.parse().ok()).unwrap_or(5000);
-    let saida2 = get(args, "--saida2");
-    if !matches!(p1, 1000 | 5000 | 15000 | 60000) {
-        eprintln!("período inválido: {p1} (1 s, 5 s, 15 s ou 1 min)");
-        std::process::exit(1);
-    }
-    if !matches!(p2, 1000 | 5000 | 15000 | 60000) {
-        eprintln!("período2 inválido: {p2} (1 s, 5 s, 15 s ou 1 min)");
-        std::process::exit(1);
-    }
+    let saida3 = get(args, "--saida-retomada");
     let mut st = EstadoFeed::novo();
     if let Err(e) = carregar_no_estado(&mut st, &pasta) {
         println!("{}", json!({ "erro": e }));
         std::process::exit(1);
     }
-    // pausa intermediária (mesmo caminho do botão pausar)
-    st.pausado = true;
+    // pausa intermediária PELO COMANDO REAL (mesmo handler do botão)
+    cmd_pausar(&mut st);
     for _ in 0..passos {
         if !processar_proxima(&mut st) { break; }
     }
-    st.periodo_ui = p1; // troca pelo comando (mesmo handler do seletor)
+    // ANTES: ponto pausado com o período corrente
     std::fs::write(&saida1, estado_json(&st).to_string()).unwrap_or_else(|e| {
         eprintln!("{e}"); std::process::exit(1)
     });
-    let Some(saida2) = saida2 else { std::process::exit(0) };
-    // retomada (mesmo caminho do botão retomar): não pula relógio, limpa
-    // o ponto de parada de evidência
-    st.pausado = false;
-    st.ultimo_tick = Instant::now();
-    st.parar_em = None;
+    // DEPOIS: MESMO ponto, período trocado pela MESMA rotina do seletor
+    if let Err(e) = set_periodo_ui(&mut st, p1) {
+        eprintln!("{e}"); std::process::exit(1)
+    }
+    std::fs::write(&saida2, estado_json(&st).to_string()).unwrap_or_else(|e| {
+        eprintln!("{e}"); std::process::exit(1)
+    });
+    let Some(saida3) = saida3 else { std::process::exit(0) };
+    // RETOMADA PELO COMANDO REAL (mesmo handler do botão retomar): não
+    // pula relógio, limpa o ponto de parada de evidência
+    cmd_retomar(&mut st);
     for _ in 0..passos2 {
         if !processar_proxima(&mut st) { break; }
     }
-    st.periodo_ui = p2;
-    std::fs::write(saida2, estado_json(&st).to_string()).unwrap();
+    if let Err(e) = set_periodo_ui(&mut st, p2) {
+        eprintln!("{e}"); std::process::exit(1)
+    }
+    std::fs::write(saida3, estado_json(&st).to_string()).unwrap();
     std::process::exit(0)
 }
 
@@ -2286,7 +2301,8 @@ fn main() {
     static APP_HANDLE: std::sync::OnceLock<tauri::AppHandle> =
         std::sync::OnceLock::new();
     enum Gancho { Iniciar(f64), Parar(f64), Carregar(f64, String),
-                   FootDet(f64, String, String), Zoom(f64, String) }
+                   FootDet(f64, String, String), Zoom(f64, String),
+                   Evento(f64, String) }
     let mut ganchos: Vec<Gancho> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -2311,7 +2327,16 @@ fn main() {
                 }
                 i += 1;
             }
-            "--gancho-zoom" => {
+            "--gancho-evento" => {
+            if let Some(v) = args.get(i + 1) {
+                let mut it = v.splitn(2, ',');
+                if let (Some(t), Some(a)) = (it.next().and_then(|s| s.parse::<f64>().ok()),
+                                              it.next()) {
+                    ganchos.push(Gancho::Evento(t, a.to_string()));
+                }
+            }
+        }
+        "--gancho-zoom" => {
             if let Some(v) = args.get(i + 1) {
                 let mut it = v.splitn(2, ',');
                 if let (Some(t), Some(a)) = (it.next().and_then(|s| s.parse::<f64>().ok()),
@@ -2344,7 +2369,7 @@ fn main() {
     }
     ganchos.sort_by_key(|g| match g {
         Gancho::Iniciar(t) | Gancho::Parar(t) | Gancho::FootDet(t, _, _)
-        | Gancho::Zoom(t, _) => *t as i64,
+        | Gancho::Zoom(t, _) | Gancho::Evento(t, _) => *t as i64,
         Gancho::Carregar(t, _) => *t as i64,
     });
     for g in ganchos {
@@ -2365,6 +2390,50 @@ fn main() {
                     std::thread::sleep(Duration::from_secs_f64(t));
                     let mut st = estado2.lock().unwrap();
                     let _ = cmd_carregar(&mut st, &p);
+                }
+                Gancho::Evento(t, acao) => {
+                    std::thread::sleep(Duration::from_secs_f64(t));
+                    // EVENTOS SINTÉTICOS explícitos nos elementos da UI
+                    // (roda, arrasto, movimento): percorrem os MESMOS
+                    // listeners registrados dos ponteiros reais. Sem
+                    // Computer Use não há ponteiro nativo nesta janela;
+                    // a alternativa é explícita, nunca um gancho direto
+                    // que pula os listeners.
+                    let js = match acao.as_str() {
+                        "wheel-in" => "var b=document.getElementById('ch-candles'),r=b.getBoundingClientRect();b.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,clientX:r.left+r.width/2,clientY:r.top+r.height/2,cancelable:true,bubbles:true}));".to_string(),
+                        "wheel-out" => "var b=document.getElementById('ch-candles'),r=b.getBoundingClientRect();b.dispatchEvent(new WheelEvent('wheel',{deltaY:100,clientX:r.left+r.width/2,clientY:r.top+r.height/2,cancelable:true,bubbles:true}));".to_string(),
+                        _ if acao.starts_with("move:") => {
+                            let f: f64 = acao[5..].parse().unwrap_or(0.5);
+                            format!("var b=document.getElementById('ch-candles'),r=b.getBoundingClientRect();b.dispatchEvent(new MouseEvent('mousemove',{{clientX:r.left+r.width*{f},clientY:r.top+r.height/2,bubbles:true}}));")
+                        }
+                        _ if acao.starts_with("drag:") => {
+                            let dx: f64 = acao[5..].parse().unwrap_or(0.0);
+                            format!("var b=document.getElementById('ch-candles'),r=b.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;\
+                                     b.dispatchEvent(new MouseEvent('mousedown',{{clientX:cx,clientY:cy,bubbles:true}}));\
+                                     dispatchEvent(new MouseEvent('mousemove',{{clientX:cx+{dx},clientY:cy,bubbles:true}}));\
+                                     dispatchEvent(new MouseEvent('mouseup',{{clientX:cx+{dx},clientY:cy,bubbles:true}}));")
+                        }
+                        "scrollfoot" => "var s=document.getElementById('sec-foot'); var m=document.querySelector('main'); if (s && m) { m.scrollTop = Math.max(0, s.offsetTop - 8); } var g=document.querySelector('.foot-grid'); if (g) { g.scrollTop = 0; }".to_string(),
+                        "gridtop" => "var g=document.querySelector('.foot-grid');var m=document.querySelector('main');if(g&&m){m.scrollTop += g.getBoundingClientRect().top - 4;}".to_string(),
+                        "redhead" => "document.querySelectorAll('.foot thead th').forEach(function(t){t.style.background='red';t.style.color='white';});".to_string(),
+                        "nosticky" => "document.querySelectorAll('.foot thead th').forEach(function(t){t.style.position='relative';});".to_string(),
+                        "footstate" => "(function(){var h=document.querySelector('h1');var s0=document.getElementById('sec-foot');var s=document.getElementById('dbg-span');if(!s){s=document.createElement('span');s.id='dbg-span';s.style.cssText='color:#58a6ff;font-size:11px;margin-left:12px';h.appendChild(s);}setInterval(function(){var g=document.querySelector('.foot-grid');var m=document.querySelector('main');var t=document.querySelector('.foot thead th');var th0=document.querySelector('.foot thead th');var cs=th0?getComputedStyle(th0):null;var oh=document.querySelector('.foot thead');s.textContent='dbg disp='+(cs?cs.display+' vis='+(cs.visibility||'-')+' op='+(cs.opacity||'-'):'-')+' oh='+(oh?oh.outerHTML.slice(0,90):'-');},100);})();".to_string(),
+                        _ if acao.starts_with("btn:") => {
+                            let id = acao[4..].to_string();
+                            format!("var b=document.getElementById('{id}'); if (b) b.click();")
+                        }
+                        "dumpvis" => "var f=function(id){var e=document.getElementById(id);return e?getComputedStyle(e).display:'?';};setInterval(function(){var d=document.getElementById('zoom-chip');if(d){d.textContent='dumpvis tab='+f('linha2-tabelas')+' graf='+f('linha2-graficos')+' foot='+f('sec-foot')+' btn='+document.getElementById('btn-foot').className+' visao='+visao;}},100);".to_string(),
+
+                        _ => "".to_string(),
+                    };
+                    if !js.is_empty() {
+                        if let Some(app) = APP_HANDLE.get() {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.eval(&format!(
+                                    "(function() {{ try {{ {js}; }} catch (e) {{}} }})();"));
+                            }
+                        }
+                    }
                 }
                 Gancho::Zoom(t, acao) => {
                     std::thread::sleep(Duration::from_secs_f64(t));

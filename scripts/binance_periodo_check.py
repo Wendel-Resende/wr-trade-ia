@@ -171,20 +171,25 @@ def main() -> int:
         print(f"período {periodo} ms: {len(esper)} velas conferidas "
               f"(OHLCV, saldo, células footprint por preço) — OK")
 
-    # ---- fase 2: pausa intermediária + troca pelo comando + retomada ----
+    # ---- fase 2: comandos REAIS de pausa, período e retomada ----
+    # nomes por execução: nunca sobrescreve JSON de outras rodadas
+    import time as _t
+    ts = int(_t.time())
     EVID.mkdir(parents=True, exist_ok=True)
-    f1 = EVID / "pausa-passos-r12-f1.json"
-    f2 = EVID / "pausa-passos-r12-f2.json"
+    a_antes = EVID / f"pausa-passos-r13-{ts}-antes.json"
+    a_depois = EVID / f"pausa-passos-r13-{ts}-depois.json"
+    a_ret = EVID / f"pausa-passos-r13-{ts}-retomada.json"
     r = subprocess.run([str(EXE), "pausa-passos", "--pasta", str(pasta),
                         "--passos", str(args.passos), "--periodo", "5000",
-                        "--saida", str(f1), "--passos2", str(args.passos2),
-                        "--periodo2", "60000", "--saida2", str(f2)],
+                        "--saida-antes", str(a_antes),
+                        "--saida-depois", str(a_depois),
+                        "--passos2", str(args.passos2), "--periodo2", "60000",
+                        "--saida-retomada", str(a_ret)],
                        capture_output=True, text=True)
     if r.returncode != 0:
         falhas.append(f"pausa-passos falhou: {r.stderr[:300]}")
     else:
-        for arq, periodo, rot in ((f1, 5000, "pausa+5s"), (f2, 60000, "retomada+1min")):
-            e = json.loads(arq.read_text(encoding="utf-8"))
+        def conf_est(e, periodo, rot):
             if int(e["metricas"]["periodo_ms"]) != periodo:
                 falhas.append(f"{rot}: metricas.periodo_ms "
                               f"{e['metricas']['periodo_ms']} != {periodo}")
@@ -197,13 +202,11 @@ def main() -> int:
             got = {int(c["ini_ms"]) // periodo: c
                    for c in e["metricas"]["velas"]}
             if set(got) != set(esper):
-                falhas.append(f"{rot}: velas do estado {sorted(got)} != "
-                              f"{sorted(esper)}")
+                falhas.append(f"{rot}: velas {sorted(got)} != {sorted(esper)}")
             else:
                 for b, d in esper.items():
                     conf_candle(falhas, f"{rot} bucket {b}", d, got[b], periodo)
             fp = e["footprint"]
-            # estado limita o footprint às últimas 12 velas: confere o corte
             esper12 = dict(sorted(esper.items())[-12:])
             conf_foot_celulas(falhas, f"{rot} footprint", esper12,
                               fp.get("velas") or [], periodo, instante)
@@ -213,8 +216,29 @@ def main() -> int:
             esp_aberta = max(parciais) * periodo if parciais else None
             if aberta != esp_aberta:
                 falhas.append(f"{rot}: aberta_ms motor {aberta} != {esp_aberta}")
-            print(f"{rot}: pos {pos}, período {periodo} ms, "
-                  f"{len(esper)} velas no estado — OK")
+            return pos
+        ea = json.loads(a_antes.read_text(encoding="utf-8"))
+        eb = json.loads(a_depois.read_text(encoding="utf-8"))
+        pa = conf_est(ea, 1000, "antes")
+        pb = conf_est(eb, 5000, "depois")
+        # mesmo ponto, período trocado: invariantes da sessão iguais
+        if pa != pb:
+            falhas.append(f"antes/depois mudaram o ponto: {pa} != {pb}")
+        for k in ("vwap_micros", "n_contados"):
+            if ea["metricas"].get(k) != eb["metricas"].get(k):
+                falhas.append(f"antes/depois divergem em {k}: "
+                              f"{ea['metricas'].get(k)} != {eb['metricas'].get(k)}")
+        for k in ("total_compra_sats", "total_venda_sats",
+                  "total_desconhecido_sats", "negocios"):
+            if ea["footprint"].get(k) != eb["footprint"].get(k):
+                falhas.append(f"antes/depois divergem em footprint.{k}")
+        er = json.loads(a_ret.read_text(encoding="utf-8"))
+        pr = conf_est(er, 60000, "retomada")
+        if pr <= pb:
+            falhas.append(f"retomada não avançou: pos {pr} <= {pb}")
+        print(f"pausa-passos r13: antes pos {pa} (1 s), depois pos {pb} "
+              f"(5 s, invariantes da sessão iguais), retomada pos {pr} "
+              f"(1 min, avanço confirmado) — OK")
 
     if falhas:
         for f in falhas[:12]:
