@@ -54,6 +54,12 @@ impl<'a> GovernedWorkflow<'a> {
             return Err(GovernanceError::DuplicateProposal(proposal.id.clone()));
         }
 
+        // 1b. tipo de ordem coerente com os preços (antes de gravar nada)
+        proposal
+            .spec
+            .validate(proposal.side)
+            .map_err(GovernanceError::OrderState)?;
+
         // 2. risco (rate limit vem do store)
         let recent = self.store.recent_proposals_1h()?;
         let eval = self.policy.evaluate(proposal, portfolio, recent);
@@ -73,6 +79,7 @@ impl<'a> GovernedWorkflow<'a> {
 
         // 3. intenção Draft, sem código: quem aprova é o operador na tela
         let intent = OrderIntent {
+            spec: proposal.spec,
             id: format!("oi-{}", proposal.id),
             proposal_id: proposal.id.clone(),
             symbol: proposal.symbol.clone(),
@@ -107,6 +114,7 @@ mod tests {
 
     fn proposal(id: &str, notional: i64) -> TradeProposal {
         TradeProposal {
+            spec: Default::default(),
             id: id.into(),
             symbol: "WDOF27".into(),
             side: Side::Buy,

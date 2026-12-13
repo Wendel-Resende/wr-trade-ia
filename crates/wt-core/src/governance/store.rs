@@ -91,10 +91,30 @@ CREATE TABLE IF NOT EXISTS governance_order_sends (
             );
             "#,
         )?;
+        conn.execute_batch(crate::orders::journal::SCHEMA)?;
+        // r17: tipo de ordem e preços aprovados junto da proposta/intenção.
+        for table in ["governance_proposals", "governance_order_intents"] {
+            Self::add_column(&conn, table, "order_type", "TEXT NOT NULL DEFAULT 'market'")?;
+            Self::add_column(&conn, table, "limit_price_micros", "INTEGER")?;
+            Self::add_column(&conn, table, "stop_price_micros", "INTEGER")?;
+        }
         // Códigos de aprovação não ficam mais no banco (o agente poderia
         // lê-los). Apaga qualquer desafio antigo gravado por versões < r16.
         conn.execute("DELETE FROM governance_approval_challenges", [])?;
         Ok(Self { conn, role })
+    }
+
+    /// Migração idempotente: adiciona a coluna se ainda não existe.
+    fn add_column(conn: &Connection, table: &str, col: &str, ddl: &str) -> Result<(), GovernanceError> {
+        let exists: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1"),
+            [col],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {ddl}"), [])?;
+        }
+        Ok(())
     }
 
     pub fn role(&self) -> Role {
@@ -173,7 +193,9 @@ CREATE TABLE IF NOT EXISTS governance_order_sends (
         Ok(())
     }
 
-    /// Registra o desfecho do envio (`executed` ou `unknown`).
+    /// Registra o desfecho do envio. Só sai de `Submitting` (o executor é o
+    /// dono da intenção depois da marca atômica; não exige operador porque
+    /// a recusa aqui vem da corretora, não de quem chamou).
     pub fn finish_send(
         &self,
         intent_id: &str,
@@ -182,13 +204,55 @@ CREATE TABLE IF NOT EXISTS governance_order_sends (
     ) -> Result<(), GovernanceError> {
         let outcome = match status {
             IntentStatus::Executed => "executed",
+            IntentStatus::Rejected => "rejected",
             _ => "unknown",
         };
         self.conn.execute(
             "UPDATE governance_order_sends SET outcome = ?1, broker_ref = ?2 WHERE intent_id = ?3",
             rusqlite::params![outcome, broker_ref, intent_id],
         )?;
-        self.set_intent_status(intent_id, status)
+        self.move_intent(intent_id, IntentStatus::Submitting, status)
+    }
+
+    /// A reconciliação achou a ordem de uma intenção que ficou em dúvida.
+    pub fn resolve_unknown_intent(&self, intent_id: &str, status: IntentStatus) -> Result<(), GovernanceError> {
+        self.conn.execute(
+            "UPDATE governance_order_sends SET outcome = ?1 WHERE intent_id = ?2",
+            rusqlite::params![
+                if status == IntentStatus::Executed { "executed" } else { "rejected" },
+                intent_id
+            ],
+        )?;
+        self.move_intent(intent_id, IntentStatus::Unknown, status)
+    }
+
+    fn move_intent(&self, id: &str, from: IntentStatus, to: IntentStatus) -> Result<(), GovernanceError> {
+        let f = serde_json::to_string(&from).unwrap_or_default();
+        let t = serde_json::to_string(&to).unwrap_or_default();
+        let n = self.conn.execute(
+            "UPDATE governance_order_intents SET status = ?1 WHERE id = ?2 AND status = ?3",
+            rusqlite::params![t, id, f],
+        )?;
+        if n != 1 {
+            return Err(GovernanceError::OrderState(format!("intenção {id} não está em {f}")));
+        }
+        self.audit("intent-status", &format!("{id}:{t}"))
+    }
+
+    /// Como a intenção deve ir para a corretora (tipo e preços aprovados).
+    pub fn intent_spec(&self, id: &str) -> Result<crate::orders::OrderSpec, GovernanceError> {
+        let (t, l, st): (String, Option<i64>, Option<i64>) = self.conn.query_row(
+            "SELECT order_type, limit_price_micros, stop_price_micros
+             FROM governance_order_intents WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        Ok(crate::orders::OrderSpec {
+            order_type: crate::orders::OrderType::parse(&t)
+                .ok_or_else(|| GovernanceError::OrderState(format!("tipo de ordem {t} desconhecido")))?,
+            limit_price_micros: l,
+            stop_price_micros: st,
+        })
     }
 
     /// Envios nos últimos 60 s (limite de ordens por minuto).
@@ -236,12 +300,14 @@ CREATE TABLE IF NOT EXISTS governance_order_sends (
     pub fn insert_proposal(&self, p: &TradeProposal) -> Result<(), GovernanceError> {
         self.conn.execute(
             "INSERT INTO governance_proposals
-                (id, symbol, side, quantity, ref_price_micros, rationale, source, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                (id, symbol, side, quantity, ref_price_micros, rationale, source, created_at,
+                 order_type, limit_price_micros, stop_price_micros)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             rusqlite::params![
                 p.id, p.symbol,
                 if p.side == Side::Buy { "buy" } else { "sell" },
-                p.quantity, p.ref_price_micros, p.rationale, p.source, p.created_at
+                p.quantity, p.ref_price_micros, p.rationale, p.source, p.created_at,
+                p.spec.order_type.as_str(), p.spec.limit_price_micros, p.spec.stop_price_micros
             ],
         )?;
         self.audit("proposal", &p.id)?;
@@ -293,14 +359,16 @@ CREATE TABLE IF NOT EXISTS governance_order_sends (
         }
         self.conn.execute(
             "INSERT INTO governance_order_intents
-                (id, proposal_id, symbol, side, quantity, notional_micros, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                (id, proposal_id, symbol, side, quantity, notional_micros, status, created_at,
+                 order_type, limit_price_micros, stop_price_micros)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             rusqlite::params![
                 i.id, i.proposal_id, i.symbol,
                 if i.side == Side::Buy { "buy" } else { "sell" },
                 i.quantity, i.notional_micros,
                 serde_json::to_string(&i.status).unwrap_or_default(),
-                i.created_at
+                i.created_at,
+                i.spec.order_type.as_str(), i.spec.limit_price_micros, i.spec.stop_price_micros
             ],
         )?;
         self.audit("intent-created", &i.id)?;
@@ -334,7 +402,8 @@ CREATE TABLE IF NOT EXISTS governance_order_sends (
     pub fn intent_details(&self, limit: i64) -> Result<Vec<serde_json::Value>, GovernanceError> {
         let mut stmt = self.conn.prepare(
             "SELECT i.id, i.symbol, i.side, i.quantity, i.status, i.notional_micros, i.created_at,
-                    p.ref_price_micros, p.rationale, p.source
+                    p.ref_price_micros, p.rationale, p.source,
+                    i.order_type, i.limit_price_micros, i.stop_price_micros
              FROM governance_order_intents i
              LEFT JOIN governance_proposals p ON p.id = i.proposal_id
              ORDER BY i.created_at DESC LIMIT ?1",
@@ -352,6 +421,9 @@ CREATE TABLE IF NOT EXISTS governance_order_sends (
                     "ref_price_micros": r.get::<_, Option<i64>>(7)?,
                     "rationale": r.get::<_, Option<String>>(8)?,
                     "source": r.get::<_, Option<String>>(9)?,
+                    "order_type": r.get::<_, String>(10)?,
+                    "limit_price_micros": r.get::<_, Option<i64>>(11)?,
+                    "stop_price_micros": r.get::<_, Option<i64>>(12)?,
                 }))
             })?
             .collect::<Result<Vec<_>, _>>()?;

@@ -131,6 +131,7 @@ mod tests {
 
     fn proposal(id: &str) -> TradeProposal {
         TradeProposal {
+            spec: Default::default(),
             id: id.into(),
             symbol: "WDOF27".into(),
             side: Side::Buy,
@@ -204,6 +205,7 @@ mod tests {
         ));
         // 4. nem criar uma intenção já aprovada
         let forged = OrderIntent {
+            spec: Default::default(),
             id: "oi-forjada".into(),
             proposal_id: "p1".into(),
             symbol: "WDOF27".into(),

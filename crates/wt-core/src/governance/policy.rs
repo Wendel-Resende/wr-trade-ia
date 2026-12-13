@@ -106,6 +106,7 @@ mod tests {
 
     fn proposal(notional: i64) -> TradeProposal {
         TradeProposal {
+            spec: Default::default(),
             id: "p1".into(),
             symbol: "WDOF27".into(),
             side: Side::Buy,
