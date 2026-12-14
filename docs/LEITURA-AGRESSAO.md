@@ -173,7 +173,7 @@ candles, no preço final de cada uma:
   venda agressora.
 
 Passar o mouse mostra hora, tipo, quantidade, o que o preço fez depois e a
-leitura do livro. O botão **marcas de agressão** liga e desliga.
+leitura do livro. O botão **marcas de agressão** liga e desliga; desde a r64 o gráfico abre com elas desligadas.
 
 O eixo do gráfico é a hora de recepção local (a mesma dos candles), então a
 marca usa a recepção do primeiro negócio da rajada; a hora da bolsa segue no

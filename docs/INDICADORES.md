@@ -1,15 +1,27 @@
-# Indicadores no gráfico (r31)
+# Indicadores no gráfico (r31, sob demanda desde r64)
 
-Menu **indicadores**, na barra de botões. Tudo é desenhado sobre os candles
-e descreve o que já aconteceu: não é previsão nem sinal de entrada.
+O gráfico abre **limpo**: sem médias, sem VWAP e sem marcas de agressão.
+Cada indicador entra só quando o operador adicionar, pelo botão
+**indicadores** acima dos candles ou pelo menu **Ferramentas › indicadores**
+(os dois mostram a mesma lista). Tudo é desenhado sobre os candles e descreve
+o que já aconteceu: não é previsão nem sinal de entrada.
 
-| Indicador | Padrão | Cor | De onde vem |
+- **Adicionar:** escolha o tipo na lista e clique em **adicionar**. Dá para
+  pôr o mesmo tipo mais de uma vez (por exemplo MME 9 e MME 21), até 12
+  indicadores.
+- **Configurar:** períodos, desvios e cor de cada um, direto na linha dele.
+- **Remover:** botão **remover** na linha.
+
+| Tipo | Ao adicionar | Linha | De onde vem |
 |---|---|---|---|
-| MME rápida | ligada, 9 | roxo | fechamento das velas |
-| MME lenta | ligada, 21 | amarelo | fechamento das velas |
-| MMA | desligada, 50 | ciano | fechamento das velas |
-| Bollinger | desligado, 20 e 2 desvios | cinza (bandas tracejadas) | fechamento das velas |
-| Bandas da VWAP | desligadas, 1 e 2 desvios | azul tracejado | todos os negócios contados da sessão |
+| MME | 9 períodos | contínua, cor livre da paleta | fechamento das velas |
+| MMA | 50 períodos | contínua, cor livre da paleta | fechamento das velas |
+| Bollinger | 20 períodos, 2 desvios | bandas tracejadas e média contínua | fechamento das velas |
+| VWAP | — | azul, contínua | todos os negócios contados da sessão, até cada instante |
+| Bandas da VWAP | 1 e 2 desvios | azul tracejado | todos os negócios contados da sessão |
+
+A escala de preço só abre espaço para a VWAP quando ela (ou as bandas) está
+no gráfico.
 
 ## Como é calculado
 
@@ -32,9 +44,20 @@ e descreve o que já aconteceu: não é previsão nem sinal de entrada.
 
 ## Guardar
 
-As escolhas (ligado, períodos, desvios) entram nos layouts guardados e no
-último layout usado. Valores fora da faixa (períodos 2 a 500, desvios 0,5 a 5)
-são ignorados.
+A lista (tipo, períodos, desvios e cor de cada um) entra no layout de cada
+desktop e no último layout usado. Valores fora da faixa (períodos 2 a 500,
+desvios 0,5 a 5, cor em #rrggbb) são ignorados.
+
+Layout de antes da r64: se ele só tinha o padrão antigo (MME 9 e 21 ligadas),
+abre limpo, porque aquilo não foi escolha do operador. Se o operador tinha
+mudado algo, os indicadores ligados viram itens da lista. O último layout
+guardado antes da r64 também não religa as marcas de agressão.
+
+## A IA vê o mesmo gráfico (r64)
+
+O retrato da tela (`desk.snapshot` no MCP) traz `grafico.indicadores` (tipo,
+períodos e desvios de cada um), `grafico.marcas_agressao` e
+`grafico.mapa_calor`. A IA só lê.
 
 ## Níveis de preço no gráfico (r43)
 
