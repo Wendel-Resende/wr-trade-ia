@@ -60,6 +60,37 @@ pub struct Params {
     pub trend_move_ticks: u32,
     /// Rajadas fechadas mínimas na janela antes de dar uma direção.
     pub min_bursts: u32,
+    /// Pontuação relativa ao dia: percentil (1 a 99) do módulo das pontuações
+    /// anteriores da mesma janela; abaixo dele é lateral. 0 desliga e usa só
+    /// `trend_min_score`.
+    #[serde(default)]
+    pub trend_ref_pct: u8,
+    /// Intervalo entre amostras da pontuação de referência (marcas no relógio
+    /// dos negócios, múltiplas deste valor).
+    #[serde(default = "padrao_ref_step")]
+    pub trend_ref_step_ms: i64,
+    /// Quantas amostras anteriores formam a referência.
+    #[serde(default = "padrao_ref_amostras")]
+    pub trend_ref_samples: u32,
+    /// Amostras mínimas; antes disso vale `trend_min_score`.
+    #[serde(default = "padrao_ref_min")]
+    pub trend_ref_min_samples: u32,
+    /// Piso da pontuação relativa (1 a 100), para dia parado não virar tendência.
+    #[serde(default = "padrao_ref_piso")]
+    pub trend_ref_floor: u8,
+}
+
+fn padrao_ref_step() -> i64 {
+    60_000
+}
+fn padrao_ref_amostras() -> u32 {
+    240
+}
+fn padrao_ref_min() -> u32 {
+    30
+}
+fn padrao_ref_piso() -> u8 {
+    5
 }
 
 impl Params {
@@ -76,6 +107,11 @@ impl Params {
             trend_min_score: 20,
             trend_move_ticks: 2,
             min_bursts: 10,
+            trend_ref_pct: 50,
+            trend_ref_step_ms: padrao_ref_step(),
+            trend_ref_samples: padrao_ref_amostras(),
+            trend_ref_min_samples: padrao_ref_min(),
+            trend_ref_floor: padrao_ref_piso(),
         }
     }
 
@@ -93,6 +129,11 @@ impl Params {
             trend_min_score: 20,
             trend_move_ticks: 500,
             min_bursts: 30,
+            trend_ref_pct: 50,
+            trend_ref_step_ms: padrao_ref_step(),
+            trend_ref_samples: padrao_ref_amostras(),
+            trend_ref_min_samples: padrao_ref_min(),
+            trend_ref_floor: padrao_ref_piso(),
         }
     }
 
@@ -108,6 +149,12 @@ impl Params {
             && (1..=100).contains(&self.trend_min_score)
             && self.trend_move_ticks > 0
             && self.min_bursts >= 1
+            && self.trend_ref_pct <= 99
+            && (self.trend_ref_pct == 0
+                || (self.trend_ref_step_ms > 0
+                    && self.trend_ref_min_samples >= 1
+                    && self.trend_ref_samples >= self.trend_ref_min_samples
+                    && (1..=100).contains(&self.trend_ref_floor)))
     }
 }
 
@@ -266,6 +313,11 @@ pub struct JanelaAgressao {
     /// Rajadas da janela ainda sem desfecho.
     pub pendentes: u32,
     pub pontuacao: Option<i64>,
+    /// Módulo mínimo da pontuação para sair de lateral neste quadro: o fixo
+    /// (`trend_min_score`) ou o relativo às pontuações anteriores do dia.
+    pub limiar_pontuacao: i64,
+    /// Amostras da referência relativa desta janela (0 se desligada).
+    pub amostras_referencia: u32,
     pub estado: Estado,
     pub motivo: Option<Motivo>,
 }
@@ -305,6 +357,12 @@ pub struct Leitor {
     resolved: Vec<Rajada>,
     closed: u64,
     last_time: i64,
+    /// Próxima marca de amostragem da pontuação de referência.
+    next_mark: Option<i64>,
+    /// Por janela do sinal: módulos das pontuações nas marcas (ordem de
+    /// chegada e ordenados).
+    ref_fifo: [VecDeque<i64>; 2],
+    ref_sorted: [Vec<i64>; 2],
 }
 
 impl Leitor {
@@ -323,6 +381,9 @@ impl Leitor {
             sizes_sorted: Vec::new(),
             resolved: Vec::new(),
             closed: 0,
+            next_mark: None,
+            ref_fifo: [VecDeque::new(), VecDeque::new()],
+            ref_sorted: [Vec::new(), Vec::new()],
             last_time: 0,
         })
     }
@@ -333,6 +394,7 @@ impl Leitor {
 
     /// Entrega um negócio. Duplicata exata é contada pelo motor e ignorada aqui.
     pub fn push(&mut self, t: Trade) -> Result<Outcome, Fault> {
+        self.sample_marks(t.time_ms);
         let outcome = self.engine.push(t.clone())?;
         if outcome == Outcome::Accepted {
             self.accept(&t);
@@ -383,6 +445,62 @@ impl Leitor {
         }
         self.last_time = t.time_ms;
         self.prune();
+    }
+
+    /// Amostra a pontuação das janelas do sinal nas marcas `k × passo` que
+    /// ficaram para trás antes deste negócio, com o que já tinha sido aceito.
+    /// Só depende da fita (não de quantas vezes a tela pede leitura), então
+    /// replay e ao vivo dão a mesma referência.
+    fn sample_marks(&mut self, time: i64) {
+        let step = self.params.trend_ref_step_ms;
+        if self.params.trend_ref_pct == 0 {
+            return;
+        }
+        let Some(mut mark) = self.next_mark else {
+            self.next_mark = Some((time.div_euclid(step) + 1) * step);
+            return;
+        };
+        while mark <= time {
+            if mark - self.last_time > self.rules.max_age_ms {
+                // fita parada: esta e as marcas seguintes até o negócio ficam sem amostra
+                mark = (time.div_euclid(step) + 1) * step;
+                break;
+            }
+            for k in 0..2 {
+                let w = self.engine.window(mark, self.params.trend_windows_ms[k]);
+                let j = self.janela(mark, &w, 0, 0);
+                if let Some(score) = j.pontuacao {
+                    self.add_ref(k, score.abs());
+                }
+            }
+            mark += step;
+        }
+        self.next_mark = Some(mark);
+    }
+
+    fn add_ref(&mut self, k: usize, v: i64) {
+        let (fifo, sorted) = (&mut self.ref_fifo[k], &mut self.ref_sorted[k]);
+        let at = sorted.partition_point(|&x| x < v);
+        sorted.insert(at, v);
+        fifo.push_back(v);
+        if fifo.len() > self.params.trend_ref_samples as usize {
+            let old = fifo.pop_front().expect("fifo");
+            let at = sorted.partition_point(|&x| x < old);
+            sorted.remove(at);
+        }
+    }
+
+    /// Limiar de lateral da janela `k`: percentil (posto mais próximo) das
+    /// pontuações anteriores, com piso; o fixo enquanto faltam amostras.
+    fn limiar(&self, k: usize) -> i64 {
+        let p = &self.params;
+        let sorted = &self.ref_sorted[k];
+        let n = sorted.len();
+        if p.trend_ref_pct == 0 || n < p.trend_ref_min_samples as usize {
+            return i64::from(p.trend_min_score);
+        }
+        let rank = (n * p.trend_ref_pct as usize).div_ceil(100);
+        sorted[rank.max(1) - 1].max(i64::from(p.trend_ref_floor))
     }
 
     fn threshold(&self) -> Option<u64> {
@@ -500,13 +618,14 @@ impl Leitor {
             .params
             .trend_windows_ms
             .iter()
-            .map(|&len| {
+            .enumerate()
+            .map(|(k, &len)| {
                 let w = fluxo
                     .windows
                     .iter()
                     .find(|w| w.duration_ms == len)
                     .expect("janela validada em Params");
-                self.janela(now_ms, w)
+                self.janela(now_ms, w, self.limiar(k), self.ref_fifo[k].len() as u32)
             })
             .collect();
         let (curta, longa) = (&janelas[0], &janelas[1]);
@@ -527,7 +646,7 @@ impl Leitor {
         }))
     }
 
-    fn janela(&self, end: i64, w: &Window) -> JanelaAgressao {
+    fn janela(&self, end: i64, w: &Window, limiar: i64, amostras: u32) -> JanelaAgressao {
         let start = end - w.duration_ms;
         let mut j = JanelaAgressao {
             duration_ms: w.duration_ms,
@@ -546,6 +665,8 @@ impl Leitor {
             absorvidas: PorLado::default(),
             pendentes: 0,
             pontuacao: None,
+            limiar_pontuacao: limiar,
+            amostras_referencia: amostras,
             estado: Estado::Indefinido,
             motivo: None,
         };
@@ -587,7 +708,7 @@ impl Leitor {
         let score = (num / identified as i128).clamp(-100, 100) as i64;
         j.pontuacao = Some(score);
         let need = i64::from(self.params.trend_move_ticks);
-        j.estado = if score.abs() < i64::from(self.params.trend_min_score) {
+        j.estado = if score.abs() < limiar {
             Estado::Lateral
         } else if score > 0 {
             if mv >= need {

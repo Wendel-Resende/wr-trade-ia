@@ -68,6 +68,14 @@ PARAMS = {
     "trend_min_score": 20,
     "trend_move_ticks": 500,    # 5 USDT na janela
     "min_bursts": 30,
+    # Pontuação relativa ao dia: lateral abaixo da mediana do módulo das
+    # pontuações anteriores da mesma janela (marcas de 60 s, últimas 240), com
+    # piso 5; antes de 30 amostras vale trend_min_score.
+    "trend_ref_pct": 50,
+    "trend_ref_step_ms": 60_000,
+    "trend_ref_samples": 240,
+    "trend_ref_min_samples": 30,
+    "trend_ref_floor": 5,
 }
 HORIZONTES_S = (60, 300)
 
@@ -355,7 +363,7 @@ def janela_python(quadro_fluxo_w, fechadas, idx_tempo, now, entregues, tempos_ne
     return c, pend
 
 
-def estado_python(w, c):
+def estado_python(w, c, limiar=None):
     motivo = {"Warming": "aquecendo", "Stale": "parado", "Sparse": "esparso",
               "LowCoverage": "pouca_cobertura"}.get(w["reading"])
     if motivo is None and c["rajadas"]["compra"] + c["rajadas"]["venda"] < PARAMS["min_bursts"]:
@@ -367,13 +375,104 @@ def estado_python(w, c):
            + 20 * (c["absorvidas"]["venda"] - c["absorvidas"]["compra"]))
     score = max(-100, min(100, trunc_div(num, ident)))
     mv, need = w["move_ticks"], PARAMS["trend_move_ticks"]
-    if abs(score) < PARAMS["trend_min_score"]:
+    if abs(score) < (PARAMS["trend_min_score"] if limiar is None else limiar):
         e = "lateral"
     elif score > 0:
         e = "alta" if mv >= need else "compra_contra_queda" if mv <= -need else "compra_sem_avanco"
     else:
         e = "baixa" if mv <= -need else "venda_contra_alta" if mv >= need else "venda_sem_avanco"
     return score, e, None
+
+
+def fluxo_em(tempos, precos, acum, saltos, entregues, end, dur):
+    """Janela do motor de fluxo terminando em `end`, só com os `entregues`
+    primeiros negócios (todos com hora antes de `end`). Mesma regra do núcleo."""
+    mx = RULES["max_age_ms"]
+    ini = end - dur
+    ix = min(bisect_right(tempos, ini), entregues)
+    base = ix - 1 if ix > 0 else None
+    v = volumes_tape(acum, tempos, entregues, ini)
+    sparse = False
+    if ix < entregues:
+        anterior = tempos[base] if base is not None else ini
+        sparse = tempos[ix] - anterior > mx
+        # saltos[k] = índice i com tempos[i] - tempos[i-1] > mx
+        a = bisect_right(saltos, ix)
+        sparse = sparse or (a < len(saltos) and saltos[a] < entregues)
+    ult = entregues - 1
+    stale = end - tempos[ult] > mx
+    base_ok = base is not None and ini - tempos[base] <= mx
+    total = v["buy"] + v["sell"] + v["unknown"]
+    mv = None
+    if base_ok and not stale and not sparse and total > 0:
+        mv = trunc_div(precos[ult] - precos[base], TICK)
+    coberto = total > 0 and (v["buy"] + v["sell"]) * 100 >= total * RULES["min_coverage_pct"]
+    if stale:
+        leitura = "Stale"
+    elif base is None:
+        leitura = "Warming"
+    elif mv is not None:
+        leitura = "Ok" if coberto else "LowCoverage"
+    else:
+        leitura = "Sparse"
+    delta = v["buy"] - v["sell"] if v["buy"] + v["sell"] > 0 else None
+    return {"duration_ms": dur, "reading": leitura, "delta": delta, "move_ticks": mv,
+            "volume": v}
+
+
+class Referencia:
+    """Pontuação de referência por janela, amostrada nas marcas k × passo antes
+    de cada negócio entregue (igual ao núcleo; não depende dos quadros)."""
+
+    def __init__(self, tempos, precos, acum, fechadas, tempos_raj):
+        self.t, self.p, self.acum = tempos, precos, acum
+        self.fechadas, self.tempos_raj = fechadas, tempos_raj
+        mx = RULES["max_age_ms"]
+        self.saltos = [i for i in range(1, len(tempos)) if tempos[i] - tempos[i - 1] > mx]
+        self.fifo = [deque(), deque()]
+        self.ord = [[], []]
+        self.prox = None
+        self.feitos = 0  # negócios cujas marcas já foram processadas
+
+    def _add(self, k, v):
+        insort(self.ord[k], v)
+        self.fifo[k].append(v)
+        if len(self.fifo[k]) > PARAMS["trend_ref_samples"]:
+            velho = self.fifo[k].popleft()
+            del self.ord[k][bisect_left(self.ord[k], velho)]
+
+    def avancar(self, entregues):
+        """Processa as marcas disparadas pelos negócios de índice < entregues."""
+        P, passo, mx = PARAMS, PARAMS["trend_ref_step_ms"], RULES["max_age_ms"]
+        if P["trend_ref_pct"] == 0:
+            return
+        while self.feitos < entregues:
+            i = self.feitos
+            self.feitos += 1
+            t = self.t[i]
+            if self.prox is None:
+                self.prox = (t // passo + 1) * passo
+                continue
+            marca = self.prox
+            while marca <= t:
+                if marca - self.t[i - 1] > mx:
+                    marca = (t // passo + 1) * passo
+                    break
+                for k, dur in enumerate(P["trend_windows_ms"]):
+                    w = fluxo_em(self.t, self.p, self.acum, self.saltos, i, marca, dur)
+                    c, _ = janela_python(w, self.fechadas, self.tempos_raj, marca, i, self.t)
+                    score, _, _ = estado_python(w, c)
+                    if score is not None:
+                        self._add(k, abs(score))
+                marca += passo
+            self.prox = marca
+
+    def limiar(self, k):
+        P, o = PARAMS, self.ord[k]
+        if P["trend_ref_pct"] == 0 or len(o) < P["trend_ref_min_samples"]:
+            return P["trend_min_score"]
+        rank = max(1, -(-len(o) * P["trend_ref_pct"] // 100))
+        return max(o[rank - 1], P["trend_ref_floor"])
 
 
 def estado_limiares(score, mv, min_score, need):
@@ -521,14 +620,20 @@ def main() -> int:
     if len(quadros_rs) != len(quadros_pedidos):
         div("quadros.quantidade", len(quadros_rs), len(quadros_pedidos))
     linhas_quadro = []
+    ref = Referencia(tempos_neg, precos_neg, acum, fechadas, tempos_raj)
     for q, (as_of, pos) in zip(quadros_rs, quadros_pedidos):
         entregues = pos_unico[pos - 1] if pos else 0
+        ref.avancar(entregues)
         if q["fluxo"]["as_of_ms"] != as_of:
             div("quadro.as_of_ms", q["fluxo"]["as_of_ms"], as_of)
         janelas_fluxo = {w["duration_ms"]: w for w in q["fluxo"]["windows"]}
         estados = {}
-        for j in q["janelas"]:
+        for k, j in enumerate(q["janelas"]):
             w = janelas_fluxo[j["duration_ms"]]
+            limiar, amostras = ref.limiar(k), len(ref.fifo[k])
+            if (j["limiar_pontuacao"], j["amostras_referencia"]) != (limiar, amostras):
+                div("janela.referencia", [j["limiar_pontuacao"], j["amostras_referencia"]],
+                    [limiar, amostras], as_of)
             v = volumes_tape(acum, tempos_neg, entregues, as_of - j["duration_ms"])
             if (w["volume"]["buy"], w["volume"]["sell"], w["volume"]["unknown"]) != (
                     v["buy"], v["sell"], v["unknown"]):
@@ -539,11 +644,11 @@ def main() -> int:
                     div(f"janela.{chave}", j[chave], val, as_of)
             if j["pendentes"] != pend:
                 div("janela.pendentes", j["pendentes"], pend, as_of)
-            score, estado, motivo = estado_python(w, c)
+            score, estado, motivo = estado_python(w, c, limiar)
             if (j["pontuacao"], j["estado"], j["motivo"]) != (score, estado, motivo):
                 div("janela.estado", [j["pontuacao"], j["estado"], j["motivo"]],
                     [score, estado, motivo], as_of)
-            estados[j["duration_ms"]] = (estado, score, w["move_ticks"])
+            estados[j["duration_ms"]] = (estado, score, w["move_ticks"], limiar)
         curta, longa = estados[PARAMS["trend_windows_ms"][0]], estados[PARAMS["trend_windows_ms"][1]]
         conf = longa[0] in ("alta", "baixa") and curta[0] == longa[0]
         t = q["tendencia"]
@@ -553,7 +658,8 @@ def main() -> int:
                               "confirmada": t["confirmada"], "motivo": t["motivo"],
                               "curta": curta[0], "pontuacao_longa": longa[1],
                               "pontuacao_curta": curta[1],
-                              "desloc_longa": longa[2], "desloc_curta": curta[2]})
+                              "desloc_longa": longa[2], "desloc_curta": curta[2],
+                              "limiar_longa": longa[3]})
 
     # ---- descrição: o que o preço fez depois (mesma amostra, sem otimizar nada)
     for lq in linhas_quadro:
@@ -632,6 +738,13 @@ def main() -> int:
         "divergencias": divergencias,
         "estados_contagem": {e: sum(lq["tendencia"] == e for lq in linhas_quadro)
                              for e in sorted({lq["tendencia"] for lq in linhas_quadro})},
+        # De que regra vem o indefinido (parado, esparso, aquecendo...): não
+        # depende dos limiares da tendência, só da fita e das regras do fluxo.
+        "indefinido_por_motivo": {m: sum(lq["tendencia"] == "indefinido" and lq["motivo"] == m
+                                         for lq in linhas_quadro)
+                                  for m in sorted({lq["motivo"] for lq in linhas_quadro
+                                                   if lq["tendencia"] == "indefinido"})},
+        "limiar_relativo_longa": resumo([lq["limiar_longa"] for lq in linhas_quadro]),
         "depois_de_cada_estado": por_estado,
         "depois_de_cada_tipo": dict(sorted(por_tipo.items())),
         "sem_referencia_fora_da_tabela": sem_ref,
@@ -658,6 +771,21 @@ def markdown(rel) -> str:
          f"{rel['quadros']} quadros, {len(rel['divergencias'])} divergências.", ""]
     if rel["corte"]:
         L += [f"Fita cortada: {rel['corte']}.", ""]
+    cont = rel.get("estados_contagem") or {}
+    tot = sum(cont.values()) or 1
+    L += ["## Estados com a pontuação relativa ao dia", "",
+          "| estado | quadros | % |", "|---|---:|---:|"]
+    for e, n in cont.items():
+        L.append(f"| {e} | {n} | {round(100 * n / tot, 1)} |")
+    ind = rel.get("indefinido_por_motivo") or {}
+    if ind:
+        L += ["", "Indefinido por motivo: " + ", ".join(
+            f"{m} {round(100 * n / tot, 1)}%" for m, n in ind.items()) + "."]
+    lim = rel.get("limiar_relativo_longa") or {}
+    if lim.get("n"):
+        L += ["", f"Limiar de lateral da janela longa: média {lim['media_ticks']}, "
+              f"mediana {lim['mediana_ticks']} (pontos de pontuação)."]
+    L += [""]
     L += [rel["aviso"], "", "## Estado da tendência (janela longa) e o preço depois", ""]
     for h, grupos in rel["depois_de_cada_estado"].items():
         L += [f"### Depois de {h}", "", "| estado | quadros | média (passos) | mediana | subiu % | caiu % |",

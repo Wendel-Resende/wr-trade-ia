@@ -24,6 +24,11 @@ fn params() -> Params {
         trend_min_score: 20,
         trend_move_ticks: 2,
         min_bursts: 3,
+        trend_ref_pct: 0,
+        trend_ref_step_ms: 60_000,
+        trend_ref_samples: 240,
+        trend_ref_min_samples: 30,
+        trend_ref_floor: 5,
     }
 }
 
@@ -443,4 +448,130 @@ fn negocio_acima_de_u32_satoshi_conta_inteiro() {
     f.t(1_000, 0, grande, Buy);
     let q = f.l.snapshot(1_000).unwrap().unwrap();
     assert_eq!(q.rajada_aberta.map(|r| r.quantidade), Some(grande));
+}
+
+/// Fita contínua (um negócio a cada 400 ms) em que a compra domina com
+/// força `forca(i)` de 10 (3 compras e 1 venda por bloco de 4).
+fn fita_relativa(p: Params, quadros: bool, ate_ms: i64) -> (Leitor, usize) {
+    let mut l = Leitor::new(stream(), Rules::demo(TICK), p).unwrap();
+    let mut pedidos = 0;
+    let mut seq = 0u64;
+    let mut time = 1_000;
+    while time <= ate_ms {
+        seq += 1;
+        let lado = if seq % 4 == 0 { Sell } else { Buy };
+        let ticks = (seq as i64 / 4) % 40;
+        l.push(Trade {
+            stream: stream(),
+            trade_id: format!("r{seq}"),
+            seq,
+            time_ms: time,
+            received_ms: time,
+            price_micros: P0 + ticks * TICK,
+            quantity: 1 + (seq % 3),
+            aggressor: lado,
+            buy_agent: None,
+            sell_agent: None,
+            trade_type: None,
+        })
+        .unwrap();
+        if quadros {
+            l.snapshot(time).unwrap();
+            pedidos += 1;
+        }
+        time += 400;
+    }
+    (l, pedidos)
+}
+
+fn relativa() -> Params {
+    Params {
+        trend_ref_pct: 50,
+        trend_ref_step_ms: 10_000,
+        trend_ref_samples: 50,
+        trend_ref_min_samples: 5,
+        trend_ref_floor: 5,
+        ..params()
+    }
+}
+
+#[test]
+fn pontuacao_relativa_usa_o_fixo_ate_ter_amostras() {
+    let (l, _) = fita_relativa(relativa(), false, 30_000);
+    let q = l.snapshot(30_000).unwrap().unwrap();
+    for j in &q.janelas {
+        assert!((j.amostras_referencia as usize) < 5);
+        assert_eq!(j.limiar_pontuacao, 20);
+    }
+}
+
+#[test]
+fn pontuacao_relativa_segue_o_percentil_do_dia_com_piso() {
+    let (l, _) = fita_relativa(relativa(), false, 900_000);
+    let q = l.snapshot(900_000).unwrap().unwrap();
+    for (k, j) in q.janelas.iter().enumerate() {
+        assert!(j.amostras_referencia >= 5, "janela {k}");
+        let s = &l.ref_sorted[k];
+        let rank = (s.len() * 50).div_ceil(100);
+        assert_eq!(j.limiar_pontuacao, s[rank - 1].max(5), "janela {k}");
+        // a referência vem do próprio dia, não do fixo 20
+        assert!(s.iter().all(|&v| (0..=100).contains(&v)));
+    }
+    // a pontuação do quadro é comparada com o limiar relativo
+    let longa = &q.janelas[1];
+    let lateral = longa.pontuacao.unwrap().abs() < longa.limiar_pontuacao;
+    assert_eq!(longa.estado == Estado::Lateral, lateral);
+}
+
+#[test]
+fn referencia_nao_depende_de_quantos_quadros_a_tela_pede() {
+    let (a, n) = fita_relativa(relativa(), true, 400_000);
+    let (b, _) = fita_relativa(relativa(), false, 400_000);
+    assert!(n > 900);
+    assert_eq!(a.ref_fifo, b.ref_fifo);
+    let qa = serde_json::to_string(&a.snapshot(400_000).unwrap().unwrap()).unwrap();
+    let qb = serde_json::to_string(&b.snapshot(400_000).unwrap().unwrap()).unwrap();
+    assert_eq!(qa, qb);
+}
+
+#[test]
+fn fita_parada_nao_gera_amostra_e_desligado_fica_no_fixo() {
+    let mut p = relativa();
+    p.trend_ref_min_samples = 1;
+    let (mut l, _) = fita_relativa(p, false, 100_000);
+    let antes = l.ref_fifo[1].len();
+    // 10 minutos sem negócio: nenhuma marca do intervalo vira amostra
+    l.push(Trade {
+        stream: stream(),
+        trade_id: "depois".into(),
+        seq: (100_000 - 1_000) / 400 + 2,
+        time_ms: 700_000,
+        received_ms: 700_000,
+        price_micros: P0,
+        quantity: 1,
+        aggressor: Buy,
+        buy_agent: None,
+        sell_agent: None,
+        trade_type: None,
+    })
+    .unwrap();
+    assert_eq!(l.ref_fifo[1].len(), antes);
+    let (l0, _) = fita_relativa(params(), false, 400_000);
+    let q = l0.snapshot(400_000).unwrap().unwrap();
+    assert!(q.janelas.iter().all(|j| j.amostras_referencia == 0 && j.limiar_pontuacao == 20));
+}
+
+#[test]
+fn parametros_relativos_invalidos_sao_recusados() {
+    for mude in [
+        |p: &mut Params| p.trend_ref_pct = 100,
+        |p: &mut Params| p.trend_ref_step_ms = 0,
+        |p: &mut Params| p.trend_ref_min_samples = 0,
+        |p: &mut Params| p.trend_ref_samples = 2,
+        |p: &mut Params| p.trend_ref_floor = 0,
+    ] {
+        let mut p = relativa();
+        mude(&mut p);
+        assert!(Leitor::new(stream(), Rules::demo(TICK), p).is_err());
+    }
 }

@@ -336,7 +336,7 @@
     <div class="chip" id="ag-sub">—</div>
     <h3>janelas</h3>
     <table class="ag">
-      <thead><tr><th class="txt">janela</th><th>pontuação</th><th>saldo <span class="u-base">BTC</span></th>
+      <thead><tr><th class="txt">janela</th><th title="pontuação / limiar de lateral: relativo ao dia (mediana das pontuações anteriores) ou fixo enquanto o dia aquece">pontuação / limiar</th><th>saldo <span class="u-base">BTC</span></th>
         <th>desloc. <span class="u-cot">USDT</span></th><th>absorvida C/V</th><th>iniciativa C/V</th><th>varredura C/V</th></tr></thead>
       <tbody id="ag-janelas"></tbody>
     </table>
@@ -643,7 +643,9 @@ function renderAgressao(a) {
   }
   $("ag-janelas").innerHTML = (a.janelas || []).map(j => {
     const est = j.motivo ? AG_TXT[j.motivo] : AG_TXT[j.estado] || j.estado;
-    const sc = j.pontuacao === null || j.pontuacao === undefined ? "—" : j.pontuacao;
+    const lim = j.limiar_pontuacao === undefined ? "" :
+      ` / ${j.limiar_relativo ? "" : "fixo "}${j.limiar_pontuacao}`;
+    const sc = (j.pontuacao === null || j.pontuacao === undefined ? "—" : j.pontuacao) + lim;
     const cls = j.pontuacao > 0 ? "pos" : j.pontuacao < 0 ? "neg" : "";
     const desl = j.deslocamento_passos === null || j.deslocamento_passos === undefined
       ? "—" : px(j.deslocamento_passos * ATIVO.tick_micros);

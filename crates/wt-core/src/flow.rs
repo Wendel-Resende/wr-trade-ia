@@ -300,7 +300,8 @@ impl Engine {
             windows: WINDOWS_MS.map(|len| self.window(now_ms, len)),
         }))
     }
-    fn window(&self, end: i64, len: i64) -> Window {
+    /// Janela terminando em `end` com os negócios já aceitos (sem checar relógio).
+    pub(crate) fn window(&self, end: i64, len: i64) -> Window {
         let start = end - len;
         let ix = self.recent.partition_point(|p| p.time <= start);
         let prev_ix = self.recent.partition_point(|p| p.time <= start - len);
