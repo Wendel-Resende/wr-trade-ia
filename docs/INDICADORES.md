@@ -72,19 +72,54 @@ escolha os **passos** (1 a 100 000 passos de preço do ativo; no BTCUSDT,
 Teste: `cargo test -p wt-core grafico_range` e
 `cargo test -p wt-mesa range_segue_a_fita`.
 
-## Desenhos no gráfico (r48)
+## Desenhos no gráfico (r48, barra completa em r56)
 
-Na barra de ferramentas à esquerda dos candles (r54), cada botão liga um modo de marcação. **─ nível** marca um nível de preço com um clique; os outros usam dois cliques no gráfico:
+A barra à esquerda dos candles segue a das plataformas profissionais. Cada
+botão liga uma ferramenta; o número de cliques no gráfico depende dela:
 
-- **linha**: segmento entre os dois pontos.
-- **linha estendida à direita**: passa pelos dois pontos e segue até a borda direita com a mesma inclinação (preço por tempo).
-- **zona**: retângulo entre os dois pontos, para marcar uma faixa de preço num trecho de tempo.
+| Botão | Ferramenta | Cliques |
+|---|---|---|
+| ↖ | cursor: rola e dá zoom; clique num desenho seleciona, arrastar move | — |
+| ∩ | ímã: o ponto gruda na máxima, mínima, abertura ou fechamento da vela daquele instante | liga/desliga |
+| ─ | nível de preço (com aviso de cruzamento) | 1 |
+| ╱ | segmento de reta | 2 |
+| ↗ | linha estendida à direita, mesma inclinação até a borda | 2 |
+| │ | linha vertical | 1 |
+| ▭ | zona de preço e tempo (retângulo) | 2 |
+| ◯ | elipse | 2 |
+| T | texto (escrito no campo acima do gráfico) | 1 |
+| ▲ ▼ | setas para cima e para baixo | 1 |
+| F% | Fibonacci de preço: 0% no ponto final, 100% no inicial; linhas até a borda | 2 |
+| Fp | projeção de Fibonacci: sai do 3º ponto (C) com a distância do 1º ao 2º (A a B) | 3 |
+| ⫽ | canal: reta pelos dois primeiros pontos e paralela pelo terceiro | 3 |
+| R | regressão linear dos fechamentos das velas entre os dois instantes | 2 |
+| σ | canal de desvio padrão: a regressão ± 2 desvios dos fechamentos | 2 |
+| Ψ | pitchfork: mediana do 1º ponto pelo meio do 2º e 3º, com paralelas | 3 |
 
-Cada ponto vira tempo (ms) e preço no passo do ativo. Clique fora da área útil não marca nada. Com um modo ligado, o clique não arrasta o gráfico; a roda continua dando zoom.
+- Depois de cada desenho a barra volta ao cursor, com o desenho novo
+  selecionado (em amarelo). **manter ferramenta** deixa a ferramenta ligada.
+- **Delete** apaga o selecionado; **Esc** cancela o que está em andamento e
+  volta ao cursor (sem cancelar ordem simulada). Com um texto selecionado,
+  mudar o campo de texto edita ele.
+- Níveis do Fibonacci: menu **Ferramentas › Fibonacci**. Padrão do preço 0;
+  38,2; 50; 61,8; 100 e da projeção 0; 38,2; 50; 61,8; 100; 161,8. Até 12
+  níveis entre −500 e 1000. O texto da linha fica à direita, à esquerda ou
+  escondido; **padrão** volta ao de fábrica.
+- Regressão e desvio usam só as velas do período escolhido que caem entre os
+  dois instantes; sem vela no trecho, aparece só a guia tracejada com o aviso.
 
-Os desenhos ficam guardados por ativo no armazenamento local da mesa (até 30). A lista ao lado da caixa mostra cada um; clique para remover, ou use **⌫** na barra. **↖** volta ao cursor normal. Trocar de ativo carrega os desenhos daquele ativo.
+Cada ponto vira tempo (ms) e preço no passo do ativo. Clique fora da área útil
+não marca nada. Com uma ferramenta ligada, o clique não rola o gráfico; a roda
+continua dando zoom.
 
-São só desenho na tela: não viram ordem, não viram alerta e não entram no backtest nem no MCP.
+Os desenhos ficam guardados por ativo no armazenamento local da mesa (até
+60), conferidos campo a campo ao carregar. A lista acima do gráfico mostra cada
+um; clique para remover, ou use **⌫** na barra para apagar todos. Trocar de
+ativo carrega os desenhos daquele ativo.
+
+São só desenho na tela: não viram ordem, não viram alerta e não entram no
+backtest nem no MCP. Fibonacci, canais e regressão descrevem o que já
+aconteceu; não são previsão.
 
 ## Saldo de agressão acumulado (r50)
 
