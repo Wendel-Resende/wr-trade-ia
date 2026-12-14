@@ -71,3 +71,17 @@ escolha os **passos** (1 a 100 000 passos de preço do ativo; no BTCUSDT,
 
 Teste: `cargo test -p wt-core grafico_range` e
 `cargo test -p wt-mesa range_segue_a_fita`.
+
+## Desenhos no gráfico (r48)
+
+Na seção de candles, a caixa **desenho** liga um modo de marcação com dois cliques no gráfico:
+
+- **linha**: segmento entre os dois pontos.
+- **linha estendida à direita**: passa pelos dois pontos e segue até a borda direita com a mesma inclinação (preço por tempo).
+- **zona**: retângulo entre os dois pontos, para marcar uma faixa de preço num trecho de tempo.
+
+Cada ponto vira tempo (ms) e preço no passo do ativo. Clique fora da área útil não marca nada. Com um modo ligado, o clique não arrasta o gráfico; a roda continua dando zoom.
+
+Os desenhos ficam guardados por ativo no armazenamento local da mesa (até 30). A lista ao lado da caixa mostra cada um; clique para remover, ou use **limpar desenhos**. Trocar de ativo carrega os desenhos daquele ativo.
+
+São só desenho na tela: não viram ordem, não viram alerta e não entram no backtest nem no MCP.

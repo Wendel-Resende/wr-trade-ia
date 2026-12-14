@@ -77,7 +77,7 @@ Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
   limites; com o som ligado, um aviso curto.
 - **Detalhe:** `docs/ALERTAS-FLUXO.md`.
 
-### Candles, indicadores e níveis de preço
+### Candles, indicadores, níveis e desenhos
 - **Onde:** visão **gráficos**.
 - **Conferir:**
   - **Indicadores:** MME, MMA, Bollinger e bandas da VWAP pelo menu
@@ -87,6 +87,9 @@ Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
   - **Níveis de preço:** digite um preço e clique em **+ nível**. A linha
     aparece no gráfico, fica guardada por ativo neste computador e avisa
     quando o preço cruza.
+  - **Desenhos:** escolha linha, linha estendida ou zona na caixa
+    **desenho** e clique dois pontos no gráfico. Ficam guardados por ativo;
+    clique na lista para remover.
   - **Candles de range:** no painel de baixo, marque **ligar** e escolha
     os passos. Cada vela fecha quando o preço anda esse tanto, com o saldo
     de agressão da vela embaixo.

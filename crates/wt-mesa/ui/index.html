@@ -196,6 +196,8 @@
   .niveis { font-size: 11px; margin: 2px 0 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .niveis input { width: 140px; }
   .niveis .nv { border: 1px solid #d29922; color: #d29922; padding: 0 4px; border-radius: 3px; cursor: pointer; }
+  .niveis .dz { border: 1px solid #c678dd; color: #c678dd; padding: 0 4px; border-radius: 3px; cursor: pointer; }
+  #ch-candles.desenhando svg { cursor: crosshair; }
   .nota-nivel { color: #d29922; }
   .fita-filtro { font-size: 11px; margin: 2px 0 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .fita-filtro input { width: 70px; }
@@ -422,6 +424,17 @@
         <span id="niveis-lista"></span>
         <span id="niveis-nota" class="nota-nivel"></span>
       </div>
+      <div class="niveis">
+        desenho <select id="sel-desenho">
+          <option value="">nenhum</option>
+          <option value="linha">linha (2 cliques)</option>
+          <option value="raio">linha estendida à direita</option>
+          <option value="zona">zona de preço e tempo</option>
+        </select>
+        <button id="btn-desenhos-limpar">limpar desenhos</button>
+        <span id="desenhos-lista"></span>
+        <span id="desenhos-nota" class="nota-nivel"></span>
+      </div>
       <div class="chart" id="ch-candles"></div>
     </section>
     <section id="sec-volliq">
@@ -556,6 +569,7 @@ function aplicarAtivo(a) {
   const trocou = ATIVO.simbolo !== a.simbolo;
   ATIVO = a;
   if (trocou && typeof carregarNiveis === "function" && typeof localStorage !== "undefined") carregarNiveis();
+  if (trocou && typeof carregarDesenhos === "function" && typeof localStorage !== "undefined") carregarDesenhos();
   // filtro da fita em quantidade da base: o núcleo zera ao trocar de ativo
   if (trocou && document.getElementById) {
     for (const id of ["inp-fita-min", "inp-fita-realce"]) {
@@ -1603,6 +1617,144 @@ document.addEventListener("DOMContentLoaded", () => {
   carregarNiveis();
 });
 
+// ---- desenhos no gráfico de candles (r48): linhas, linhas estendidas e
+// zonas, marcadas com dois cliques. Só desenho na tela, guardado por ativo
+// no armazenamento local; não é ordem, não é sinal, não alimenta nada.
+let DESENHOS = [];        // {tipo, a:{t,p}, b:{t,p}} com t em ms e p em micros
+let desenhoModo = "";     // "", "linha", "raio", "zona"
+let desenhoPonto = null;  // primeiro clique, à espera do segundo
+let ESCALA_C = null;      // escala do último desenho dos candles
+const DESENHOS_MAX = 30;
+const TIPOS_DESENHO = ["linha", "raio", "zona"];
+const chaveDesenhos = () => `wt-desenhos-${ATIVO.simbolo}`;
+function desenhoValido(d) {
+  if (!d || !TIPOS_DESENHO.includes(d.tipo)) return false;
+  const ok = (q) => q && Number.isSafeInteger(q.t) && q.t >= 0 &&
+                    Number.isSafeInteger(q.p) && q.p > 0;
+  return ok(d.a) && ok(d.b) && !(d.a.t === d.b.t && d.a.p === d.b.p);
+}
+function carregarDesenhos() {
+  const v = lerJson(chaveDesenhos(), []);
+  DESENHOS = Array.isArray(v) ? v.filter(desenhoValido).slice(-DESENHOS_MAX) : [];
+  desenhoPonto = null;
+  desenharListaDesenhos();
+}
+function guardarDesenhos() {
+  guardarJson(chaveDesenhos(), DESENHOS);
+  desenharListaDesenhos();
+}
+// ponto da tela (coordenadas do viewBox) → tempo e preço no passo do ativo;
+// null fora da área útil
+function pontoDaTela(esc, x, y) {
+  if (!esc) return null;
+  const { W, H, PL, PR, PT, PB, t0, t1, lo, hi } = esc;
+  if (x < PL || x > W - PR || y < PT || y > H - PB) return null;
+  const t = Math.round(t0 + (x - PL) / (W - PL - PR) * (t1 - t0));
+  const bruto = hi - (y - PT) / (H - PT - PB) * (hi - lo);
+  const tick = ATIVO.tick_micros || 1;
+  const p = Math.round(bruto / tick) * tick;
+  return p > 0 ? { t, p } : null;
+}
+// clique no gráfico com um modo ligado: 1º clique guarda o ponto, 2º cria
+function cliqueDesenho(q) {
+  if (!desenhoModo || !q) return null;
+  if (!desenhoPonto) {
+    desenhoPonto = q;
+    notaDesenho("primeiro ponto em " + px(q.p) + " às " + fmtH(q.t) + "; clique o segundo");
+    return null;
+  }
+  const d = { tipo: desenhoModo, a: desenhoPonto, b: q };
+  desenhoPonto = null;
+  if (!desenhoValido(d)) { notaDesenho("os dois pontos são iguais; nada criado"); return null; }
+  DESENHOS = [...DESENHOS, d].slice(-DESENHOS_MAX);
+  guardarDesenhos();
+  notaDesenho("");
+  return d;
+}
+function removerDesenho(i) {
+  DESENHOS = DESENHOS.filter((_, k) => k !== i);
+  guardarDesenhos();
+}
+function notaDesenho(t) {
+  const el = document.getElementById("desenhos-nota");
+  if (el) el.textContent = t;
+}
+const NOME_DESENHO = { linha: "linha", raio: "linha estendida", zona: "zona" };
+function desenharListaDesenhos() {
+  const el = document.getElementById("desenhos-lista");
+  if (!el) return;
+  el.replaceChildren();
+  DESENHOS.forEach((d, i) => {
+    const b = document.createElement("span");
+    b.className = "dz";
+    b.title = "clique para remover";
+    b.textContent = `${NOME_DESENHO[d.tipo]} ${px(d.a.p)}→${px(d.b.p)} ×`;
+    b.onclick = () => removerDesenho(i);
+    el.appendChild(b);
+  });
+}
+// SVG dos desenhos na escala atual; a linha estendida segue até a borda
+// direita pela mesma inclinação (tempo × preço), sem inventar dado
+function desenhosSvg(X, Y, t1) {
+  let s = "";
+  const all = desenhoPonto ? [...DESENHOS, { tipo: "ponto", a: desenhoPonto }] : DESENHOS;
+  for (const d of all) {
+    if (d.tipo === "ponto") {
+      s += `<circle cx='${X(d.a.t).toFixed(1)}' cy='${Y(d.a.p).toFixed(1)}' r='4' fill='none' stroke='#c678dd'/>`;
+      continue;
+    }
+    const xa = X(d.a.t), ya = Y(d.a.p), xb = X(d.b.t), yb = Y(d.b.p);
+    if (d.tipo === "zona") {
+      const x = Math.min(xa, xb), y = Math.min(ya, yb);
+      s += `<rect x='${x.toFixed(1)}' y='${y.toFixed(1)}' width='${Math.max(1, Math.abs(xb - xa)).toFixed(1)}' ` +
+           `height='${Math.max(1, Math.abs(yb - ya)).toFixed(1)}' fill='#c678dd' fill-opacity='0.12' stroke='#c678dd' stroke-width='1'/>`;
+      continue;
+    }
+    let ex = xb, ey = yb;
+    if (d.tipo === "raio" && d.a.t !== d.b.t) {
+      const [p, q] = d.a.t < d.b.t ? [d.a, d.b] : [d.b, d.a];
+      const fim = Math.max(t1, q.t);
+      const pf = q.p + (q.p - p.p) * (fim - q.t) / (q.t - p.t);
+      s += `<line x1='${X(p.t).toFixed(1)}' y1='${Y(p.p).toFixed(1)}' x2='${X(fim).toFixed(1)}' y2='${Y(pf).toFixed(1)}' stroke='#c678dd' stroke-width='1.4'/>`;
+      continue;
+    }
+    s += `<line x1='${xa.toFixed(1)}' y1='${ya.toFixed(1)}' x2='${ex.toFixed(1)}' y2='${ey.toFixed(1)}' stroke='#c678dd' stroke-width='1.4'/>`;
+  }
+  return s;
+}
+function coordViewBox(svg, ev) {
+  const r = svg.getBoundingClientRect();
+  const vb = svg.viewBox && svg.viewBox.baseVal;
+  if (!r.width || !r.height || !vb) return null;
+  return { x: (ev.clientX - r.left) / r.width * vb.width, y: (ev.clientY - r.top) / r.height * vb.height };
+}
+document.addEventListener("DOMContentLoaded", () => {
+  const sel = document.getElementById("sel-desenho");
+  const box = document.getElementById("ch-candles");
+  if (!sel || !box) return;
+  sel.addEventListener("change", () => {
+    desenhoModo = sel.value;
+    desenhoPonto = null;
+    box.classList.toggle("desenhando", !!desenhoModo);
+    notaDesenho(desenhoModo ? "clique o primeiro ponto no gráfico" : "");
+    if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
+  });
+  box.addEventListener("click", (ev) => {
+    if (!desenhoModo) return;
+    const svg = box.querySelector("svg");
+    const c = svg && coordViewBox(svg, ev);
+    const q = c && pontoDaTela(ESCALA_C, c.x, c.y);
+    if (!q) { notaDesenho("clique dentro da área do gráfico"); return; }
+    cliqueDesenho(q);
+    if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
+  });
+  document.getElementById("btn-desenhos-limpar").addEventListener("click", () => {
+    DESENHOS = []; desenhoPonto = null; guardarDesenhos(); notaDesenho("");
+    if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
+  });
+  carregarDesenhos();
+});
+
 function renderCandles(m, tr) {
   const box = $("ch-candles");
   const vel = m.velas || [];
@@ -1660,6 +1812,8 @@ function renderCandles(m, tr) {
   }
   plot += btExecSvg(X, Y, t0, t1);
   plot += niveisSvg(PL, W - PR, Y, lo, hi);
+  plot += desenhosSvg(X, Y, t1);
+  ESCALA_C = { W, H, PL, PR, PT, PB, t0, t1, lo, hi };
   s += plot + `</g>`;
   s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
        `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial` +
@@ -2120,6 +2274,7 @@ function ligarNavegacao(id, W, PL, PR) {
   }, { passive: false });
   let arrasto = null;
   box.addEventListener("mousedown", (ev) => {
+    if (id === "ch-candles" && desenhoModo) return; // desenhando: clique não arrasta
     const v = trechoAtual(e_ultimo);
     if (!v) return; // sem dados: arrasto protegido
     const r0 = box.getBoundingClientRect();
