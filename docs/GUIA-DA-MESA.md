@@ -97,6 +97,16 @@ Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
     de agressão da vela embaixo.
 - **Detalhe:** `docs/INDICADORES.md`.
 
+### Atalhos de teclado
+- **Onde:** botão **atalhos (?)** ou a tecla **?** abre a lista.
+- **Teclas:** **1** a **7** trocam a visão (tabelas, gráficos, operação,
+  footprint, DOM, repouso, backtest); **Espaço** pausa ou retoma o replay;
+  **.** avança um evento; **+** e **-** dão zoom; **F** volta ao mais
+  recente; **E** exporta CSV; **Esc** fecha a lista.
+- **Conferir:** com o cursor numa caixa de texto, nenhum atalho age. Com os
+  atalhos do simulador ligados e o DOM visível, **C**, **V**, **Z** e **Esc**
+  continuam sendo do simulador e só propõem ordem simulada.
+
 ### Exportar em CSV
 - **Onde:** botão **exportar CSV** na barra de cima.
 - **Conferir:** a nota ao lado mostra quantos negócios, velas e preços saíram

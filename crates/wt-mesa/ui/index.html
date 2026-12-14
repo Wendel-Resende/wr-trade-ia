@@ -132,6 +132,10 @@
   .linha2.graficos #sec-range { grid-column: 1 / -1; min-height: 280px; }
   .linha2.operacao #sec-range { display: none; }
   .linha2.graficos #sec-cvd { grid-column: 1 / -1; }
+  #ajuda-atalhos { position: fixed; top: 60px; right: 20px; z-index: 50; background: #10151d; border: 1px solid #233041;
+                   padding: 10px 14px; border-radius: 6px; max-width: 460px; font-size: 12px; }
+  #ajuda-atalhos td { padding: 2px 8px; }
+  #ajuda-atalhos kbd { border: 1px solid #7a8699; border-radius: 3px; padding: 0 4px; }
   .linha2.operacao #sec-cvd { display: none; }
   #sec-range .ctl-range { font-size: 12px; margin-bottom: 4px; }
   #sec-range .ctl-range input[type=number] { width: 70px; }
@@ -296,6 +300,7 @@
   <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações">voltar ao mais recente</button>
   <button id="btn-exportar" title="grava em CSV os negócios, as velas do período na tela e o volume por preço já processados, numa pasta exportacoes dentro da pasta da sessão">exportar CSV</button>
   <span id="exportar-nota" class="chip" style="display:none"></span>
+  <button id="btn-ajuda" title="lista dos atalhos de teclado da mesa">atalhos (?)</button>
   <details id="det-ind" class="chip">
     <summary title="médias, Bollinger e bandas da VWAP sobre os candles; descrevem o que já aconteceu, não são previsão">indicadores</summary>
     <div class="layout-menu">
@@ -559,6 +564,12 @@
   </section>
 </main>
 <div id="tooltip-celula"></div>
+<div id="ajuda-atalhos" style="display:none" role="dialog" aria-label="atalhos de teclado">
+  <h2>atalhos de teclado</h2>
+  <table id="ajuda-tabela"></table>
+  <p>Não valem com o cursor numa caixa de texto. C, V, Z e Esc só agem no simulador quando "atalhos do simulador" está marcado e o DOM está visível; nunca enviam ordem real.</p>
+  <button id="btn-ajuda-fechar">fechar (Esc)</button>
+</div>
 <div class="aviso" id="aviso">
   Dados gravados (replay): processamento sequencial pela gravação, sem evento
   futuro. Preço em <span class="u-cot">USDT</span>, quantidade em <span class="u-base">BTC</span> (satoshi na origem). Idade e estado
@@ -2621,6 +2632,67 @@ async function carregarPasta(p) {
   }
 }
 $("btn-carregar").onclick = () => carregarPasta($("inp-pasta").value);
+// ---- r51: atalhos de navegação da mesa (só tela e replay; nada vira
+// ordem). Os do simulador (C/V/Z/Esc) têm prioridade quando ligados.
+const ATALHOS_MESA = [
+  ["1", "visao:tabelas", "tabelas"],
+  ["2", "visao:graficos", "gráficos"],
+  ["3", "visao:operacao", "operação (gráficos + DOM)"],
+  ["4", "visao:footprint", "footprint"],
+  ["5", "visao:dom", "DOM"],
+  ["6", "visao:repouso", "repouso"],
+  ["7", "visao:bt", "backtest"],
+  [" ", "pausa", "pausar ou retomar o replay"],
+  [".", "passo", "um evento (pausado)"],
+  ["+", "zoom+", "aproximar os gráficos"],
+  ["-", "zoom-", "afastar os gráficos"],
+  ["f", "fim", "voltar ao mais recente"],
+  ["e", "exportar", "exportar CSV"],
+  ["?", "ajuda", "mostrar ou esconder esta lista"],
+];
+const NOME_TECLA = { " ": "Espaço" };
+function atalhoMesa(ev, simAtivo, ajudaAberta) {
+  if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat) return null;
+  const alvo = ev.target && ev.target.tagName;
+  if (alvo === "INPUT" || alvo === "SELECT" || alvo === "TEXTAREA" || alvo === "BUTTON") return null;
+  const k = ev.key === "=" ? "+" : (ev.key || "").length === 1 ? ev.key.toLowerCase() : ev.key;
+  if (k === "Escape") return ajudaAberta ? "ajuda" : null;
+  if (simAtivo && (k === "c" || k === "v" || k === "z")) return null;
+  const a = ATALHOS_MESA.find(x => x[0] === k);
+  return a ? a[1] : null;
+}
+function mostrarAjuda(abrir) {
+  const el = $("ajuda-atalhos");
+  const ab = abrir == null ? el.style.display === "none" : abrir;
+  if (ab && !$("ajuda-tabela").innerHTML) {
+    $("ajuda-tabela").innerHTML = ATALHOS_MESA.map(([k, , d]) =>
+      `<tr><td><kbd>${esc(NOME_TECLA[k] || k.toUpperCase())}</kbd></td><td>${esc(d)}</td></tr>`).join("") +
+      `<tr><td><kbd>C</kbd> <kbd>V</kbd> <kbd>Z</kbd> <kbd>Esc</kbd></td><td>simulador: propor compra, venda, zerar, cancelar</td></tr>`;
+  }
+  el.style.display = ab ? "" : "none";
+  return ab;
+}
+function executarAtalho(acao) {
+  if (acao.startsWith("visao:")) { setVisao(acao.slice(6)); return; }
+  if (acao === "pausa") { invoke(e_ultimo && e_ultimo.pausado ? "mesa_retomar" : "mesa_pausar"); return; }
+  if (acao === "passo") { invoke("mesa_passo"); return; }
+  if (acao === "zoom+") { zoomPor(0.5); return; }
+  if (acao === "zoom-") { zoomPor(2); return; }
+  if (acao === "fim") { irAoFim(); return; }
+  if (acao === "exportar") { exportarCsv(); return; }
+  if (acao === "ajuda") mostrarAjuda();
+}
+document.addEventListener("keydown", (ev) => {
+  const chk = document.getElementById("chk-sim-atalhos");
+  const simAtivo = !!(chk && chk.checked && vendoDom());
+  const acao = atalhoMesa(ev, simAtivo, $("ajuda-atalhos").style.display !== "none");
+  if (!acao) return;
+  ev.preventDefault();
+  if (acao === "ajuda" && ev.key === "Escape") ev.stopImmediatePropagation();
+  executarAtalho(acao);
+}, true);
+$("btn-ajuda").onclick = () => mostrarAjuda();
+$("btn-ajuda-fechar").onclick = () => mostrarAjuda(false);
 $("btn-pausar").onclick = () => invoke("mesa_pausar");
 $("btn-retomar").onclick = () => invoke("mesa_retomar");
 $("btn-passo").onclick = () => invoke("mesa_passo");
