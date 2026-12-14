@@ -14,8 +14,8 @@
   body { background: var(--bg); color: var(--txt);
          font: 13px/1.4 Consolas, "Cascadia Mono", "Segoe UI", monospace;
          display: flex; flex-direction: column; overflow: hidden; }
-  header { padding: 8px 14px; border-bottom: 1px solid var(--line);
-           display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+  header { padding: 5px 14px; border-bottom: 1px solid var(--line);
+           display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center;
            background: var(--panel); }
   header h1 { font-size: 14px; letter-spacing: .4px; color: var(--txt); }
   .chip { color: var(--dim); font-size: 12px; }
@@ -27,7 +27,7 @@
   .badge.final { background: var(--panel); color: var(--dim); border: 1px solid var(--line); }
   .foot th.aberta { color: var(--amber); }
   /* r25: Super DOM com fluxo (só leitura) */
-  .dom-wrap { overflow: auto; max-height: 70vh; }
+  .dom-wrap { overflow: auto; }
   .bt-form { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 12px; margin: 6px 0; }
   .bt-form input[type=number] { width: 76px; }
   .bt-cards { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
@@ -75,8 +75,8 @@
     background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
     padding: 6px 10px; font-size: 12px; color: var(--txt); white-space: pre;
     box-shadow: 0 4px 14px rgba(0,0,0,.5); }
-  .toolbar { padding: 6px 14px; border-bottom: 1px solid var(--line);
-             display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  .toolbar { padding: 4px 14px; border-bottom: 1px solid var(--line); position: relative; z-index: 25;
+             display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center;
              background: var(--panel2); }
   .toolbar select { background: var(--panel); color: var(--txt);
              border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
@@ -84,77 +84,84 @@
                      border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px;
                      font: inherit; }
   button, select { background: var(--panel); color: var(--txt); border: 1px solid var(--line);
-                   border-radius: 4px; padding: 4px 12px; cursor: pointer; font: inherit; }
+                   border-radius: 4px; padding: 3px 9px; cursor: pointer; font: inherit; }
+  .toolbar .sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
+  #inp-pasta { flex: 0 1 260px; min-width: 120px; }
+  header { position: relative; z-index: 26; }
   button:hover { border-color: var(--blue); }
   button.primary { border-color: var(--green); color: var(--green); }
   button.warn { border-color: var(--amber); color: var(--amber); }
-  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr 1.15fr 0.85fr; /* livro, fita, agressão, alertas */
-         grid-template-rows: minmax(0, 1fr) minmax(0, 360px);
-         gap: 1px; background: var(--line); overflow: auto; }
-  .linha2 { grid-column: 1 / -1; display: grid; grid-template-columns: 1.2fr 1fr;
-            gap: 1px; background: var(--line); overflow: hidden; min-height: 0; }
-  .linha2.graficos { grid-template-columns: 1.5fr 1fr 1fr; }
-  .linha2 > section { background: var(--panel2); overflow: auto; padding: 6px 10px;
-                      min-height: 0; }
-  .chart { width: 100%; height: calc(100% - 24px); min-height: 240px; }
-  .chart svg { display: block; width: 100%; height: 100%; }
+  /* r54: área de telas; cada painel é uma janela que se move e redimensiona */
+  main { flex: 1; min-height: 0; position: relative; overflow: hidden; background: var(--bg); }
+  .janela { position: absolute; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+            background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .janela.movendo { box-shadow: 0 6px 22px rgba(0,0,0,.6); border-color: var(--blue); opacity: .96; }
+  .janela.frente { border-color: #2b3a4d; }
+  .jan-barra { flex: none; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px 0 10px;
+               background: #141b25; border-bottom: 1px solid var(--line); cursor: grab; user-select: none; }
+  .janela.movendo .jan-barra { cursor: grabbing; }
+  .jan-abas { flex: 1; min-width: 0; display: flex; gap: 2px; overflow: hidden; align-self: stretch; align-items: flex-end; }
+  .jan-aba { flex: 0 1 auto; min-width: 40px; max-width: 200px; height: 22px; padding: 0 8px; border-radius: 4px 4px 0 0;
+             border: 1px solid transparent; border-bottom: none; background: transparent; color: var(--dim);
+             font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  .jan-aba.ativa { background: var(--panel2); color: var(--txt); border-color: var(--line); font-weight: 600; }
+  .jan-aba .x { margin-left: 6px; color: var(--dim); visibility: hidden; }
+  .jan-aba:hover .x { visibility: visible; } .jan-aba .x:hover { color: var(--red); }
+  .jan-barra.alvo { background: #1b2a3d; outline: 1px dashed var(--blue); }
+  #menu-aba { position: fixed; z-index: 60; display: none; background: var(--panel); border: 1px solid var(--line);
+              border-radius: 6px; padding: 4px; min-width: 230px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
+  #menu-aba button { display: block; width: 100%; text-align: left; border: none; padding: 4px 10px; }
+  #menu-aba button:hover { background: #1b2a3d; }
+  #menu-aba .dica { color: var(--dim); font-size: 11px; padding: 2px 10px; }
+  #painel.solta { outline: 2px dashed var(--blue); outline-offset: -4px; }
+  .jan-barra button { padding: 0 7px; height: 20px; line-height: 18px; font-size: 12px; color: var(--dim); border-color: transparent; background: transparent; }
+  .jan-barra button:hover { color: var(--txt); border-color: var(--line); }
+  .jan-corpo { flex: 1; min-height: 0; overflow: auto; }
+  .jan-corpo.graf { display: flex; flex-direction: column; overflow: hidden; }
+  .jan-corpo > h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: none;
+                    font-size: 11px; letter-spacing: 0; margin: 2px 0 4px; }
+  .jan-corpo .dom-wrap, .jan-corpo .foot-grid, .jan-corpo ul.alertas { max-height: none; }
+  .alca { position: absolute; z-index: 5; }
+  .alca[data-dir=n] { top: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+  .alca[data-dir=s] { bottom: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+  .alca[data-dir=e] { right: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+  .alca[data-dir=w] { left: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+  .alca[data-dir=ne] { top: -3px; right: -3px; width: 12px; height: 12px; cursor: nesw-resize; }
+  .alca[data-dir=sw] { bottom: -3px; left: -3px; width: 12px; height: 12px; cursor: nesw-resize; }
+  .alca[data-dir=nw] { top: -3px; left: -3px; width: 12px; height: 12px; cursor: nwse-resize; }
+  .alca[data-dir=se] { bottom: -3px; right: -3px; width: 14px; height: 14px; cursor: nwse-resize;
+    background: linear-gradient(135deg, transparent 55%, #3a4a5e 55%, #3a4a5e 65%, transparent 65%, transparent 75%, #3a4a5e 75%, #3a4a5e 85%, transparent 85%); }
+  #barra-telas { display: flex; align-items: flex-end; gap: 4px; padding: 4px 10px 0; background: var(--panel2);
+                 border-bottom: 1px solid var(--line); position: relative; z-index: 20; }
+  #abas { display: flex; gap: 2px; flex-wrap: wrap; min-width: 0; }
+  .aba { border-radius: 5px 5px 0 0; border-bottom: none; padding: 4px 12px; color: var(--dim); background: var(--bg); }
+  .aba.ativa { color: var(--txt); background: var(--panel); border-color: var(--blue); font-weight: 600; }
+  .aba .n { color: var(--dim); font-size: 10px; margin-right: 5px; }
+  .aba .fechar { margin-left: 8px; color: var(--dim); }
+  .aba .fechar:hover { color: var(--red); }
+  .aba input { width: 130px; flex: none; padding: 0 4px; }
+  #barra-telas .esp { flex: 1; }
+  #barra-telas > button, #barra-telas > details { margin-bottom: 4px; }
+  .chart { flex: 1 1 auto; min-height: 120px; position: relative; overflow: hidden; }
+  .chart svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
   .empty { display: grid; place-content: center; height: 100%; color: var(--dim);
            text-align: center; padding: 10px; }
-  @media (max-width: 1100px) {
-    /* janela estreita: controles fixos fora do main; o conteúdo rola
-       para os gráficos manterem altura legível (nada cortado) */
-    main { grid-template-columns: 1fr; overflow: auto;
-           grid-template-rows: minmax(240px, 320px) minmax(200px, 260px) minmax(260px, 340px) auto; }
-    /* empilhamento com ALTURA FIXA por painel: o grid de main não
-       garante a altura da linha dos gráficos em janela estreita */
-    .linha2 { display: block; }
-    .linha2 > section { height: 300px; margin-bottom: 1px; }
-    /* trilha auto de main colapsa a 0 quando as outras trilhas já
-       consomem a altura; o mínimo força a linha a existir e rolar */
-    #linha2-graficos { min-height: 902px; }
-    /* visão estreita: rótulos legíveis e títulos sem corte — o título
-       da fita flui (não fica preso em 24 px de altura) e o cabeçalho
-       da tabela gruda no topo da seção ao rolar */
-    .chip { font-size: 13px; }
-    .badge { font-size: 13px; }
-    #sec-fita h2 { position: relative; height: auto; min-height: 0;
-                   line-height: 1.3; padding: 4px 0; }
-    #sec-fita thead th { top: 0; }
-  }
-  /* footprint: estilo GLOBAL (fora do @media estreito): largura toda,
-     preço e tempo fixos na rolagem, C/V distinguíveis sem cor */
-  #sec-foot { grid-column: 1 / -1; min-height: 340px; padding: 8px 12px; }
-  /* r29: mesa de operação (candles + Super DOM na segunda linha) e layouts */
-  main.operacao { grid-template-rows: minmax(0, 0.7fr) minmax(0, 1.6fr); }
-  .linha2.graficos.operacao { grid-template-columns: 1.7fr 1fr; }
-  .linha2.operacao #sec-volliq, .linha2.operacao #sec-perfil { display: none; }
-  /* r47: candles de range em linha própria, largura toda */
-  .linha2.graficos #sec-range { grid-column: 1 / -1; min-height: 280px; }
-  .linha2.operacao #sec-range { display: none; }
-  .linha2.graficos #sec-cvd { grid-column: 1 / -1; }
   #ajuda-atalhos { position: fixed; top: 60px; right: 20px; z-index: 50; background: #10151d; border: 1px solid #233041;
                    padding: 10px 14px; border-radius: 6px; max-width: 460px; font-size: 12px; }
   #ajuda-atalhos td { padding: 2px 8px; }
   #ajuda-atalhos kbd { border: 1px solid #7a8699; border-radius: 3px; padding: 0 4px; }
-  .linha2.operacao #sec-cvd { display: none; }
   #sec-range .ctl-range { font-size: 12px; margin-bottom: 4px; }
   #sec-range .ctl-range input[type=number] { width: 70px; }
-  .linha2.operacao #sec-dom { grid-column: auto; } /* ao lado dos candles, não embaixo */
-  .linha2.operacao .dom-wrap { max-height: calc(100% - 70px); }
-  #det-layout { position: relative; }
-  #det-layout summary { cursor: pointer; }
-  #det-layout .layout-menu { position: absolute; z-index: 30; top: 22px; left: 0; width: 360px;
+  details.menu { position: relative; }
+  details.menu summary { cursor: pointer; }
+  details.menu .layout-menu { position: absolute; z-index: 30; top: 22px; left: 0; width: 360px;
     background: var(--panel); border: 1px solid var(--line); padding: 8px; display: grid; gap: 6px; }
+  details.menu.direita .layout-menu { left: auto; right: 0; }
   #det-layout .layout-menu label { margin-right: 8px; }
-  #det-ind { position: relative; }
-  #det-ind summary { cursor: pointer; }
-  #det-ind .layout-menu { position: absolute; z-index: 30; top: 22px; left: 0; width: 380px;
-    background: var(--panel); border: 1px solid var(--line); padding: 8px; display: grid; gap: 6px; }
+  #det-ind .layout-menu { width: 380px; }
   #det-ind input[type=number] { width: 52px; }
-  /* visões de largura inteira na segunda linha (não espremer numa coluna) */
-  #sec-dom, #sec-repouso, #sec-bt { grid-column: 1 / -1; }
   #sec-foot h2 { font-size: 13px; color: var(--dim); margin: 4px 0 8px; }
-  .foot-grid { overflow: auto; max-height: 56vh; }
+  .foot-grid { overflow: auto; }
   table.foot { border-collapse: separate; border-spacing: 0; font-size: 12px; }
   table.foot th, table.foot td { border: 1px solid var(--line); padding: 3px 8px;
     text-align: right; white-space: nowrap; }
@@ -204,6 +211,12 @@
   .niveis .nv { border: 1px solid #d29922; color: #d29922; padding: 0 4px; border-radius: 3px; cursor: pointer; }
   .niveis .dz { border: 1px solid #ff79c6; color: #ff79c6; padding: 0 4px; border-radius: 3px; cursor: pointer; }
   #ch-candles.desenhando svg { cursor: crosshair; }
+  .graf-linha { flex: 1 1 auto; min-height: 0; display: flex; gap: 4px; }
+  .graf-linha .chart { flex: 1 1 auto; min-width: 0; }
+  .ferramentas { flex: none; display: flex; flex-direction: column; gap: 3px; padding-top: 4px; }
+  .ferramentas button { width: 28px; height: 26px; padding: 0; font-size: 14px; color: var(--dim); }
+  .ferramentas button.on { color: #ff79c6; border-color: #ff79c6; background: #2a1624; }
+  .ferramentas .sep { height: 1px; background: var(--line); margin: 3px 2px; }
   .nota-nivel { color: #d29922; }
   .fita-filtro { font-size: 11px; margin: 2px 0 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .fita-filtro input { width: 70px; }
@@ -225,7 +238,7 @@
   .ag-nota { color: var(--dim); font-size: 11px; margin-top: 6px; }
   /* r26: alertas de fluxo */
   #alerta-chip.novo { color: var(--amber); font-weight: 700; }
-  ul.alertas { list-style: none; padding: 0; max-height: 220px; overflow: auto; font-size: 12px; }
+  ul.alertas { list-style: none; padding: 0; overflow: auto; font-size: 12px; }
   ul.alertas li { padding: 2px 4px; border-bottom: 1px solid var(--line); }
   ul.alertas li.compra b { color: var(--green); } ul.alertas li.venda b { color: var(--red); }
   ul.alertas li.novo { background: #2a2310; }
@@ -239,29 +252,36 @@
 </head>
 <body>
 <header>
-  <h1>WR Trade IA · Mesa <span class="chip" id="chip-modo">(somente replay, offline — sem conta, sem sinal)</span></h1>
-  <span class="chip">sessão <b id="pasta">—</b></span>
-  <span class="chip">origem <b id="origem">—</b></span>
-  <span class="chip">símbolo <b id="simbolo">—</b></span>
-  <span class="chip" title="relógio de parede da instância da mesa (recepção local); não é hora de bolsa">relógio recep. local <b id="relogio">—</b></span>
-  <span class="chip">ref <b id="ref-rel">—</b></span>
-  <span class="chip">ciclo <b id="ciclo">—</b></span>
-  <span class="chip" title="progresso da fila; fila drenada não é fim: o fim real vem do ref/ciclo">progresso <b id="progresso">—</b></span>
+  <h1>WR Trade IA · Mesa</h1>
+  <span class="chip" id="chip-modo">(somente replay, offline — sem conta, sem sinal)</span>
   <span id="estado" class="badge ressinc">sem sessão</span>
-  <span class="chip" title="idade da última atualização de profundidade, medida pelo relógio de recepção local">idade prof. <b id="idade">—</b></span>
-  <span class="chip" title="idade do último negócio (marca m), pelo relógio de recepção local">negócios <b id="ultneg">—</b></span>
-  <span class="chip" title="idade do último evento de bolsa (snapshot/depth/trade) pela recepção local; a hora de bolsa (UTC) de cada evento aparece nas tabelas">bolsa <b id="bolsa">—</b></span>
+  <span class="chip">símbolo <b id="simbolo">—</b></span>
+  <span class="chip" title="progresso da fila; fila drenada não é fim: o fim real vem do ref/ciclo">progresso <b id="progresso">—</b></span>
+  <span class="chip" title="relógio de parede da instância da mesa (recepção local); não é hora de bolsa">relógio <b id="relogio">—</b></span>
   <span class="chip">saldo líquido <b id="saldo">—</b></span>
   <span class="chip" title="estado da janela longa da leitura de agressão; descritivo, não é previsão">fluxo <b id="chip-tend">—</b></span>
   <span class="chip" id="chip-aviso" style="display:none"></span>
+  <details id="det-sessao" class="chip menu direita">
+    <summary title="pasta, origem, referência do relógio e idades dos dados">detalhes da sessão</summary>
+    <div class="layout-menu">
+      <span class="chip">sessão <b id="pasta">—</b></span>
+      <span class="chip">origem <b id="origem">—</b></span>
+      <span class="chip">ref <b id="ref-rel">—</b></span>
+      <span class="chip">ciclo <b id="ciclo">—</b></span>
+      <span class="chip" title="idade da última atualização de profundidade, medida pelo relógio de recepção local">idade prof. <b id="idade">—</b></span>
+      <span class="chip" title="idade do último negócio (marca m), pelo relógio de recepção local">negócios <b id="ultneg">—</b></span>
+      <span class="chip" title="idade do último evento de bolsa (snapshot/depth/trade) pela recepção local; a hora de bolsa (UTC) de cada evento aparece nas tabelas">bolsa <b id="bolsa">—</b></span>
+    </div>
+  </details>
 </header>
 <div class="toolbar">
   <input type="text" id="inp-pasta" value="data/binance/livro-20261212T151902Z"
          title="pasta da sessão (fita-raw.jsonl + captura.json)" />
   <button id="btn-carregar" class="primary">carregar sessão</button>
-  <button id="btn-pausar" class="warn">pausar</button>
-  <button id="btn-retomar">retomar</button>
-  <button id="btn-passo">passo (1 evento)</button>
+  <span class="sep"></span>
+  <button id="btn-pausar" class="warn" title="pausar o replay (Espaço)">pausar</button>
+  <button id="btn-retomar" title="retomar o replay (Espaço)">retomar</button>
+  <button id="btn-passo" title="avança 1 evento com o replay pausado (.)">passo</button>
   <select id="sel-vel">
     <option value="100">1× tempo real</option>
     <option value="500">5×</option>
@@ -275,6 +295,7 @@
     <button id="btn-tempo+" title="avançar 1 minuto">+1 min</button>
     <b id="txt-tempo">—</b>
   </span>
+  <span class="sep"></span>
   <select id="sel-periodo" title="período dos candles, volume, saldo por intervalo e footprint, pela recepção dos executados; VWAP e totais da sessão não mudam">
     <option value="1000" selected>1 s</option>
     <option value="5000">5 s</option>
@@ -284,24 +305,17 @@
   </select>
   <button id="btn-marcas" class="primary" title="marca no gráfico de candles as rajadas já resolvidas: iniciativa, absorvida, varredura e grandes; absorção é hipótese, não é previsão">marcas de agressão</button>
   <button id="btn-calor" title="mapa de calor do livro por baixo dos candles: ordens em repouso por faixa de 100 passos de preço ao longo do tempo (verde compra, vermelho venda); vazio = fora do livro conhecido, não zero">mapa de calor</button>
+  <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte (-)">−</button>
+  <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores (+)">+</button>
+  <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações (F)">mais recente</button>
+  <span class="chip" id="zoom-chip" title="janela temporal exibida nos gráficos; o motor não é afetado por zoom/pan"></span>
+  <span class="sep"></span>
   <input id="inp-simbolo" value="BTCUSDT" size="9" maxlength="20" style="display:none"
          title="ativo da leitura ao vivo (mercado à vista da Binance, ex.: ETHUSDT, SOLUSDT); vale no próximo iniciar" />
   <button id="btn-vivo" class="warn" style="display:none" 
           title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
-  <button id="btn-tab" class="primary">tabelas</button>
-  <button id="btn-graf">gráficos</button>
-  <button id="btn-op" title="mesa de operação: candles com marcas e mapa de calor ao lado do Super DOM; só leitura, sem ordens">operação</button>
-  <button id="btn-foot" title="volume executado por preço dentro da vela; lado desconhecido separado; com zoom/arrasto, a grade sincroniza com o recorte dos gráficos">footprint</button>
-  <button id="btn-dom" title="Super DOM com fluxo: repouso por preço, variação em 10 s, agressão em 60 s e marcas de rajada; ordens só SIMULADAS, com aprovação na tela">DOM</button>
-  <button id="btn-bt" title="testa uma estratégia de fluxo na gravação carregada com a corretora simulada; não envia ordem, não é previsão">backtest</button>
-  <button id="btn-repouso" title="ordens em repouso no livro por vela (estado na última atualização aplicada); clique num nível para drill-down da série do tempo">repouso</button>
-  <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
-  <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores">+</button>
-  <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações">voltar ao mais recente</button>
-  <button id="btn-exportar" title="grava em CSV os negócios, as velas do período na tela e o volume por preço já processados, numa pasta exportacoes dentro da pasta da sessão">exportar CSV</button>
-  <span id="exportar-nota" class="chip" style="display:none"></span>
-  <button id="btn-ajuda" title="lista dos atalhos de teclado da mesa">atalhos (?)</button>
-  <details id="det-ind" class="chip">
+  <span class="sep"></span>
+  <details id="det-ind" class="chip menu">
     <summary title="médias, Bollinger e bandas da VWAP sobre os candles; descrevem o que já aconteceu, não são previsão">indicadores</summary>
     <div class="layout-menu">
       <div><label><input type="checkbox" data-ind="mme1" checked> MME</label> <input type="number" data-per="mme1" min="2" max="500" value="9"> períodos <span style="color:#c678dd">━</span></div>
@@ -313,27 +327,34 @@
       <div class="ag-nota">Médias e Bollinger usam o fechamento de cada vela do período escolhido, só as velas com negócio (intervalos vazios não contam), e aparecem depois de juntar velas suficientes. A vela aberta entra e muda até fechar.</div>
     </div>
   </details>
-  <details id="det-layout" class="chip">
-    <summary title="escolhe os painéis de cima e guarda a arrumação da tela neste computador">layout</summary>
+  <span class="chip" id="alerta-chip" title="alertas de fluxo da sessão; leitura do que já aconteceu, não sinal de entrada">alertas: —</span>
+  <button id="btn-som" title="toca um aviso curto a cada alerta novo (desligado por padrão)">som: não</button>
+  <button id="btn-exportar" title="grava em CSV os negócios, as velas do período na tela e o volume por preço já processados, numa pasta exportacoes dentro da pasta da sessão (E)">exportar CSV</button>
+  <span id="exportar-nota" class="chip" style="display:none"></span>
+  <button id="btn-ajuda" title="lista dos atalhos de teclado da mesa">atalhos (?)</button>
+</div>
+<nav id="barra-telas">
+  <div id="abas" role="tablist" aria-label="telas"></div>
+  <button id="btn-tela-nova" title="cria uma tela vazia; escolha os painéis dela em painéis desta tela">+ tela</button>
+  <span class="esp"></span>
+  <details id="det-paineis" class="chip menu direita">
+    <summary title="marque o que fica nesta tela; arraste pela barra para mover e pelas bordas para mudar o tamanho">painéis desta tela</summary>
+    <div class="layout-menu" id="lista-paineis"></div>
+  </details>
+  <button id="btn-organizar" title="arruma lado a lado os painéis desta tela">organizar</button>
+  <details id="det-layout" class="chip menu direita">
+    <summary title="guarda as telas e a arrumação deste computador com um nome">layouts</summary>
     <div class="layout-menu">
-      <div>painéis de cima:
-        <label><input type="checkbox" data-p="livro" checked> livro</label>
-        <label><input type="checkbox" data-p="fita" checked> fita</label>
-        <label><input type="checkbox" data-p="agressao" checked> agressão</label>
-        <label><input type="checkbox" data-p="alertas" checked> alertas</label>
-      </div>
       <div>layouts: <select id="sel-layout"></select>
         <button id="btn-layout-usar">usar</button>
         <button id="btn-layout-apagar" title="apaga o layout guardado (os prontos não se apagam)">apagar</button></div>
       <div><input type="text" id="inp-layout" placeholder="nome do layout" maxlength="40">
         <button id="btn-layout-salvar">guardar o atual</button></div>
-      <div class="ag-nota">Guarda visão, período, marcas, mapa de calor, indicadores, agrupamento do DOM e painéis. Fica só neste computador. A tela abre no último layout usado.</div>
+      <div><button id="btn-telas-fabrica" title="volta todas as telas à arrumação de fábrica; os layouts guardados continuam">telas de fábrica</button></div>
+      <div class="ag-nota">Guarda as telas (painéis, posição e tamanho de cada um), a tela aberta, período, marcas, mapa de calor, indicadores e agrupamento do DOM. Fica só neste computador. A mesa abre como você deixou.</div>
     </div>
   </details>
-  <span class="chip" id="alerta-chip" title="alertas de fluxo da sessão; leitura do que já aconteceu, não sinal de entrada">alertas: —</span>
-  <button id="btn-som" title="toca um aviso curto a cada alerta novo (desligado por padrão)">som: não</button>
-  <span class="chip" id="zoom-chip" title="janela temporal exibida nos gráficos; o motor não é afetado por zoom/pan"></span>
-</div>
+</nav>
 <div id="bloqueio">
   <h1>SESSÃO BLOQUEADA — cotações não exibidas</h1>
   <ul id="motivos"></ul>
@@ -400,7 +421,6 @@
     <ul class="alertas" id="alertas-lista"><li class="nd">sem alertas ainda</li></ul>
     <div class="ag-nota" id="alertas-nota">Mesmo tipo e lado não repetem dentro do intervalo. A tendência descreve os últimos 300 s; no teste de 12/12 o preço andou contra ela na maior parte das vezes.</div>
   </section>
-  <div id="linha2-tabelas" class="linha2">
   <section id="sec-velas">
     <h2 id="h2-velas">candles temporais OHLCV + saldo por intervalo (1 s) — fonte de horário: recepção local; vela parcial marcada</h2>
     <table id="velas">
@@ -412,7 +432,7 @@
       <tbody id="velas-corpo"></tbody>
     </table>
   </section>
-  <section>
+  <section id="sec-volpreco">
     <h2>volume negociado por preço (top 10 passos de <span class="u-tick">0,01</span> <span class="u-cot">USDT</span>) · VWAP da sessão</h2>
     <div class="chip">VWAP <b id="vwap">—</b> <span class="u-cot">USDT</span> · negócios contados <b id="vwap-n">—</b>
       · só negócios processados, cada um uma vez; desconhecido entra no volume/VWAP</div>
@@ -423,29 +443,36 @@
       <tbody id="volpreco-corpo"></tbody>
     </table>
   </section>
-  </div>
-  <div id="linha2-graficos" class="linha2 graficos" style="display:none">
     <section id="sec-candles">
       <h2 id="h2-candles">candles 1 s + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)</h2>
       <div class="niveis">
         nível <input id="inp-nivel" type="text" inputmode="decimal" placeholder="preço (vazio = último)" />
         <button id="btn-nivel">+ nível</button>
+        <label title="posição, preço médio, ordens abertas e execuções do simulador sobre os candles; tudo simulado, nada sai da mesa"><input id="chk-sim-grafico" type="checkbox" checked> simulador</label>
         <span id="niveis-lista"></span>
+        <span id="desenhos-lista"></span>
         <span id="niveis-nota" class="nota-nivel"></span>
-      </div>
-      <div class="niveis">
-        desenho <select id="sel-desenho">
+        <span id="desenhos-nota" class="nota-nivel"></span>
+        <select id="sel-desenho" hidden>
           <option value="">nenhum</option>
+          <option value="nivel">nível de preço (1 clique)</option>
           <option value="linha">linha (2 cliques)</option>
           <option value="raio">linha estendida à direita</option>
           <option value="zona">zona de preço e tempo</option>
         </select>
-        <button id="btn-desenhos-limpar">limpar desenhos</button>
-        <label title="posição, preço médio, ordens abertas e execuções do simulador sobre os candles; tudo simulado, nada sai da mesa"><input id="chk-sim-grafico" type="checkbox" checked> simulador no gráfico</label>
-        <span id="desenhos-lista"></span>
-        <span id="desenhos-nota" class="nota-nivel"></span>
       </div>
-      <div class="chart" id="ch-candles"></div>
+      <div class="graf-linha">
+        <div class="ferramentas" role="toolbar" aria-label="ferramentas de desenho">
+          <button data-ferr="" class="on" title="cursor: arrastar e dar zoom no gráfico">↖</button>
+          <button data-ferr="nivel" title="nível de preço: um clique no gráfico marca uma linha horizontal">─</button>
+          <button data-ferr="linha" title="linha: dois cliques no gráfico">╱</button>
+          <button data-ferr="raio" title="linha estendida à direita: dois cliques, segue até a borda">↗</button>
+          <button data-ferr="zona" title="zona de preço e tempo: dois cliques nos cantos">▭</button>
+          <span class="sep"></span>
+          <button id="btn-desenhos-limpar" title="apaga as linhas e zonas deste ativo (os níveis ficam)">⌫</button>
+        </div>
+        <div class="chart" id="ch-candles"></div>
+      </div>
     </section>
     <section id="sec-volliq">
       <h2 id="h2-volliq">volume e saldo por intervalo (1 s)</h2>
@@ -468,13 +495,12 @@
       <h2>perfil de volume por preço (passos de <span class="u-tick">0,01</span> <span class="u-cot">USDT</span>)</h2>
       <div class="chart" id="ch-perfil"></div>
     </section>
-  </div>
-  <section id="sec-foot" style="display:none">
+  <section id="sec-foot">
     <h2 id="foot-titulo">footprint — volume executado por preço dentro da vela</h2>
     <div id="foot-det" class="foot-det">clique numa célula para ver o detalhe exato (sats) da vela × preço</div>
     <div id="foot-grid" class="foot-grid"></div>
   </section>
-  <section id="sec-dom" style="display:none">
+  <section id="sec-dom">
     <h2>Super DOM com fluxo — ordens só simuladas (horário: recepção local)</h2>
     <div class="chip">agrupar
       <select id="sel-dom-passo" title="tamanho de cada linha de preço">
@@ -495,6 +521,9 @@
       <tbody id="dom-corpo"></tbody>
     </table></div>
     <div class="ag-nota">Escada do que o livro e a fita já mostraram até o instante exibido. ▲▼ iniciativa, ○ absorvida (◎ com parede no livro), ◆ varredura; verde = compra agressora, vermelho = venda agressora. Absorção é hipótese. Não é previsão nem recomendação.</div>
+  </section>
+  <section id="sec-sim">
+    <h2>simulador de ordens — tudo simulado, nada sai da mesa</h2>
     <div id="sim-painel">
       <div class="sim-faixa">SIMULADO — nenhuma ordem sai daqui: sem corretora, sem conta, sem envio real. Cada proposta só vai ao simulador depois de você aprovar.</div>
       <div class="sim-boleta">
@@ -526,7 +555,7 @@
       <div class="ag-nota">Execução simulada: a ordem entra no fim da fila do preço, a fila só anda com agressão do outro lado (agressor desconhecido não anda a fila), mercado consome só o livro gravado e há 5 ms de latência. Voltar no tempo ou trocar de sessão zera as ordens simuladas. Resultado em <span class="u-cot">USDT</span>, sem custos.</div>
     </div>
   </section>
-  <section id="sec-bt" style="display:none">
+  <section id="sec-bt">
     <h2>Backtest de estratégia de fluxo — corretora simulada, nada é enviado</h2>
     <div class="bt-form">
       <label>estratégia <select id="bt-estrategia">
@@ -559,17 +588,19 @@
     </tr></thead><tbody id="bt-corpo"></tbody></table></div>
     <div class="ag-nota">Resultado sobre a gravação passada: não é previsão nem recomendação. Entradas e saídas a mercado varrendo o livro gravado; fila, latência e custo são estimativas; a ordem simulada não mexe no livro. Absorção é hipótese.</div>
   </section>
-  <section id="sec-repouso" style="display:none">
+  <section id="sec-repouso">
     <h2 id="repouso-titulo">repouso — ordens em repouso no livro por vela</h2>
     <div id="repouso-det" class="foot-det">clique num nível (DOM atual ou célula da grade) para ver a série do tempo naquele preço</div>
     <div id="repouso-grid" class="foot-grid"></div>
   </section>
 </main>
+<div id="estacionamento" hidden></div>
+<div id="menu-aba" role="menu"></div>
 <div id="tooltip-celula"></div>
 <div id="ajuda-atalhos" style="display:none" role="dialog" aria-label="atalhos de teclado">
   <h2>atalhos de teclado</h2>
   <table id="ajuda-tabela"></table>
-  <p>Não valem com o cursor numa caixa de texto. C, V, Z e Esc só agem no simulador quando "atalhos do simulador" está marcado e o DOM está visível; nunca enviam ordem real.</p>
+  <p>Não valem com o cursor numa caixa de texto. C, V, Z e Esc só agem no simulador quando "atalhos C/V/Z/Esc" está marcado e o Super DOM ou a boleta simulada está na tela; nunca enviam ordem real.</p>
   <button id="btn-ajuda-fechar">fechar (Esc)</button>
 </div>
 <div class="aviso" id="aviso">
@@ -837,7 +868,7 @@ async function atualizar() {
     // (critério único de interseção); sem recorte, janela padrão
     // (últimas 12 velas, rotulada). Payload só quando a grade é exibida.
     let args = {};
-    if (visao === "footprint" && view != null && e_ultimo) {
+    if (visivel("foot") && view != null && e_ultimo) {
       const tr = trechoAtual(e_ultimo);
       // arrasto/zoom produzem ms fracionados; o IPC exige inteiro (i64)
       if (tr) args.recorte = [Math.round(tr[0]), Math.round(tr[1])];
@@ -1000,9 +1031,11 @@ async function atualizar() {
       .map(p => `<tr><td>${p.preco}</td><td>${p.vol_btc}</td><td>${p.compra_btc}</td><td>${p.venda_btc}</td></tr>`).join("");
     e_ultimo = e;
     if (vendoGraficos()) renderGraficos(e);
-    if (visao === "footprint") renderFoot(e);
-    if (visao === "repouso") renderRepouso(e);
-    if (vendoDom()) { sim_ultimo = e.ordens_sim || null; renderDom(e.dom); renderSim(sim_ultimo); }
+    if (visivel("foot")) renderFoot(e);
+    if (visivel("repouso")) renderRepouso(e);
+    sim_ultimo = e.ordens_sim || null;
+    if (vendoDom()) renderDom(e.dom);
+    if (vendoDom() || visivel("sim")) renderSim(sim_ultimo);
     reconciliaTooltip(e);
   } catch (err) { /* janela fechando */ }
 }
@@ -1200,7 +1233,7 @@ function atalhoSim(ev, ligado, domVisivel) {
 }
 document.addEventListener("keydown", (ev) => {
   const chk = document.getElementById("chk-sim-atalhos");
-  const acao = atalhoSim(ev, chk && chk.checked, vendoDom());
+  const acao = atalhoSim(ev, chk && chk.checked, vendoDom() || visivel("sim"));
   if (!acao) return;
   ev.preventDefault();
   if (acao === "compra" || acao === "venda") simPropor(acao, "mercado");
@@ -1209,10 +1242,9 @@ document.addEventListener("keydown", (ev) => {
 });
 
 // ---- gráficos (SVG inline; mesmo motor, só dados já processados) ----
-let visao = "tabelas";
-// r29: a mesa de operação mostra os gráficos e o Super DOM juntos
-const vendoGraficos = () => visao === "graficos" || visao === "operacao";
-const vendoDom = () => visao === "dom" || visao === "operacao";
+// r54: o que desenhar depende só dos painéis abertos na tela atual
+const vendoGraficos = () => GRAFICOS.some(visivel);
+const vendoDom = () => visivel("dom");
 let e_ultimo = null;
 let rodape_modo = "";
 
@@ -1404,7 +1436,8 @@ function renderRange(r) {
     (r.total > r.velas.length ? `, mostrando as ${r.velas.length} mais recentes` : "");
   const v = r.velas || [];
   if (!v.length) return vazio(box, "sem negócio processado ainda");
-  const W = 1000, H = 260, PL = 74, PR = 10, PT = 8, PB = 60, HV = 40;
+  const [W, H] = dimGrafico(box, 1000, 260);
+  const PL = 74, PR = 10, PT = 8, PB = 60, HV = 40;
   let lo = Infinity, hi = -Infinity, vmax = 1;
   for (const c of v) { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); vmax = Math.max(vmax, Math.abs(c.saldo_sats)); }
   if (hi === lo) { hi += ATIVO.tick_micros; lo -= ATIVO.tick_micros; }
@@ -1644,7 +1677,7 @@ document.addEventListener("DOMContentLoaded", () => {
 // zonas, marcadas com dois cliques. Só desenho na tela, guardado por ativo
 // no armazenamento local; não é ordem, não é sinal, não alimenta nada.
 let DESENHOS = [];        // {tipo, a:{t,p}, b:{t,p}} com t em ms e p em micros
-let desenhoModo = "";     // "", "linha", "raio", "zona"
+let desenhoModo = "";     // "", "nivel", "linha", "raio", "zona"
 let desenhoPonto = null;  // primeiro clique, à espera do segundo
 let ESCALA_C = null;      // escala do último desenho dos candles
 const DESENHOS_MAX = 30;
@@ -1759,7 +1792,8 @@ document.addEventListener("DOMContentLoaded", () => {
     desenhoModo = sel.value;
     desenhoPonto = null;
     box.classList.toggle("desenhando", !!desenhoModo);
-    notaDesenho(desenhoModo ? "clique o primeiro ponto no gráfico" : "");
+    document.querySelectorAll(".ferramentas [data-ferr]").forEach(b => b.classList.toggle("on", b.dataset.ferr === desenhoModo));
+    notaDesenho(desenhoModo === "nivel" ? "clique no preço do nível" : desenhoModo ? "clique o primeiro ponto no gráfico" : "");
     if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
   });
   box.addEventListener("click", (ev) => {
@@ -1768,9 +1802,17 @@ document.addEventListener("DOMContentLoaded", () => {
     const c = svg && coordViewBox(svg, ev);
     const q = c && pontoDaTela(ESCALA_C, c.x, c.y);
     if (!q) { notaDesenho("clique dentro da área do gráfico"); return; }
-    cliqueDesenho(q);
+    if (desenhoModo === "nivel") {
+      if (!adicionarNivel(q.p)) notaDesenho("esse nível já existe");
+      else notaDesenho("");
+    } else cliqueDesenho(q);
     if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
   });
+  // barra lateral: cada botão escolhe o modo pelo mesmo seletor (um caminho só)
+  document.querySelectorAll(".ferramentas [data-ferr]").forEach(b => b.addEventListener("click", () => {
+    sel.value = b.dataset.ferr;
+    sel.dispatchEvent(new Event("change"));
+  }));
   document.getElementById("btn-desenhos-limpar").addEventListener("click", () => {
     DESENHOS = []; desenhoPonto = null; guardarDesenhos(); notaDesenho("");
     if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
@@ -1819,7 +1861,8 @@ function renderCandles(m, tr) {
   // escala temporal do PERÍODO EXIBIDO e da janela de navegação: largura
   // real das velas, lacunas de tempo vazias, sem futuro executado
   const per = m.periodo_ms || 1000;
-  const W = 1000, H = 430, PL = 74, PR = 12, PT = 14, PB = 30;
+  const [W, H] = dimGrafico(box, 1000, 430);
+  const PL = 74, PR = 12, PT = 14, PB = 30;
   const t0 = tr ? tr[0] : vel[0].ini_ms;
   const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
   let lo = Infinity, hi = -Infinity;
@@ -1891,7 +1934,8 @@ function renderCvd(m, tr) {
   const vel = (m.velas || []).filter(v => Number.isFinite(v.saldo_acum_sats));
   if (!vel.length) return vazio(box, "sem velas processadas ainda");
   const per = m.periodo_ms || 1000;
-  const W = 1000, H = 190, PL = 74, PR = 12, PT = 16, PB = 24;
+  const [W, H] = dimGrafico(box, 1000, 190);
+  const PL = 74, PR = 12, PT = 16, PB = 24;
   const t0 = tr ? tr[0] : vel[0].ini_ms;
   const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
   const vis = vel.filter(v => !tr || interseca(v, tr, per));
@@ -1936,7 +1980,8 @@ function renderVolLiq(m, tr) {
   const vel = m.velas || [];
   if (!vel.length) return vazio(box, "sem intervalos processados ainda");
   const per = m.periodo_ms || 1000;
-  const W = 620, H = 430, PL = 64, PR = 10, PT = 12, PB = 26;
+  const [W, H] = dimGrafico(box, 620, 430);
+  const PL = 64, PR = 10, PT = 12, PB = 26;
   const t0 = tr ? tr[0] : vel[0].ini_ms;
   const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
   const vmax = Math.max(1, ...vel.map(v => v.vol_sats));
@@ -2000,7 +2045,8 @@ function renderPerfil(m) {
   if (stot !== soma_tot || sbuy !== soma_buy || ssell !== soma_sell) {
     return vazio(box, "perfil: soma das faixas divergente — dados não exibidos");
   }
-  const W = 620, H = 430, PL = 84, PR = 14, PT = 26, PB = 26;
+  const [W, H] = dimGrafico(box, 620, 430);
+  const PL = 84, PR = 14, PT = 26, PB = 26;
   const lo = bandas[0].k * BANDA;
   const hi = bandas[bandas.length - 1].k * BANDA + BANDA;
   const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
@@ -2029,40 +2075,14 @@ function renderPerfil(m) {
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='perfil de volume por preço'>${s}</svg>`;
 }
 
+// r54: as visões antigas viraram telas; setVisao só leva à tela certa
+// (linha de comando --visao, layouts guardados antes das telas)
+const TELA_DA_VISAO = { graficos: "graficos", operacao: "operacao", footprint: "footprint", repouso: "repouso", bt: "backtest" };
+const PAINEL_DA_VISAO = { tabelas: "velas", graficos: "candles", operacao: "dom", footprint: "foot", dom: "dom", repouso: "repouso", bt: "bt" };
 function setVisao(v) {
-  visao = v;
-  esconderTooltip(); // troca de modo: a dica não sobrevive ao modo
-  $("linha2-tabelas").style.display = v === "tabelas" ? "grid" : "none";
-  const op = v === "operacao";
-  $("linha2-graficos").style.display = v === "graficos" || op ? "grid" : "none";
-  $("linha2-graficos").classList.toggle("operacao", op);
-  $("painel").classList.toggle("operacao", op);
-  // o Super DOM entra na linha dos gráficos na mesa de operação e volta
-  // para o lugar dele nas outras visões
-  if (op && $("sec-dom").parentNode !== $("linha2-graficos")) $("linha2-graficos").appendChild($("sec-dom"));
-  if (!op && $("sec-dom").parentNode === $("linha2-graficos")) $("painel").insertBefore($("sec-dom"), $("sec-bt"));
-  $("btn-op").className = op ? "primary" : "";
-  $("sec-foot").style.display = v === "footprint" ? "block" : "none";
-  $("sec-repouso").style.display = v === "repouso" ? "block" : "none";
-  $("sec-dom").style.display = v === "dom" || op ? "block" : "none";
-  $("sec-bt").style.display = v === "bt" ? "block" : "none";
-  $("btn-bt").className = v === "bt" ? "primary" : "";
-  $("btn-dom").className = v === "dom" ? "primary" : "";
-  $("btn-tab").className = v === "tabelas" ? "primary" : "";
-  $("btn-graf").className = v === "graficos" ? "primary" : "";
-  $("btn-foot").className = v === "footprint" ? "primary" : "";
-  $("btn-repouso").className = v === "repouso" ? "primary" : "";
-  if (e_ultimo) {
-    if (vendoGraficos()) { renderGraficos(e_ultimo); atualizaZoomChip(); }
-    if (visao === "footprint") {
-      // primeiro pinta com o último estado; em seguida pede o estado já
-      // recortado (mesma rotina de polling, sem caminho paralelo)
-      renderFoot(e_ultimo); atualizaZoomChip();
-      atualizar();
-    }
-    if (visao === "repouso") { renderRepouso(e_ultimo); atualizar(); }
-    if (vendoDom()) renderDom(e_ultimo.dom);
-  }
+  const i = telas.findIndex(t => t.id === TELA_DA_VISAO[v]);
+  if (i >= 0) { irTela(i); return; }
+  if (PAINEL_DA_VISAO[v]) mostrarPainel(PAINEL_DA_VISAO[v]);
 }
 $("sel-periodo").onchange = async () => {
   // trocar período limpa seleção/detalhe (a célula selecionada pode não
@@ -2074,8 +2094,6 @@ $("sel-periodo").onchange = async () => {
     "clique numa célula para ver o detalhe exato (sats) da vela × preço";
   await atualizar();
 };
-$("btn-tab").onclick = () => setVisao("tabelas");
-$("btn-dom").onclick = () => setVisao("dom");
 $("sel-dom-passo").onchange = async () => {
   try { await invoke("mesa_set_dom_passo", { passo: Number($("sel-dom-passo").value) }); } catch (e) { /* inválido */ }
   await atualizar();
@@ -2091,7 +2109,6 @@ $("btn-calor").onclick = async () => {
   try { await invoke("mesa_set_calor", { ligado: calor_on }); } catch (e) { /* sem efeito */ }
   await atualizar();
 };
-$("btn-bt").onclick = () => setVisao("bt");
 // r49: exportar em CSV o que já foi processado (nada adiante na fita)
 async function exportarCsv() {
   const el = $("exportar-nota");
@@ -2235,35 +2252,481 @@ function btExecSvg(X, Y, t0, t1) {
   }
   return s;
 }
-$("btn-graf").onclick = () => setVisao("graficos");
-$("btn-op").onclick = () => setVisao("operacao");
-// ---- r29: layouts (painéis de cima + arrumação da tela), guardados só
-// neste computador. Nada aqui muda o motor: só o que a tela mostra.
+// ---- r54: telas com janelas soltas. Cada tela tem janelas que se movem
+// e mudam de tamanho; cada janela tem abas, uma por painel. Posição e
+// tamanho em fração da área, para acompanhar o tamanho do programa.
+// Nada aqui muda o motor: só o que a tela mostra e onde.
+const CATALOGO = {
+  livro:    ["sec-livro", "Livro de ofertas"],
+  fita:     ["sec-fita", "Fita de negócios"],
+  agressao: ["sec-agressao", "Leitura de agressão"],
+  alertas:  ["sec-alertas", "Alertas de fluxo"],
+  candles:  ["sec-candles", "Candles"],
+  cvd:      ["sec-cvd", "Saldo acumulado"],
+  volliq:   ["sec-volliq", "Volume e saldo"],
+  perfil:   ["sec-perfil", "Perfil de volume"],
+  range:    ["sec-range", "Candles de range"],
+  foot:     ["sec-foot", "Footprint"],
+  dom:      ["sec-dom", "Super DOM"],
+  sim:      ["sec-sim", "Boleta simulada"],
+  repouso:  ["sec-repouso", "Repouso no livro"],
+  velas:    ["sec-velas", "Tabela de velas"],
+  volpreco: ["sec-volpreco", "Volume por preço"],
+  bt:       ["sec-bt", "Backtest"],
+};
+const GRAFICOS = ["candles", "cvd", "volliq", "perfil", "range"];
+const JAN = (x, y, w, h, ...abas) => ({ x, y, w, h, abas, ativa: abas[0] });
+const TELAS_FABRICA = [
+  { id: "leitura", nome: "Leitura do fluxo", jan: [
+    JAN(0, 0, .2, .6, "livro"), JAN(.2, 0, .25, .6, "fita", "velas"), JAN(.45, 0, .33, .6, "agressao"),
+    JAN(.78, 0, .22, .6, "alertas"), JAN(0, .6, .62, .4, "candles", "range", "foot"), JAN(.62, .6, .38, .4, "cvd", "volliq", "perfil")] },
+  { id: "graficos", nome: "Gráficos", jan: [
+    JAN(0, 0, .72, .64, "candles", "range"), JAN(.72, 0, .28, .64, "perfil", "volpreco"),
+    JAN(0, .64, .5, .36, "cvd"), JAN(.5, .64, .5, .36, "volliq")] },
+  { id: "operacao", nome: "Operação", jan: [
+    JAN(0, 0, .5, .68, "candles", "foot", "range"), JAN(0, .68, .5, .32, "cvd", "volliq"),
+    JAN(.5, 0, .25, .64, "dom"), JAN(.5, .64, .25, .36, "sim"),
+    JAN(.75, 0, .25, .56, "fita", "velas"), JAN(.75, .56, .25, .44, "alertas", "agressao")] },
+  { id: "footprint", nome: "Footprint", jan: [JAN(0, 0, .74, 1, "foot"), JAN(.74, 0, .26, 1, "fita", "agressao")] },
+  { id: "repouso", nome: "Repouso e livro", jan: [JAN(0, 0, .72, 1, "repouso"), JAN(.72, 0, .28, 1, "livro", "dom")] },
+  { id: "backtest", nome: "Backtest", jan: [JAN(0, 0, 1, 1, "bt")] },
+];
+const clonar = (x) => JSON.parse(JSON.stringify(x));
+let telas = clonar(TELAS_FABRICA), tela_i = 0;
+const telaAtual = () => telas[tela_i] || telas[0];
+// janelas mostradas agora (com uma maximizada, só ela)
+function janelasVisiveis(t) {
+  t = t || telaAtual();
+  if (!t) return [];
+  const m = t.max != null ? t.jan[t.max] : null;
+  return m ? [m] : t.jan;
+}
+function visivel(p) { return janelasVisiveis().some(j => j.ativa === p); }
+function ondeEsta(t, p) { return t.jan.findIndex(j => j.abas.includes(p)); }
+
+// ---- validação: o que vier do armazenamento passa por aqui; o que não
+// servir é descartado, nunca quebra a tela
+const fr = (v, min) => typeof v === "number" && Number.isFinite(v) ? Math.min(Math.max(v, min), 1) : null;
+function limparTelas(bruto) {
+  if (!Array.isArray(bruto) || !bruto.length) return null;
+  const out = [];
+  for (const t of bruto.slice(0, 12)) {
+    if (!t || typeof t !== "object" || !Array.isArray(t.jan)) continue;
+    const nome = String(t.nome || "").trim().slice(0, 40) || `Tela ${out.length + 1}`;
+    const id = String(t.id || "").replace(/[^a-z0-9_-]/gi, "").slice(0, 40) || `t${out.length + 1}`;
+    const usados = new Set(), jan = [];
+    for (const j of t.jan.slice(0, 24)) {
+      if (!j || typeof j !== "object" || !Array.isArray(j.abas)) continue;
+      const abas = [];
+      for (const p of j.abas) if (Object.hasOwn(CATALOGO, p) && !usados.has(p)) { usados.add(p); abas.push(p); }
+      if (!abas.length) continue;
+      const w = fr(j.w, 0.05), h = fr(j.h, 0.05), x = fr(j.x, 0), y = fr(j.y, 0);
+      if (w == null || h == null || x == null || y == null) continue;
+      jan.push({ x: Math.min(x, 1 - w), y: Math.min(y, 1 - h), w, h, abas,
+                 ativa: abas.includes(j.ativa) ? j.ativa : abas[0] });
+    }
+    const max = Number.isInteger(t.max) && t.max >= 0 && t.max < jan.length ? t.max : null;
+    out.push({ id, nome, jan, max });
+  }
+  return out.length ? out : null;
+}
+
+// ---- geometria: pura (testada fora da janela)
+const IMA = 10, MIN_W = 180, MIN_H = 90;
+function encaixar(v, alvos) {
+  let m = v, d = IMA + 1;
+  for (const a of alvos) { const dd = Math.abs(a - v); if (dd < d) { d = dd; m = a; } }
+  return d <= IMA ? m : v;
+}
+// r0 em px; modo "mover" ou direção da alça (n, s, e, w, ne, nw, se, sw);
+// bordas = arestas das outras janelas, para o ímã
+function calcGesto(modo, r0, dx, dy, AW, AH, bordas) {
+  let { x, y, w, h } = r0;
+  const bx = [0, AW, ...(bordas ? bordas.x : [])], by = [0, AH, ...(bordas ? bordas.y : [])];
+  const mw = Math.min(MIN_W, AW), mh = Math.min(MIN_H, AH);
+  if (modo === "mover") {
+    x = Math.min(Math.max(x + dx, 0), Math.max(AW - w, 0));
+    y = Math.min(Math.max(y + dy, 0), Math.max(AH - h, 0));
+    const xl = encaixar(x, bx);
+    x = xl !== x ? xl : encaixar(x + w, bx) - w;
+    const yt = encaixar(y, by);
+    y = yt !== y ? yt : encaixar(y + h, by) - h;
+    return { x, y, w, h };
+  }
+  if (modo.includes("e")) w = Math.min(Math.max(encaixar(x + w + dx, bx) - x, mw), AW - x);
+  if (modo.includes("s")) h = Math.min(Math.max(encaixar(y + h + dy, by) - y, mh), AH - y);
+  if (modo.includes("w")) {
+    const dir = x + w, L = Math.min(Math.max(encaixar(x + dx, bx), 0), dir - mw);
+    x = L; w = dir - L;
+  }
+  if (modo.includes("n")) {
+    const base = y + h, T = Math.min(Math.max(encaixar(y + dy, by), 0), base - mh);
+    y = T; h = base - T;
+  }
+  return { x, y, w, h };
+}
+// janelas lado a lado: linhas quase iguais, a última linha estica
+function organizarGrade(n) {
+  if (n <= 0) return [];
+  const cols = Math.ceil(Math.sqrt(n)), linhas = Math.ceil(n / cols), out = [];
+  for (let i = 0; i < n; i++) {
+    const l = Math.floor(i / cols), naLinha = l === linhas - 1 ? n - cols * (linhas - 1) : cols;
+    const c = i - l * cols;
+    out.push({ x: c / naLinha, y: l / linhas, w: 1 / naLinha, h: 1 / linhas });
+  }
+  return out;
+}
+const r4 = (v) => Math.round(v * 10000) / 10000;
+
+// ---- desenho das janelas da tela atual
+const GAP = 2;
+function areaTam() { const a = $("painel"); return { AW: a.clientWidth, AH: a.clientHeight }; }
+function pxDe(j, AW, AH) { return { x: j.x * AW, y: j.y * AH, w: j.w * AW, h: j.h * AH }; }
+function aplicarPx(el, r) {
+  el.style.left = `${Math.round(r.x + GAP)}px`; el.style.top = `${Math.round(r.y + GAP)}px`;
+  el.style.width = `${Math.max(Math.round(r.w - 2 * GAP), 40)}px`; el.style.height = `${Math.max(Math.round(r.h - 2 * GAP), 30)}px`;
+}
+function posicionar() {
+  const t = telaAtual(), { AW, AH } = areaTam();
+  if (!t) return;
+  t.jan.forEach((j, i) => {
+    const el = document.querySelector(`#painel .janela[data-j="${i}"]`);
+    if (!el) return;
+    if (t.max === i) { el.style.left = "0px"; el.style.top = "0px"; el.style.width = `${AW}px`; el.style.height = `${AH}px`; }
+    else aplicarPx(el, pxDe(j, AW, AH));
+    el.style.zIndex = String(i + 1);
+    el.classList.toggle("frente", i === t.jan.length - 1);
+  });
+}
+const ALCAS = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
+function desenharTela() {
+  const area = $("painel"), est = $("estacionamento"), t = telaAtual();
+  // devolve os painéis ao estacionamento antes de refazer as molduras
+  for (const p in CATALOGO) { const sec = $(CATALOGO[p][0]); if (sec && sec.parentNode !== est) est.appendChild(sec); }
+  area.querySelectorAll(".janela").forEach(el => el.remove());
+  if (t) {
+    janelasVisiveis(t).forEach(j => {
+      const i = t.jan.indexOf(j);
+      const el = document.createElement("div");
+      el.className = "janela"; el.dataset.j = String(i);
+      const abas = j.abas.map(p => `<button class="jan-aba${p === j.ativa ? " ativa" : ""}" draggable="true" data-p="${p}" role="tab" title="${esc(CATALOGO[p][1])}: arraste para outra janela ou para um espaço da tela">${esc(CATALOGO[p][1])}<span class="x" data-x="${p}" title="tirar este painel da tela">×</span></button>`).join("");
+      el.innerHTML = `<div class="jan-barra" title="arraste para mover; duplo clique maximiza"><div class="jan-abas">${abas}</div>` +
+        `<button data-a="mais" title="pôr outro painel nesta janela, como aba">+</button>` +
+        `<button data-a="max" title="${t.max === i ? "voltar ao tamanho" : "maximizar"}">${t.max === i ? "❐" : "□"}</button>` +
+        `<button data-a="fechar" title="fechar a janela (os painéis dela saem desta tela)">×</button></div>` +
+        ALCAS.map(d => `<div class="alca" data-dir="${d}"></div>`).join("");
+      const sec = $(CATALOGO[j.ativa][0]);
+      sec.classList.add("jan-corpo");
+      sec.classList.toggle("graf", GRAFICOS.includes(j.ativa));
+      el.insertBefore(sec, el.children[1]);
+      area.appendChild(el);
+    });
+  }
+  posicionar();
+  desenharAbas();
+  listarPaineis();
+  esconderTooltip();
+}
+// redesenha o que ficou visível (sem esperar o próximo estado)
+function renderVisiveis() {
+  if (!e_ultimo) return;
+  if (vendoGraficos()) { renderGraficos(e_ultimo); atualizaZoomChip(); }
+  if (visivel("foot")) renderFoot(e_ultimo);
+  if (visivel("repouso")) renderRepouso(e_ultimo);
+  if (vendoDom()) renderDom(e_ultimo.dom);
+  if (vendoDom() || visivel("sim")) renderSim(sim_ultimo);
+  if (visivel("foot") || visivel("repouso")) atualizar();
+}
+function mudouTela() { desenharTela(); renderVisiveis(); }
+
+// ---- ações
+function irTela(i) {
+  if (!(i >= 0 && i < telas.length)) return;
+  tela_i = i; mudouTela();
+}
+function mostrarPainel(p) {
+  let ti = ondeEsta(telaAtual(), p) >= 0 ? tela_i : telas.findIndex(t => ondeEsta(t, p) >= 0);
+  if (ti < 0) { abrirPainel(p); return; }
+  tela_i = ti;
+  const t = telaAtual(), j = t.jan[ondeEsta(t, p)];
+  j.ativa = p;
+  if (t.max != null && t.jan[t.max] !== j) t.max = null;
+  mudouTela();
+}
+function frente(i) {
+  const t = telaAtual();
+  if (i === t.jan.length - 1) return i;
+  const [j] = t.jan.splice(i, 1);
+  t.jan.push(j);
+  if (t.max != null) t.max = t.jan.indexOf(j);
+  document.querySelectorAll("#painel .janela").forEach(el => {
+    const k = Number(el.dataset.j);
+    el.dataset.j = String(k === i ? t.jan.length - 1 : k > i ? k - 1 : k);
+  });
+  posicionar();
+  return t.jan.length - 1;
+}
+// tira o painel de onde estiver nesta tela; janela vazia some
+function tirarPainel(t, p) {
+  const i = ondeEsta(t, p);
+  if (i < 0) return;
+  const j = t.jan[i];
+  j.abas = j.abas.filter(x => x !== p);
+  if (j.ativa === p) j.ativa = j.abas[0];
+  if (!j.abas.length) {
+    t.jan.splice(i, 1);
+    if (t.max === i) t.max = null; else if (t.max != null && t.max > i) t.max--;
+  }
+}
+// painel novo numa janela própria, em cascata
+function abrirPainel(p, geo) {
+  const t = telaAtual();
+  tirarPainel(t, p);
+  const k = t.jan.length % 6;
+  t.jan.push(Object.assign({ x: .18 + k * .03, y: .08 + k * .04, w: .45, h: .55, abas: [p], ativa: p }, geo || {}));
+  t.max = null;
+  mudouTela();
+}
+function porNaJanela(i, p) {
+  const t = telaAtual(), alvo = t.jan[i];
+  if (!alvo || alvo.abas.includes(p)) { if (alvo) { alvo.ativa = p; mudouTela(); } return; }
+  tirarPainel(t, p);
+  const k = t.jan.indexOf(alvo);
+  alvo.abas.push(p); alvo.ativa = p;
+  if (t.max != null && t.max !== k) t.max = null;
+  mudouTela();
+}
+function organizar() {
+  const t = telaAtual();
+  organizarGrade(t.jan.length).forEach((g, i) => Object.assign(t.jan[i], g));
+  t.max = null;
+  mudouTela();
+}
+
+// ---- abas das telas (barra de cima)
+function desenharAbas() {
+  $("abas").innerHTML = telas.map((t, i) =>
+    `<button class="aba${i === tela_i ? " ativa" : ""}" data-t="${i}" role="tab" title="${i < 9 ? `tecla ${i + 1}; ` : ""}duplo clique para renomear">` +
+    `${i < 9 ? `<span class="n">${i + 1}</span>` : ""}${esc(t.nome)}` +
+    (telas.length > 1 ? `<span class="fechar" data-fechar="${i}" title="apagar esta tela">×</span>` : "") + `</button>`).join("");
+}
+$("abas").onclick = (ev) => {
+  const f = ev.target.closest("[data-fechar]");
+  if (f) {
+    const i = Number(f.dataset.fechar);
+    // sem janela de diálogo: o segundo clique no mesmo × confirma
+    if (f.dataset.conf !== "1") {
+      f.dataset.conf = "1"; f.textContent = " apagar?"; f.style.color = "var(--red)";
+      setTimeout(() => { if (f.isConnected) desenharAbas(); }, 3000);
+      return;
+    }
+    if (telas.length > 1) {
+      telas.splice(i, 1);
+      if (tela_i >= telas.length || tela_i > i) tela_i = Math.max(0, tela_i - 1);
+      mudouTela();
+    }
+    return;
+  }
+  const b = ev.target.closest(".aba");
+  if (b && Number(b.dataset.t) !== tela_i) irTela(Number(b.dataset.t));
+};
+$("abas").ondblclick = (ev) => {
+  const b = ev.target.closest(".aba");
+  if (!b) return;
+  const i = Number(b.dataset.t), inp = document.createElement("input");
+  inp.type = "text"; inp.maxLength = 40; inp.value = telas[i].nome;
+  b.replaceChildren(inp); inp.focus(); inp.select();
+  const fim = (ok) => { if (ok && inp.value.trim()) telas[i].nome = inp.value.trim().slice(0, 40); desenharAbas(); };
+  inp.onkeydown = (e) => { if (e.key === "Enter") fim(true); if (e.key === "Escape") fim(false); e.stopPropagation(); };
+  inp.onblur = () => fim(true);
+};
+$("btn-tela-nova").onclick = () => {
+  telas.push({ id: `t${Date.now() % 1e8}`, nome: `Tela ${telas.length + 1}`, jan: [], max: null });
+  irTela(telas.length - 1);
+  $("det-paineis").open = true;
+};
+$("btn-organizar").onclick = organizar;
+$("btn-telas-fabrica").onclick = () => {
+  const b = $("btn-telas-fabrica");
+  if (b.dataset.conf !== "1") {
+    b.dataset.conf = "1"; b.textContent = "clique de novo para confirmar";
+    setTimeout(() => { b.dataset.conf = ""; b.textContent = "telas de fábrica"; }, 4000);
+    return;
+  }
+  b.dataset.conf = ""; b.textContent = "telas de fábrica";
+  telas = clonar(TELAS_FABRICA); tela_i = 0; mudouTela();
+};
+// ---- menu "painéis desta tela": marcar põe numa janela nova, desmarcar tira
+function listarPaineis() {
+  const t = telaAtual();
+  $("lista-paineis").innerHTML = Object.entries(CATALOGO).map(([p, [, nome]]) =>
+    `<label><input type="checkbox" data-painel="${p}"${t && ondeEsta(t, p) >= 0 ? " checked" : ""}> ${esc(nome)}</label>`).join("") +
+    `<div class="ag-nota">Arraste a janela pela barra e mude o tamanho pelas bordas. Arraste uma aba para outra janela para juntar, ou para um espaço vazio para separar. Duplo clique na barra maximiza.</div>`;
+}
+$("lista-paineis").onchange = (ev) => {
+  const c = ev.target.closest("input[data-painel]");
+  if (!c) return;
+  if (c.checked) abrirPainel(c.dataset.painel);
+  else { tirarPainel(telaAtual(), c.dataset.painel); mudouTela(); }
+};
+// ---- menu "+" da janela: escolhe o painel que entra como aba
+let menu_janela = null;
+function abrirMenuAba(i, botao) {
+  const t = telaAtual(), m = $("menu-aba"), r = botao.getBoundingClientRect();
+  menu_janela = i;
+  m.innerHTML = `<div class="dica">pôr nesta janela:</div>` + Object.entries(CATALOGO)
+    .filter(([p]) => !t.jan[i].abas.includes(p))
+    .map(([p, [, nome]]) => `<button data-painel="${p}">${esc(nome)}${ondeEsta(t, p) >= 0 ? " <span class='dica'>(muda de janela)</span>" : ""}</button>`).join("");
+  m.style.display = "block";
+  m.style.left = `${Math.max(4, Math.min(r.left, innerWidth - m.offsetWidth - 4))}px`;
+  m.style.top = `${Math.min(r.bottom + 2, innerHeight - m.offsetHeight - 4)}px`;
+}
+function fecharMenuAba() { $("menu-aba").style.display = "none"; menu_janela = null; }
+$("menu-aba").onclick = (ev) => {
+  const b = ev.target.closest("button[data-painel]");
+  if (b && menu_janela != null) porNaJanela(menu_janela, b.dataset.painel);
+  fecharMenuAba();
+};
+document.addEventListener("pointerdown", (ev) => {
+  if (menu_janela != null && !ev.target.closest("#menu-aba") && !ev.target.closest('[data-a="mais"]')) fecharMenuAba();
+}, true);
+
+// ---- cliques, arrasto e tamanho, tudo pela área (as molduras são refeitas)
+const idxJanela = (el) => Number(el.closest(".janela").dataset.j);
+$("painel").addEventListener("click", (ev) => {
+  const t = telaAtual();
+  const x = ev.target.closest(".jan-aba .x");
+  if (x) { ev.stopPropagation(); tirarPainel(t, x.dataset.x); mudouTela(); return; }
+  const aba = ev.target.closest(".jan-aba");
+  if (aba) {
+    const j = t.jan[idxJanela(aba)];
+    if (j && j.ativa !== aba.dataset.p) { j.ativa = aba.dataset.p; mudouTela(); }
+    return;
+  }
+  const b = ev.target.closest(".jan-barra button[data-a]");
+  if (!b) return;
+  const i = idxJanela(b);
+  if (b.dataset.a === "mais") { menu_janela === i ? fecharMenuAba() : abrirMenuAba(i, b); return; }
+  if (b.dataset.a === "max") { t.max = t.max === i ? null : i; mudouTela(); return; }
+  if (b.dataset.a === "fechar") { t.jan.splice(i, 1); if (t.max === i) t.max = null; else if (t.max != null && t.max > i) t.max--; mudouTela(); }
+});
+$("painel").addEventListener("dblclick", (ev) => {
+  const barra = ev.target.closest(".jan-barra");
+  if (!barra || ev.target.closest("button")) return;
+  const t = telaAtual(), i = idxJanela(barra);
+  t.max = t.max === i ? null : i; mudouTela();
+});
+function bordasOutras(i, AW, AH) {
+  const b = { x: [], y: [] }, t = telaAtual();
+  t.jan.forEach((j, k) => {
+    if (k === i) return;
+    const r = pxDe(j, AW, AH);
+    b.x.push(r.x, r.x + r.w); b.y.push(r.y, r.y + r.h);
+  });
+  return b;
+}
+$("painel").addEventListener("pointerdown", (ev) => {
+  const el = ev.target.closest(".janela");
+  if (!el || ev.button !== 0) return;
+  let i = frente(Number(el.dataset.j));
+  const t = telaAtual();
+  const alca = ev.target.closest(".alca");
+  const barra = ev.target.closest(".jan-barra");
+  if (t.max != null) return; // maximizada: nada se move
+  if (!alca && !(barra && !ev.target.closest("button"))) return;
+  ev.preventDefault();
+  const modo = alca ? alca.dataset.dir : "mover";
+  const { AW, AH } = areaTam();
+  const r0 = pxDe(t.jan[i], AW, AH), bordas = bordasOutras(i, AW, AH);
+  const x0 = ev.clientX, y0 = ev.clientY;
+  let r = r0;
+  el.classList.add("movendo");
+  el.setPointerCapture(ev.pointerId);
+  const mover = (e) => { r = calcGesto(modo, r0, e.clientX - x0, e.clientY - y0, AW, AH, bordas); aplicarPx(el, r); };
+  const soltar = () => {
+    el.removeEventListener("pointermove", mover); el.removeEventListener("pointerup", soltar); el.removeEventListener("pointercancel", soltar);
+    el.classList.remove("movendo");
+    Object.assign(t.jan[i], { x: r4(r.x / AW), y: r4(r.y / AH), w: r4(r.w / AW), h: r4(r.h / AH) });
+    posicionar();
+  };
+  el.addEventListener("pointermove", mover); el.addEventListener("pointerup", soltar); el.addEventListener("pointercancel", soltar);
+});
+// arrastar uma aba: para a barra de outra janela junta; para um espaço
+// da tela abre janela própria ali
+let aba_arrastada = null;
+$("painel").addEventListener("dragstart", (ev) => {
+  const aba = ev.target.closest && ev.target.closest(".jan-aba");
+  if (!aba) return;
+  aba_arrastada = aba.dataset.p;
+  ev.dataTransfer.setData("text/plain", aba.dataset.p);
+  ev.dataTransfer.effectAllowed = "move";
+});
+$("painel").addEventListener("dragover", (ev) => {
+  if (!aba_arrastada) return;
+  ev.preventDefault();
+  const barra = ev.target.closest(".jan-barra");
+  document.querySelectorAll(".jan-barra.alvo").forEach(b => { if (b !== barra) b.classList.remove("alvo"); });
+  if (barra) barra.classList.add("alvo");
+  $("painel").classList.toggle("solta", !barra);
+});
+$("painel").addEventListener("dragleave", (ev) => { if (ev.target === $("painel")) $("painel").classList.remove("solta"); });
+$("painel").addEventListener("drop", (ev) => {
+  if (!aba_arrastada) return;
+  ev.preventDefault();
+  const p = aba_arrastada, barra = ev.target.closest(".jan-barra");
+  aba_arrastada = null;
+  $("painel").classList.remove("solta");
+  if (barra) { porNaJanela(idxJanela(barra), p); return; }
+  const a = $("painel").getBoundingClientRect(), { AW, AH } = areaTam();
+  const w = .4, h = .5;
+  const x = Math.min(Math.max((ev.clientX - a.left) / AW - w / 2, 0), 1 - w);
+  const y = Math.min(Math.max((ev.clientY - a.top) / AH - .02, 0), 1 - h);
+  abrirPainel(p, { x: r4(x), y: r4(y), w, h });
+});
+$("painel").addEventListener("dragend", () => {
+  aba_arrastada = null;
+  $("painel").classList.remove("solta");
+  document.querySelectorAll(".jan-barra.alvo").forEach(b => b.classList.remove("alvo"));
+});
+// tamanho da área mudou (janela do programa, barra que quebrou linha):
+// reposiciona; gráfico que mudou de tamanho é redesenhado no tamanho novo
+let redesenho_pendente = false;
+function pedirRedesenho() {
+  if (redesenho_pendente) return;
+  redesenho_pendente = true;
+  requestAnimationFrame(() => {
+    redesenho_pendente = false;
+    if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
+  });
+}
+if (typeof ResizeObserver === "function") {
+  new ResizeObserver(() => posicionar()).observe($("painel"));
+  const ro = new ResizeObserver(pedirRedesenho);
+  for (const id of ["ch-candles", "ch-cvd", "ch-volliq", "ch-perfil", "ch-range"]) ro.observe($(id));
+} else {
+  window.addEventListener("resize", () => { posicionar(); pedirRedesenho(); });
+}
+// títulos longos ficam numa linha; o texto inteiro aparece ao parar o mouse
+document.addEventListener("mouseover", (ev) => {
+  const h = ev.target.closest && ev.target.closest(".jan-corpo > h2");
+  if (h) h.title = h.textContent.trim();
+});
+// tamanho real da caixa do gráfico em px (o desenho usa a escala 1:1, texto
+// legível em qualquer tamanho); painel escondido usa o tamanho padrão
+const DIM = {};
+function dimGrafico(box, Wp, Hp) {
+  const w = Math.round(box.clientWidth || 0), h = Math.round(box.clientHeight || 0);
+  const d = w >= 160 && h >= 80 ? [w, h] : [Wp, Hp];
+  DIM[box.id] = d[0];
+  return d;
+}
+// ---- r29: layouts guardados só neste computador (desde r54 com as telas)
 const VISOES = ["tabelas", "graficos", "operacao", "footprint", "dom", "bt", "repouso"];
-const PAINEIS = { livro: "sec-livro", fita: "sec-fita", agressao: "sec-agressao", alertas: "sec-alertas" };
-const PESO_PAINEL = { livro: "1fr", fita: "1fr", agressao: "1.15fr", alertas: "0.85fr" };
 const LAYOUTS_PRONTOS = {
-  "pronto: leitura completa": { visao: "graficos", paineis: { livro: true, fita: true, agressao: true, alertas: true } },
-  "pronto: mesa de operação": { visao: "operacao", marcas: true, calor: true,
-                                paineis: { livro: false, fita: true, agressao: true, alertas: true } },
-  "pronto: DOM e fita": { visao: "dom", paineis: { livro: false, fita: true, agressao: false, alertas: true } },
+  "pronto: telas de fábrica": { telas: TELAS_FABRICA, tela: 0 },
+  "pronto: mesa de operação": { telas: TELAS_FABRICA, tela: 2, marcas: true, calor: true },
 };
 const CHAVE_LAYOUTS = "wt-mesa.layouts", CHAVE_ULTIMO = "wt-mesa.layout-ultimo";
-let paineis = { livro: true, fita: true, agressao: true, alertas: true };
-function aplicarPaineis() {
-  const vis = Object.keys(PAINEIS).filter(k => paineis[k]);
-  for (const k in PAINEIS) $(PAINEIS[k]).style.display = paineis[k] ? "" : "none";
-  const main = $("painel");
-  // janela estreita: a regra de tela estreita empilha tudo numa coluna
-  const largo = window.innerWidth > 1100;
-  main.style.gridTemplateColumns = largo && vis.length ? vis.map(k => PESO_PAINEL[k]).join(" ") : "";
-  main.style.gridTemplateRows = largo && !vis.length ? "minmax(0, 1fr)" : "";
-  document.querySelectorAll("#det-layout input[data-p]").forEach(c => { c.checked = !!paineis[c.dataset.p]; });
-}
-document.querySelectorAll("#det-layout input[data-p]").forEach(c => {
-  c.onchange = () => { paineis[c.dataset.p] = c.checked; aplicarPaineis(); if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo); };
-});
-window.addEventListener("resize", aplicarPaineis);
 // r31: menu de indicadores; o layout guarda as escolhas junto do resto
 function indMudou() { if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo); }
 document.querySelectorAll("#det-ind input[data-ind]").forEach(c => {
@@ -2293,9 +2756,8 @@ function guardarJson(chave, v) {
   try { localStorage.setItem(chave, JSON.stringify(v)); } catch (e) { /* sem armazenamento: só não guarda */ }
 }
 function layoutAtual() {
-  return { visao, periodo: Number($("sel-periodo").value), marcas: marcas_on, calor: calor_on,
-           dom_passo: Number($("sel-dom-passo").value), paineis: { ...paineis },
-           ind: JSON.parse(JSON.stringify(ind)) };
+  return { telas: clonar(telas), tela: tela_i, periodo: Number($("sel-periodo").value), marcas: marcas_on, calor: calor_on,
+           dom_passo: Number($("sel-dom-passo").value), ind: JSON.parse(JSON.stringify(ind)) };
 }
 // confere cada campo; o que não for válido fica como está
 function limparLayout(l) {
@@ -2306,10 +2768,9 @@ function limparLayout(l) {
   if (typeof l.marcas === "boolean") ok.marcas = l.marcas;
   if (typeof l.calor === "boolean") ok.calor = l.calor;
   if ([1, 10, 100, 1000].includes(l.dom_passo)) ok.dom_passo = l.dom_passo;
-  if (l.paineis && typeof l.paineis === "object") {
-    ok.paineis = {};
-    for (const k in PAINEIS) if (typeof l.paineis[k] === "boolean") ok.paineis[k] = l.paineis[k];
-  }
+  // layout de antes das telas: os painéis de cima não valem mais
+  const t = limparTelas(l.telas);
+  if (t) { ok.telas = t; ok.tela = Number.isInteger(l.tela) && l.tela >= 0 && l.tela < t.length ? l.tela : 0; }
   const i = limparInd(l.ind);
   if (i && Object.keys(i).length) ok.ind = i;
   return ok;
@@ -2317,7 +2778,7 @@ function limparLayout(l) {
 async function aplicarLayout(bruto) {
   const l = limparLayout(bruto);
   if (!l) return;
-  if (l.paineis) { paineis = { ...paineis, ...l.paineis }; aplicarPaineis(); }
+  if (l.telas) { telas = clonar(l.telas); tela_i = l.tela; mudouTela(); }
   if (l.ind) aplicarInd(l.ind);
   if (l.marcas !== undefined && l.marcas !== marcas_on) $("btn-marcas").onclick();
   if (l.calor !== undefined && l.calor !== calor_on) await $("btn-calor").onclick();
@@ -2329,7 +2790,7 @@ async function aplicarLayout(bruto) {
     $("sel-dom-passo").value = String(l.dom_passo);
     await $("sel-dom-passo").onchange();
   }
-  if (l.visao) setVisao(l.visao);
+  if (l.visao && !l.telas) setVisao(l.visao);
 }
 function listarLayouts() {
   const sel = $("sel-layout"), guardados = lerJson(CHAVE_LAYOUTS, {});
@@ -2366,22 +2827,23 @@ setInterval(() => {
   if (t !== ultimo_guardado) { ultimo_guardado = t; guardarJson(CHAVE_ULTIMO, layoutAtual()); }
 }, 2000);
 listarLayouts();
-aplicarPaineis();
-$("btn-foot").onclick = () => setVisao("footprint");
-$("btn-repouso").onclick = () => setVisao("repouso");
+desenharTela();
 $("btn-zoom+").onclick = () => zoomPor(0.5); // + aproxima
 $("btn-zoom-").onclick = () => zoomPor(2);    // − afasta
 $("btn-fim").onclick = () => irAoFim();
 
 // roda do mouse = zoom no instante sob o cursor; arrasto = deslocamento
 // horizontal. Ambos chamam as MESMAS funções nomedadas dos botões.
-function ligarNavegacao(id, W, PL, PR) {
+function ligarNavegacao(id, W0, PL, PR) {
   const box = $(id);
+  let W = W0; // largura do último desenho (escala 1:1 com a caixa)
+  const largura = () => { W = DIM[id] || W0; };
   // navegação sobre painel OCULTO (visão outra) tem rect zero: o evento
   // não pode calcular ms fracionado/infinito — ignorado sem efeito
   const rectOk = (r) => r.width > 0 && r.height > 0;
   box.addEventListener("wheel", (ev) => {
     ev.preventDefault();
+    largura();
     const r = box.getBoundingClientRect();
     if (!rectOk(r)) return;
     const frac = Math.min(Math.max((ev.clientX - r.left - PL / W * r.width)
@@ -2406,6 +2868,7 @@ function ligarNavegacao(id, W, PL, PR) {
     if (!v) return; // sem dados: arrasto protegido
     const r0 = box.getBoundingClientRect();
     if (!rectOk(r0)) return; // painel oculto: sem arrasto
+    largura();
     arrasto = { x: ev.clientX, v };
   });
   addEventListener("mousemove", (ev) => {
@@ -2424,6 +2887,7 @@ function ligarNavegacao(id, W, PL, PR) {
   addEventListener("mouseup", () => { arrasto = null; });
   box.addEventListener("mousemove", (ev) => {
     mouse_xy = { x: ev.clientX, y: ev.clientY };
+    largura();
     const r = box.getBoundingClientRect();
     if (!rectOk(r)) return;
     const tr = trechoAtual(e_ultimo);
@@ -2679,13 +3143,7 @@ $("btn-carregar").onclick = () => carregarPasta($("inp-pasta").value);
 // ---- r51: atalhos de navegação da mesa (só tela e replay; nada vira
 // ordem). Os do simulador (C/V/Z/Esc) têm prioridade quando ligados.
 const ATALHOS_MESA = [
-  ["1", "visao:tabelas", "tabelas"],
-  ["2", "visao:graficos", "gráficos"],
-  ["3", "visao:operacao", "operação (gráficos + DOM)"],
-  ["4", "visao:footprint", "footprint"],
-  ["5", "visao:dom", "DOM"],
-  ["6", "visao:repouso", "repouso"],
-  ["7", "visao:bt", "backtest"],
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => [String(n), `tela:${n}`, n === 1 ? "ir para a tela 1, 2… (pela ordem das abas)" : null]),
   [" ", "pausa", "pausar ou retomar o replay"],
   [".", "passo", "um evento (pausado)"],
   ["+", "zoom+", "aproximar os gráficos"],
@@ -2709,15 +3167,15 @@ function mostrarAjuda(abrir) {
   const el = $("ajuda-atalhos");
   const ab = abrir == null ? el.style.display === "none" : abrir;
   if (ab && !$("ajuda-tabela").innerHTML) {
-    $("ajuda-tabela").innerHTML = ATALHOS_MESA.map(([k, , d]) =>
-      `<tr><td><kbd>${esc(NOME_TECLA[k] || k.toUpperCase())}</kbd></td><td>${esc(d)}</td></tr>`).join("") +
+    $("ajuda-tabela").innerHTML = ATALHOS_MESA.filter(a => a[2]).map(([k, , d]) =>
+      `<tr><td><kbd>${esc(k === "1" ? "1 a 9" : NOME_TECLA[k] || k.toUpperCase())}</kbd></td><td>${esc(d)}</td></tr>`).join("") +
       `<tr><td><kbd>C</kbd> <kbd>V</kbd> <kbd>Z</kbd> <kbd>Esc</kbd></td><td>simulador: propor compra, venda, zerar, cancelar</td></tr>`;
   }
   el.style.display = ab ? "" : "none";
   return ab;
 }
 function executarAtalho(acao) {
-  if (acao.startsWith("visao:")) { setVisao(acao.slice(6)); return; }
+  if (acao.startsWith("tela:")) { irTela(Number(acao.slice(5)) - 1); return; }
   if (acao === "pausa") { invoke(e_ultimo && e_ultimo.pausado ? "mesa_retomar" : "mesa_pausar"); return; }
   if (acao === "passo") { invoke("mesa_passo"); return; }
   if (acao === "zoom+") { zoomPor(0.5); return; }
@@ -2728,7 +3186,7 @@ function executarAtalho(acao) {
 }
 document.addEventListener("keydown", (ev) => {
   const chk = document.getElementById("chk-sim-atalhos");
-  const simAtivo = !!(chk && chk.checked && vendoDom());
+  const simAtivo = !!(chk && chk.checked && (vendoDom() || visivel("sim")));
   const acao = atalhoMesa(ev, simAtivo, $("ajuda-atalhos").style.display !== "none");
   if (!acao) return;
   ev.preventDefault();
@@ -2800,28 +3258,7 @@ setInterval(atualizar, 150);
     // r29: sem visão pedida na linha de comando, volta ao último layout
     if (!cfg || !cfg.visao) await aplicarLayout(lerJson(CHAVE_ULTIMO, null));
     layout_restaurado = true;
-    if (cfg && cfg.visao === "repouso") {
-      setVisao("repouso");
-    } else if (cfg && (cfg.visao === "graficos" || cfg.visao === "footprint")) {
-      setVisao(cfg.visao === "footprint" ? "footprint" : "graficos");
-      // janela estreita: leva os gráficos para a visão ao abrir
-      // (main é o container rolável; nada fica cortado fora da tela)
-      // main nasce escondido até a sessão carregar, e a janela pode ser
-      // redimensionada depois do load: a cada volta, confere tamanho
-      // atual e estado visível antes de rolar até os gráficos.
-      for (let i = 0; i < 150; i++) {
-        await new Promise(r => setTimeout(r, 150));
-        const el = document.getElementById("ch-candles");
-        const pn = $("painel");
-        if (window.innerWidth <= 1100
-            && pn.style.display !== "none"
-            && el && el.innerHTML) {
-          el.scrollIntoView({ block: "start" });
-          if (pn.scrollTop < 100) pn.scrollTop = pn.scrollHeight;
-          break;
-        }
-      }
-    }
+    if (cfg && cfg.visao) setVisao(cfg.visao);
     if (!cfg || !cfg.auto_troca) return;
     const [inv, val] = cfg.auto_troca;
     const espera = (ms) => new Promise(r => setTimeout(r, ms));
