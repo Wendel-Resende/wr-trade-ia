@@ -502,6 +502,8 @@ struct EstadoFeed {
     periodo_ui: i64,
     /// Agrupamento do Super DOM em ticks (r25).
     dom_passo: i64,
+    /// r60: centralização da escada do Super DOM.
+    dom_centro: dom::CentroDom,
     /// Filtro da fita de negócios (Times & Trades).
     fita_filtro: FiltroFita,
     /// r27: mapa de calor ligado na tela (só então entra no estado).
@@ -547,6 +549,7 @@ impl EstadoFeed {
             metricas: Metricas::novo(1000),
             periodo_ui: 1000,
             dom_passo: dom::PASSO_PADRAO,
+            dom_centro: dom::CentroDom::default(),
             fita_filtro: FiltroFita::default(),
             range: std::cell::RefCell::new(None),
             calor_on: false,
@@ -2039,6 +2042,7 @@ fn limpar_estado(st: &mut EstadoFeed) {
     // sessão nova: identidade avança (a UI reinicia recorte/seleção)
     st.carga_seq += 1;
     st.sessao = None;
+    st.dom_centro.soltar();
     st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
     let regras = st.metricas.alertas.regras(); // regras valem entre sessões
     st.metricas = Metricas::novo(1000);
@@ -2088,6 +2092,7 @@ fn reiniciar_sessao_viva(st: &mut EstadoFeed) {
     // reinício por truncamento: sessão NOVA, identidade avança
     st.carga_seq += 1;
     st.sessao = None;
+    st.dom_centro.soltar();
     st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
     let regras = st.metricas.alertas.regras(); // regras valem entre sessões
     st.metricas = Metricas::novo(1000);
@@ -2132,6 +2137,7 @@ fn carregar_no_estado(st: &mut EstadoFeed, pasta: &str) -> Result<(), String> {
     st.bloqueios = bloqueios;
     if st.bloqueios.is_empty() {
         st.sessao = Some(sessao);
+        st.dom_centro.soltar();
         st.pausado = false;
     }
     // bloqueada: sessao continua None (limpar_estado) -> nada de cotação.
@@ -2218,7 +2224,9 @@ fn dom_estado(st: &EstadoFeed) -> Value {
     } else {
         None
     };
-    dom::dom_json(&dom::EntradaDom {
+    let natural = dom::centro_natural(&st.replay.livro, negocios);
+    let centro = st.dom_centro.escolher(natural, st.instante_ms);
+    let mut v = dom::dom_json(&dom::EntradaDom {
         livro: &st.replay.livro,
         negocios,
         agora_ms: st.instante_ms,
@@ -2227,7 +2235,22 @@ fn dom_estado(st: &EstadoFeed) -> Value {
         vwap_micros: vwap,
         passo_ticks: st.dom_passo,
         tick: st.ativo.tick_micros,
-    })
+        centro_micros: centro,
+    });
+    // r60: o preço atual pode ter saído da escada parada
+    let fora = match (natural, v["topo_micros"].as_i64(), v["fundo_micros"].as_i64(), v["passo_micros"].as_i64()) {
+        (Some(n), Some(t), Some(f), Some(w)) => {
+            if n >= t + w { "acima" } else if n < f { "abaixo" } else { "dentro" }
+        }
+        _ => "dentro",
+    };
+    v["centralizar"] = json!({
+        "modo": st.dom_centro.modo.nome(),
+        "segundos": st.dom_centro.modo.segundos(),
+        "natural_micros": natural,
+        "preco_atual": fora,
+    });
+    v
 }
 
 #[tauri::command]
@@ -2441,6 +2464,35 @@ fn mesa_set_fita_filtro(
     Ok(estado_json(&st))
 }
 
+/// r60: modo de centralização do Super DOM e ações de centralizar/rolar.
+fn set_dom_centro(st: &mut EstadoFeed, modo: Option<&str>, segundos: Option<i64>, acao: Option<&str>, linhas: i64) -> Result<(), String> {
+    if let Some(m) = modo {
+        st.dom_centro.definir(dom::ModoCentro::de(m, segundos.unwrap_or(5))?);
+    }
+    match acao {
+        None => Ok(()),
+        Some("centralizar") => {
+            st.dom_centro.soltar();
+            Ok(())
+        }
+        Some("rolar") => st.dom_centro.rolar(linhas, st.dom_passo * st.ativo.tick_micros.max(1)),
+        Some(a) => Err(format!("ação inválida: {a} (centralizar ou rolar)")),
+    }
+}
+
+#[tauri::command]
+fn mesa_dom_centro(
+    estado: State<'_, Arc<Mutex<EstadoFeed>>>,
+    modo: Option<String>,
+    segundos: Option<i64>,
+    acao: Option<String>,
+    linhas: Option<i64>,
+) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    set_dom_centro(&mut st, modo.as_deref(), segundos, acao.as_deref(), linhas.unwrap_or(0))?;
+    Ok(estado_json(&st))
+}
+
 #[tauri::command]
 fn mesa_set_dom_passo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, passo: i64) -> Result<Value, String> {
     let mut st = estado.lock().unwrap();
@@ -2516,6 +2568,7 @@ fn cmd_ir_para(st: &mut EstadoFeed, alvo_ms: i64) -> Result<i64, String> {
         let sessao = st.sessao.take();
         limpar_estado(st);
         st.sessao = sessao;
+        st.dom_centro.soltar();
     }
     st.parar_em = None;
     loop {
@@ -3746,6 +3799,7 @@ fn main() {
             mesa_ordem_limites,
             mesa_set_periodo,
             mesa_set_dom_passo,
+            mesa_dom_centro,
             mesa_set_fita_filtro,
             mesa_set_range,
             mesa_exportar,
@@ -4607,6 +4661,22 @@ mod testes {
         assert!(d["exec_janela"]["compra_sats"].as_u64().unwrap() >= 150_000_000);
         st.dom_passo = dom::validar_passo(1).unwrap();
         assert_eq!(estado_json(&st)["dom"]["passo_micros"], 10_000);
+        // r60: escada parada, rolada 3 linhas para cima, e centralizar de novo
+        assert_eq!(d["centralizar"]["modo"], "sempre");
+        set_dom_centro(&mut st, Some("nunca"), None, None, 0).unwrap();
+        let c0 = estado_json(&st)["dom"]["centro_micros"].as_i64().unwrap();
+        set_dom_centro(&mut st, None, None, Some("rolar"), 3).unwrap();
+        let d2 = estado_json(&st)["dom"].clone();
+        assert_eq!(d2["centro_micros"].as_i64().unwrap(), c0 + 3 * 10_000);
+        assert_eq!(d2["centralizar"]["modo"], "nunca");
+        set_dom_centro(&mut st, None, None, Some("rolar"), 100).unwrap();
+        assert_eq!(estado_json(&st)["dom"]["centralizar"]["preco_atual"], "abaixo");
+        set_dom_centro(&mut st, None, None, Some("centralizar"), 0).unwrap();
+        assert_eq!(estado_json(&st)["dom"]["centralizar"]["preco_atual"], "dentro");
+        assert!(set_dom_centro(&mut st, Some("cada"), Some(0), None, 0).is_err());
+        assert!(set_dom_centro(&mut st, None, None, Some("pular"), 0).is_err());
+        set_dom_centro(&mut st, Some("sempre"), None, None, 0).unwrap();
+        assert!(set_dom_centro(&mut st, None, None, Some("rolar"), 1).is_err());
         // r26: a compra grande vira alerta, com o aviso de que não é sinal
         let al = &e["alertas"];
         assert!(al["lista"].as_array().unwrap().iter()

@@ -57,6 +57,131 @@ pub struct EntradaDom<'a> {
     pub passo_ticks: i64,
     /// r34: passo de preço do ativo da sessão (micros).
     pub tick: i64,
+    /// r60: centro escolhido pelo modo de centralização (None = centro
+    /// natural: meio do livro ou último negócio).
+    pub centro_micros: Option<i64>,
+}
+
+/// r60: como a escada acompanha o preço.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModoCentro {
+    /// Recentraliza a cada atualização (comportamento anterior).
+    Sempre,
+    /// Fica parada onde está; só o botão "centralizar" ou a rolagem mexem.
+    Nunca,
+    /// Recentraliza quando passam N ms do instante exibido.
+    Cada(i64),
+}
+
+impl ModoCentro {
+    pub fn de(modo: &str, segundos: i64) -> Result<Self, String> {
+        match modo {
+            "sempre" => Ok(Self::Sempre),
+            "nunca" => Ok(Self::Nunca),
+            "cada" if (1..=600).contains(&segundos) => Ok(Self::Cada(segundos * 1000)),
+            "cada" => Err(format!("intervalo inválido: {segundos} s (1 a 600)")),
+            _ => Err(format!("modo de centralização inválido: {modo} (sempre, nunca ou cada)")),
+        }
+    }
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Sempre => "sempre",
+            Self::Nunca => "nunca",
+            Self::Cada(_) => "cada",
+        }
+    }
+    pub fn segundos(self) -> Option<i64> {
+        match self {
+            Self::Cada(ms) => Some(ms / 1000),
+            _ => None,
+        }
+    }
+}
+
+/// r60: centro da escada guardado entre atualizações. `Cell` porque o
+/// Super DOM é montado com o estado só emprestado (`&EstadoFeed`).
+#[derive(Debug)]
+pub struct CentroDom {
+    pub modo: ModoCentro,
+    fixo: std::cell::Cell<Option<i64>>,
+    em_ms: std::cell::Cell<Option<i64>>,
+}
+
+impl Default for CentroDom {
+    fn default() -> Self {
+        Self { modo: ModoCentro::Sempre, fixo: Default::default(), em_ms: Default::default() }
+    }
+}
+
+impl CentroDom {
+    pub fn definir(&mut self, modo: ModoCentro) {
+        if modo != self.modo {
+            self.modo = modo;
+            self.soltar();
+        }
+    }
+    /// Esquece o centro guardado: a próxima atualização centraliza.
+    pub fn soltar(&self) {
+        self.fixo.set(None);
+        self.em_ms.set(None);
+    }
+    /// Desloca o centro guardado em `linhas` faixas (positivo = sobe).
+    /// No modo "sempre" não há centro guardado: devolve erro.
+    pub fn rolar(&self, linhas: i64, passo_micros: i64) -> Result<(), String> {
+        if self.modo == ModoCentro::Sempre {
+            return Err("no modo \"sempre\" a escada acompanha o preço; escolha \"nunca\" ou \"a cada N s\" para rolar".into());
+        }
+        if !(-500..=500).contains(&linhas) {
+            return Err(format!("rolagem inválida: {linhas} linhas (-500 a 500)"));
+        }
+        if let Some(c) = self.fixo.get() {
+            self.fixo.set(Some(c + linhas * passo_micros));
+        }
+        Ok(())
+    }
+    /// Centro a usar agora, dado o centro natural e o instante exibido.
+    pub fn escolher(&self, natural: Option<i64>, agora_ms: Option<i64>) -> Option<i64> {
+        match self.modo {
+            ModoCentro::Sempre => natural,
+            ModoCentro::Nunca => {
+                if self.fixo.get().is_none() {
+                    self.fixo.set(natural);
+                }
+                self.fixo.get()
+            }
+            ModoCentro::Cada(ms) => {
+                let vencido = match (self.em_ms.get(), agora_ms) {
+                    (Some(em), Some(a)) => a - em >= ms || a < em,
+                    (None, _) => true,
+                    (Some(_), None) => false,
+                };
+                if self.fixo.get().is_none() || vencido {
+                    if natural.is_some() {
+                        self.fixo.set(natural);
+                        self.em_ms.set(agora_ms);
+                    }
+                }
+                self.fixo.get().or(natural)
+            }
+        }
+    }
+}
+
+/// Centro natural da escada: meio entre melhor compra e melhor venda; sem
+/// livro válido, o último negócio contado.
+pub fn centro_natural(livro: &Livro, negocios: &[LinhaNegocio]) -> Option<i64> {
+    let (b, a) = if matches!(livro.estado(), EstadoLivro::Valido) {
+        let (bids, asks) = livro.profundidade(1);
+        (bids.first().map(|x| x.0), asks.first().map(|x| x.0))
+    } else {
+        (None, None)
+    };
+    match (b, a) {
+        (Some(b), Some(a)) => Some((a + b) / 2),
+        (Some(b), None) => Some(b),
+        (None, Some(a)) => Some(a),
+        _ => negocios.iter().rev().find(|n| n.conta).map(|n| n.preco_micros),
+    }
 }
 
 #[derive(Default, Clone)]
@@ -98,12 +223,12 @@ pub fn dom_json(e: &EntradaDom) -> Value {
     let melhor_venda = asks.first().map(|x| x.0);
     // último negócio contado até agora
     let ultimo = e.negocios.iter().rev().find(|n| n.conta);
-    let centro_preco = match (melhor_compra, melhor_venda) {
+    let centro_preco = e.centro_micros.or_else(|| match (melhor_compra, melhor_venda) {
         (Some(b), Some(a)) => Some((a + b) / 2),
         (Some(b), None) => Some(b),
         (None, Some(a)) => Some(a),
         _ => ultimo.map(|n| n.preco_micros),
-    };
+    });
     let base = json!({
         "fonte_horario": "recepcao_local",
         "passo_ticks": e.passo_ticks,
@@ -267,6 +392,9 @@ pub fn dom_json(e: &EntradaDom) -> Value {
         "desconhecido_sats": exec_total[2],
         "saldo_sats": exec_total[0] as i128 - exec_total[1] as i128,
     });
+    v["centro_micros"] = json!(centro);
+    v["topo_micros"] = json!(topo);
+    v["fundo_micros"] = json!(fundo);
     v["linhas"] = json!(rows);
     v
 }
@@ -306,6 +434,7 @@ mod tests {
         dom_json(&EntradaDom {
             livro: l, negocios: negs, agora_ms: Some(100_000), repouso_antes: antes,
             marcas, vwap_micros: Some(P - TICK), passo_ticks: passo, tick: TICK,
+            centro_micros: None,
         })
     }
 
@@ -425,5 +554,48 @@ mod tests {
         assert_eq!(vazio["estado"], "sem_dados");
         assert!(validar_passo(100).is_ok());
         assert!(validar_passo(50).is_err());
+    }
+
+    #[test]
+    fn centro_fixo_desloca_a_escada() {
+        let l = livro();
+        let v = dom_json(&EntradaDom {
+            livro: &l, negocios: &[], agora_ms: Some(100_000), repouso_antes: None,
+            marcas: &json!([]), vwap_micros: None, passo_ticks: 1, tick: TICK,
+            centro_micros: Some(P + 40 * TICK),
+        });
+        assert_eq!(v["centro_micros"], P + 40 * TICK);
+        assert_eq!(v["topo_micros"], P + (40 + LINHAS as i64) * TICK);
+        // o livro ficou abaixo da escada: nenhuma linha é a melhor compra
+        assert!(v["linhas"].as_array().unwrap().iter().all(|x| x["melhor_compra"] == false));
+        assert_eq!(centro_natural(&l, &[]), Some(P - TICK / 2));
+    }
+
+    #[test]
+    fn modos_de_centralizacao() {
+        let mut c = CentroDom::default();
+        assert_eq!(c.escolher(Some(100), Some(0)), Some(100));
+        assert!(c.rolar(1, 10).is_err());
+        // nunca: fica no primeiro centro, a rolagem mexe, centralizar solta
+        c.definir(ModoCentro::Nunca);
+        assert_eq!(c.escolher(Some(100), Some(0)), Some(100));
+        assert_eq!(c.escolher(Some(500), Some(9_000)), Some(100));
+        c.rolar(2, 10).unwrap();
+        assert_eq!(c.escolher(Some(500), Some(9_000)), Some(120));
+        c.soltar();
+        assert_eq!(c.escolher(Some(500), Some(9_000)), Some(500));
+        // a cada 5 s do instante exibido; voltar no replay recentraliza
+        c.definir(ModoCentro::de("cada", 5).unwrap());
+        assert_eq!(c.escolher(Some(100), Some(10_000)), Some(100));
+        assert_eq!(c.escolher(Some(200), Some(14_999)), Some(100));
+        assert_eq!(c.escolher(Some(300), Some(15_000)), Some(300));
+        assert_eq!(c.escolher(Some(400), Some(1_000)), Some(400));
+        // sem dados ainda: não prende um centro vazio
+        c.soltar();
+        assert_eq!(c.escolher(None, Some(2_000)), None);
+        assert_eq!(c.escolher(Some(7), Some(2_001)), Some(7));
+        assert!(ModoCentro::de("cada", 0).is_err());
+        assert!(ModoCentro::de("x", 1).is_err());
+        assert_eq!(ModoCentro::de("cada", 3).unwrap().segundos(), Some(3));
     }
 }
