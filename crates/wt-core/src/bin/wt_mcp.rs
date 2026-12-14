@@ -7,7 +7,8 @@
 //! Ferramentas:
 //!   leitura:   market.candles, market.ticks, market.book, account.info,
 //!              killswitch.get, trade.status, orders.list, flow.aggression,
-//!              flow.alerts, flow.indicators, flow.sessions, desk.snapshot
+//!              flow.alerts, flow.indicators, flow.sessions, desk.snapshot,
+//!              market.quotes
 //!   operação:  trade.propose, trade.execute
 //!
 //! Regra de ouro: leitura irrestrita; execução sempre atrás de
@@ -110,6 +111,10 @@ fn tools_list() -> Value {
              json!({"type":"object","properties":{
                  "session":{"type":"string","description":"pasta da sessão dentro da raiz --sessoes"}},
                "required":["session"]})),
+        tool("market.quotes", "Cotações públicas das últimas 24 h na Binance à vista (último, variação, abertura, fechamento anterior, máxima, mínima, VWAP, melhores ofertas, volume, financeiro, negócios). Só leitura, sem conta e sem chave. Não é previsão nem recomendação",
+             json!({"type":"object","properties":{
+                 "symbols":{"type":"array","items":{"type":"string"},"description":"1 a 50 símbolos da Binance, ex.: [\"BTCUSDT\",\"ETHUSDT\"]"}},
+               "required":["symbols"]})),
         tool("flow.sessions", "Sessões gravadas disponíveis para flow.aggression, flow.alerts, flow.indicators e desk.snapshot (só leitura)",
              json!({"type":"object","properties":{}})),
         tool("trade.execute", "Enviar intenção já aprovada pelo operador (kill switch, roteamento e limites checados no núcleo)",
@@ -244,6 +249,18 @@ fn flow_indicators(raiz: &std::path::Path, args: &Value) -> Value {
 
 /// Tamanho máximo aceito do retrato da tela (a mesa grava até 512 KB).
 const RETRATO_MAX: u64 = 1024 * 1024;
+
+/// `market.quotes`: cotações públicas de 24 h da Binance (só leitura).
+async fn market_quotes(base: &str, args: &Value) -> Value {
+    let simbolos: Vec<String> = match args["symbols"].as_array() {
+        Some(a) if a.iter().all(|x| x.is_string()) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        _ => return json!({ "error": "symbols deve ser uma lista de textos, ex.: [\"BTCUSDT\"]" }),
+    };
+    match wt_core::cotacoes::buscar_binance(base, &simbolos).await {
+        Ok((c, avisos)) => wt_core::cotacoes::resposta_json(&c, &avisos),
+        Err(e) => json!({ "error": e }),
+    }
+}
 
 /// `desk.snapshot`: lê `<sessão>/agente-mesa.json`, gravado pela mesa.
 fn desk_snapshot(raiz: &std::path::Path, args: &Value) -> Value {
@@ -406,6 +423,7 @@ impl Server {
             "flow.alerts" => flow_alerts(&self.sessoes, &args),
             "flow.indicators" => flow_indicators(&self.sessoes, &args),
             "desk.snapshot" => desk_snapshot(&self.sessoes, &args),
+            "market.quotes" => market_quotes(wt_core::cotacoes::BINANCE_API, &args).await,
             "flow.sessions" => match listar_sessoes(&self.sessoes) {
                 Ok(v) => json!({ "raiz": self.sessoes.display().to_string(), "sessions": v }),
                 Err(e) => json!({ "error": e }),
@@ -527,6 +545,19 @@ mod testes {
         assert!(nomes.contains(&"flow.alerts"));
         assert!(nomes.contains(&"flow.indicators"));
         assert!(nomes.contains(&"desk.snapshot"));
+        assert!(nomes.contains(&"market.quotes"));
+    }
+
+    #[tokio::test]
+    async fn cotacoes_validam_os_simbolos_antes_de_buscar() {
+        // endereço que não existe: se a validação falhasse, a busca daria erro de conexão
+        let base = "http://127.0.0.1:9";
+        assert!(market_quotes(base, &json!({})).await["error"].as_str().unwrap().contains("lista"));
+        assert!(market_quotes(base, &json!({"symbols": [1]})).await["error"].as_str().unwrap().contains("lista"));
+        let v = market_quotes(base, &json!({"symbols": ["btc/usdt"]})).await;
+        assert!(!v["error"].as_str().unwrap().contains("sem conexão"), "{v}");
+        let v = market_quotes(base, &json!({"symbols": ["BTCUSDT"]})).await;
+        assert!(v["error"].as_str().unwrap().contains("sem conexão"), "{v}");
     }
 
     #[test]
