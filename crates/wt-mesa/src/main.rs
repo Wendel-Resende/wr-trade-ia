@@ -175,6 +175,10 @@ struct CandleAgg {
     vol_sell_sats: u64,
     liq: i128,          // saldo líquido do intervalo (desconhecido fora)
     n: u64,
+    n_buy: u64,         // negócios por lado (r57: Força de Agressão)
+    n_sell: u64,
+    fin_buy: i128,      // financeiro por lado, em micros da moeda de cotação
+    fin_sell: i128,
 }
 
 /// Métricas dos negócios JÁ PROCESSADOS: cada negócio conta UMA vez
@@ -295,11 +299,17 @@ impl Metricas {
                     lc.vol_sell_sats += c.vol_sell_sats;
                     lc.liq += c.liq;
                     lc.n += c.n;
+                    lc.n_buy += c.n_buy;
+                    lc.n_sell += c.n_sell;
+                    lc.fin_buy += c.fin_buy;
+                    lc.fin_sell += c.fin_sell;
                 }
                 _ => out.push((bucket, CandleAgg {
                     o: c.o, h: c.h, l: c.l, c: c.c,
                     vol_sats: c.vol_sats, vol_buy_sats: c.vol_buy_sats,
-                    vol_sell_sats: c.vol_sell_sats, liq: c.liq, n: c.n })),
+                    vol_sell_sats: c.vol_sell_sats, liq: c.liq, n: c.n,
+                    n_buy: c.n_buy, n_sell: c.n_sell,
+                    fin_buy: c.fin_buy, fin_sell: c.fin_sell })),
             }
         }
         out
@@ -350,9 +360,20 @@ impl Metricas {
         e.c = n.preco_micros;
         e.vol_sats += n.qtd_sats;
         e.n += 1;
+        let fin = (n.preco_micros as i128) * (n.qtd_sats as i128) / 100_000_000;
         let delta = match n.agressor {
-            "buy" => { e.vol_buy_sats += n.qtd_sats; n.qtd_sats as i128 }
-            "sell" => { e.vol_sell_sats += n.qtd_sats; -(n.qtd_sats as i128) }
+            "buy" => {
+                e.vol_buy_sats += n.qtd_sats;
+                e.n_buy += 1;
+                e.fin_buy += fin;
+                n.qtd_sats as i128
+            }
+            "sell" => {
+                e.vol_sell_sats += n.qtd_sats;
+                e.n_sell += 1;
+                e.fin_sell += fin;
+                -(n.qtd_sats as i128)
+            }
             _ => 0, // desconhecido: entra no volume e no VWAP, fora do saldo
         };
         e.liq += delta;
@@ -1014,6 +1035,11 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
                 "liq_sats": c.liq,
                 "saldo_acum_sats": acum,
                 "n": c.n,
+                // r57: negócios e financeiro por lado (Força de Agressão,
+                // saldo por tipo de volume). Financeiro em micros.
+                "n_buy": c.n_buy, "n_sell": c.n_sell,
+                "fin_buy_micros": c.fin_buy as i64,
+                "fin_sell_micros": c.fin_sell as i64,
                 "parcial": parcial,
             })
         }).collect();

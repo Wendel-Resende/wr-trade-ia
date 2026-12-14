@@ -7,7 +7,7 @@
 //! Ferramentas:
 //!   leitura:   market.candles, market.ticks, market.book, account.info,
 //!              killswitch.get, trade.status, orders.list, flow.aggression,
-//!              flow.alerts, flow.sessions
+//!              flow.alerts, flow.indicators, flow.sessions
 //!   operação:  trade.propose, trade.execute
 //!
 //! Regra de ouro: leitura irrestrita; execução sempre atrás de
@@ -92,7 +92,21 @@ fn tools_list() -> Value {
                          "tendencia":{"type":"boolean"},
                          "intervalo_ms":{"type":"integer","description":"0 a 3600000"}}}},
                "required":["session"]})),
-        tool("flow.sessions", "Sessões gravadas disponíveis para flow.aggression e flow.alerts (só leitura)",
+        tool("flow.indicators", "Indicadores de fluxo de uma sessão gravada (só leitura): Força de Agressão por vela (compradores, vendedores, delta), saldo acumulado por tipo de volume com zeramento por dia, ano, nunca ou automático, e média móvel opcional. Descreve o fluxo já negociado; não é previsão nem recomendação",
+             json!({"type":"object","properties":{
+                 "session":{"type":"string","description":"pasta da sessão dentro da raiz --sessoes"},
+                 "period_ms":{"type":"integer","description":"tamanho da vela em ms, padrão 60000, de 1000 a 86400000"},
+                 "volume_type":{"type":"string","enum":["quantidade","financeiro","negocios"],"description":"padrão quantidade"},
+                 "reset":{"type":"string","enum":["automatico","diario","anual","total"],"description":"quando o saldo acumulado volta a zero; automático = diário em velas menores que um dia, anual nas outras. Padrão automático"},
+                 "average":{"type":"object","description":"opcional: média móvel de compradores, vendedores e saldo",
+                     "properties":{"type":{"type":"string","enum":["aritmetica","exponencial","wilder","ponderada"]},
+                                   "n":{"type":"integer","description":"2 a 500"}}},
+                 "timezone_offset_ms":{"type":"integer","description":"opcional: fuso para a virada do dia; padrão é o do mercado (B3 -10800000, Binance 0)"},
+                 "until_ms":{"type":"integer","description":"opcional: para na primeira linha recebida depois desta hora local (epoch ms)"},
+                 "until_line":{"type":"integer","description":"opcional: lê só as primeiras N linhas da fita"},
+                 "max_candles":{"type":"integer","description":"velas devolvidas (as mais recentes), padrão 100, máximo 2000"}},
+               "required":["session"]})),
+        tool("flow.sessions", "Sessões gravadas disponíveis para flow.aggression, flow.alerts e flow.indicators (só leitura)",
              json!({"type":"object","properties":{}})),
         tool("trade.execute", "Enviar intenção já aprovada pelo operador (kill switch, roteamento e limites checados no núcleo)",
              json!({"type":"object","properties":{"intent_id":{"type":"string"}},"required":["intent_id"]})),
@@ -162,6 +176,63 @@ fn flow_aggression(raiz: &std::path::Path, args: &Value) -> Value {
         ate_linha: args["until_line"].as_u64().map(|n| n as usize),
     };
     match wt_core::fita_mesa::leitura_agressao_pasta(&pasta, corte, max) {
+        Ok(v) => v,
+        Err(e) => json!({ "error": e }),
+    }
+}
+
+/// Opções de `flow.indicators`, validadas. Devolve as opções e se o fuso
+/// veio explícito.
+fn opcoes_indicadores(args: &Value) -> Result<(wt_core::indicadores_fluxo::OpcoesIndicadores, bool), String> {
+    use wt_core::indicadores_fluxo::{Acumulo, OpcoesIndicadores, TipoMedia, TipoVolume};
+    let periodo_ms = args["period_ms"].as_i64().unwrap_or(60_000);
+    if !(1_000..=86_400_000).contains(&periodo_ms) {
+        return Err("period_ms fora de 1000 a 86400000".into());
+    }
+    let tipo = match args["volume_type"].as_str() {
+        None => TipoVolume::Quantidade,
+        Some(t) => TipoVolume::de(t).ok_or_else(|| format!("volume_type desconhecido: {t}"))?,
+    };
+    let acumulo = match args["reset"].as_str() {
+        None => Acumulo::Automatico,
+        Some(t) => Acumulo::de(t).ok_or_else(|| format!("reset desconhecido: {t}"))?,
+    };
+    let media = match args.get("average") {
+        None | Some(Value::Null) => None,
+        Some(m) => {
+            let t = m["type"].as_str().unwrap_or("aritmetica");
+            let tm = TipoMedia::de(t).ok_or_else(|| format!("average.type desconhecido: {t}"))?;
+            let n = m["n"].as_u64().unwrap_or(9);
+            if !(2..=500).contains(&n) {
+                return Err("average.n fora de 2 a 500".into());
+            }
+            Some((tm, n as usize))
+        }
+    };
+    let fuso = args["timezone_offset_ms"].as_i64();
+    if fuso.is_some_and(|f| f.abs() > 14 * 3_600_000) {
+        return Err("timezone_offset_ms fora de ±14 h".into());
+    }
+    let max_velas = args["max_candles"].as_u64().unwrap_or(100).clamp(1, 2000) as usize;
+    Ok((OpcoesIndicadores { periodo_ms, tipo, acumulo, media, fuso_ms: fuso.unwrap_or(0), max_velas },
+        fuso.is_some()))
+}
+
+/// `flow.indicators`: Força de Agressão e saldo acumulado da fita gravada.
+fn flow_indicators(raiz: &std::path::Path, args: &Value) -> Value {
+    let pasta = match pasta_sessao(raiz, args["session"].as_str().unwrap_or("")) {
+        Ok(p) => p,
+        Err(e) => return json!({ "error": e }),
+    };
+    let (op, explicito) = match opcoes_indicadores(args) {
+        Ok(x) => x,
+        Err(e) => return json!({ "error": e }),
+    };
+    let corte = wt_core::fita_mesa::Corte {
+        ate_ms: args["until_ms"].as_i64(),
+        ate_linha: args["until_line"].as_u64().map(|n| n as usize),
+    };
+    match wt_core::fita_mesa::indicadores_fluxo_pasta(&pasta, corte, op, explicito) {
         Ok(v) => v,
         Err(e) => json!({ "error": e }),
     }
@@ -303,6 +374,7 @@ impl Server {
             }
             "flow.aggression" => flow_aggression(&self.sessoes, &args),
             "flow.alerts" => flow_alerts(&self.sessoes, &args),
+            "flow.indicators" => flow_indicators(&self.sessoes, &args),
             "flow.sessions" => match listar_sessoes(&self.sessoes) {
                 Ok(v) => json!({ "raiz": self.sessoes.display().to_string(), "sessions": v }),
                 Err(e) => json!({ "error": e }),
@@ -422,6 +494,25 @@ mod testes {
             .filter_map(|x| x["name"].as_str()).collect();
         assert!(nomes.contains(&"flow.aggression") && nomes.contains(&"flow.sessions"));
         assert!(nomes.contains(&"flow.alerts"));
+        assert!(nomes.contains(&"flow.indicators"));
+    }
+
+    #[test]
+    fn opcoes_de_indicadores_validadas() {
+        let (op, explicito) = opcoes_indicadores(&json!({"session": "s1"})).unwrap();
+        assert_eq!((op.periodo_ms, op.max_velas, explicito), (60_000, 100, false));
+        assert!(op.media.is_none());
+        let (op, explicito) = opcoes_indicadores(&json!({"volume_type": "financeiro", "reset": "total",
+            "average": {"type": "wilder", "n": 14}, "timezone_offset_ms": -10_800_000,
+            "max_candles": 99_999})).unwrap();
+        assert_eq!((op.tipo.nome(), op.acumulo.nome(), op.max_velas, explicito, op.fuso_ms),
+                   ("financeiro", "total", 2000, true, -10_800_000));
+        for ruim in [json!({"period_ms": 10}), json!({"volume_type": "x"}), json!({"reset": "semanal"}),
+                     json!({"average": {"type": "wilder", "n": 1}}), json!({"timezone_offset_ms": 99_000_000_000i64})] {
+            assert!(opcoes_indicadores(&ruim).is_err(), "{ruim}");
+        }
+        let r = raiz_teste("ind");
+        assert!(flow_indicators(&r, &json!({"session": "../x"}))["error"].is_string());
     }
 
     #[test]

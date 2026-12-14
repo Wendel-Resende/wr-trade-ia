@@ -317,6 +317,73 @@ pub fn alertas_fluxo_fita(fita: &[Value], meta: &Value, corte: Corte, regras: Re
     Ok(out)
 }
 
+/// r57: indicadores de fluxo (Força de Agressão, saldo acumulado por tipo
+/// de volume, médias) de uma sessão gravada pela mesa, até o `corte`.
+/// Mesma validação da leitura: sessão bloqueada devolve `Err`. Sem
+/// `fuso_ms` explícito, usa o do mercado (B3: -3 h; Binance: UTC).
+pub fn indicadores_fluxo_pasta(pasta: &std::path::Path, corte: Corte,
+                               op: crate::indicadores_fluxo::OpcoesIndicadores,
+                               fuso_explicito: bool) -> Result<Value, String> {
+    let (fita, meta) = ler_pasta(pasta)?;
+    indicadores_fluxo_fita(&fita, &meta, corte, op, fuso_explicito)
+}
+
+/// Igual a [`indicadores_fluxo_pasta`], com a fita já em memória.
+pub fn indicadores_fluxo_fita(fita: &[Value], meta: &Value, corte: Corte,
+                              mut op: crate::indicadores_fluxo::OpcoesIndicadores,
+                              fuso_explicito: bool) -> Result<Value, String> {
+    let mut bloqueios = validar_sessao(fita, meta);
+    let ativo = Ativo::da_meta(meta).map_err(|e| format!("sessão bloqueada: {e}"))?;
+    let mut acc = AcumuladorNegocios::com_tick(ativo.tick_micros);
+    let mut negocios = Vec::new();
+    let mut linhas = 0u64;
+    let mut ultima_hora: Option<i64> = None;
+    let mut parado = false;
+    for (n, v) in fita.iter().enumerate() {
+        // acumula a fita inteira para validar (como a leitura), mas só
+        // guarda os negócios dentro do corte
+        let neg = acc.acumular(v, n + 1, &mut bloqueios);
+        if parado || corte.ate_linha.is_some_and(|max| n >= max) {
+            parado = true;
+            continue;
+        }
+        let hora = hora_linha(v);
+        if let (Some(lim), Some(h)) = (corte.ate_ms, hora) {
+            if h > lim {
+                parado = true;
+                continue;
+            }
+        }
+        if hora.is_some() {
+            ultima_hora = hora;
+        }
+        linhas += 1;
+        if let Some(x) = neg {
+            negocios.push(x);
+        }
+    }
+    if !bloqueios.is_empty() {
+        return Err(format!("sessão bloqueada: {}", bloqueios.join("; ")));
+    }
+    if !fuso_explicito {
+        op.fuso_ms = if ativo.eh_b3() { -3 * 3_600_000 } else { 0 };
+    }
+    let velas = crate::indicadores_fluxo::velas_da_fita(&negocios, op.periodo_ms);
+    let mut out = crate::indicadores_fluxo::indicadores_json(&velas, &op);
+    if let Value::Object(o) = &mut out {
+        o.insert("fonte".into(), json!({
+            "simbolo": meta.get("simbolo").and_then(|x| x.as_str()).unwrap_or("?"),
+            "origem": meta.get("fonte_dados").and_then(|x| x.as_str())
+                .unwrap_or("origem não registrada"),
+            "linhas_lidas": linhas,
+            "linhas_na_fita": fita.len(),
+            "ate_recepcao_ms": ultima_hora,
+            "fuso_ms": op.fuso_ms,
+        }));
+    }
+    Ok(out)
+}
+
 fn ler_pasta(pasta: &std::path::Path) -> Result<(Vec<Value>, Value), String> {
     let arq_fita = pasta.join("fita-raw.jsonl");
     let arq_meta = pasta.join("captura.json");
@@ -476,6 +543,26 @@ mod testes_alertas {
         assert!(a["recep_ms"].as_i64().unwrap() > hora, "{a}");
         assert!(r["aviso"].as_str().unwrap().contains("não sinal de entrada"));
         assert_eq!(r["fonte"]["linhas_lidas"], f.len() as u64);
+    }
+
+    #[test]
+    fn indicadores_da_fita_somam_o_saldo_e_respeitam_o_corte() {
+        use crate::indicadores_fluxo::{Acumulo, OpcoesIndicadores, TipoVolume};
+        let (f, linha, _) = fita();
+        let op = OpcoesIndicadores { periodo_ms: 60_000, tipo: TipoVolume::Quantidade,
+            acumulo: Acumulo::Automatico, media: None, fuso_ms: 999, max_velas: 10 };
+        let r = indicadores_fluxo_fita(&f, &meta(&f), Corte::default(), op, false).unwrap();
+        let v = r["velas"].as_array().unwrap();
+        assert_eq!(r["fonte"]["fuso_ms"], 0, "Binance usa UTC sem fuso explícito");
+        assert_eq!(v.last().unwrap()["saldo_acumulado"], (150_000_000i64 - 200 * 1000).to_string(), "{r}");
+        let negocios: u64 = v.iter().map(|x| x["negocios"].as_u64().unwrap()).sum();
+        assert_eq!(negocios, 501);
+        // corte antes da compra grande: ela não aparece
+        let c = Corte { ate_linha: Some(linha), ..Default::default() };
+        let r = indicadores_fluxo_fita(&f, &meta(&f), c, op, true).unwrap();
+        assert_eq!(r["fonte"]["fuso_ms"], 999);
+        assert_eq!(r["velas"].as_array().unwrap().last().unwrap()["saldo_acumulado"], "0", "{r}");
+        assert!(indicadores_fluxo_fita(&[], &Value::Null, Corte::default(), op, false).is_err());
     }
 
     #[test]
