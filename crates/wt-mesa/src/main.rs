@@ -2464,12 +2464,13 @@ fn main() {
         .and_then(|i| args.get(i + 1).cloned())
         .and_then(|s| s.parse::<usize>().ok());
     // Visão inicial da UI (tabelas|gráficos|footprint|repouso) para
-    // evidência visual de cada visão.
+    // evidência visual de cada visão. Sem `--visao`, vazio: a tela volta
+    // ao último layout usado (r29).
     let visao = args.iter().position(|a| a == "--visao")
         .and_then(|i| args.get(i + 1).cloned())
         .filter(|v| v == "tabelas" || v == "graficos" || v == "footprint"
                  || v == "repouso")
-        .unwrap_or_else(|| "tabelas".to_string());
+        .unwrap_or_default();
     // Troca automática na janela (verificação válida→inválida→válida):
     // a UI dispara o handler real do botão nos dois passos.
     // Leitura pública ao vivo: EXPLÍCITA (--ao-vivo). Sem a flag, a mesa
