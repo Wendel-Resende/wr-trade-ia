@@ -1,9 +1,5 @@
 // ---- r29: layouts guardados só neste computador (desde r54 com as telas)
 const VISOES = ["tabelas", "graficos", "operacao", "footprint", "dom", "bt", "repouso"];
-const LAYOUTS_PRONTOS = {
-  "pronto: telas de fábrica": { telas: TELAS_FABRICA, tela: 0 },
-  "pronto: mesa de operação": { telas: TELAS_FABRICA, tela: 2, marcas: true, calor: true },
-};
 const CHAVE_LAYOUTS = "wt-mesa.layouts", CHAVE_ULTIMO = "wt-mesa.layout-ultimo";
 // r31/r64: gerenciador de indicadores (delegação: os dois lugares são
 // redesenhados a cada mudança); o layout guarda a lista junto do resto
@@ -81,102 +77,141 @@ async function aplicarLayout(bruto) {
   }
   if (l.visao && !l.telas) setVisao(l.visao);
 }
-// r55: gerenciador de desktops: favorito (abre ao ligar), layout em uso e
-// guardar sozinho nele
-const CHAVE_FAVORITO = "wt-mesa.layout-favorito", CHAVE_AUTO = "wt-mesa.layout-auto";
-let layout_em_uso = null;
-const layoutPorNome = (n) => LAYOUTS_PRONTOS[n] || lerJson(CHAVE_LAYOUTS, {})[n];
-function layoutDeAbertura() {
-  const fav = lerJson(CHAVE_FAVORITO, null);
-  if (typeof fav === "string" && layoutPorNome(fav)) { layout_em_uso = fav; return layoutPorNome(fav); }
+// ---- parte 1: desktops do usuário. Cada desktop é uma tela com janelas e
+// os próprios ajustes (período, marcas, calor, DOM, indicadores). Toda
+// mudança é guardada sozinha; mexer num de fábrica cria uma cópia com o
+// mesmo nome. A janela solta nunca grava: quem manda é a principal.
+const CHAVE_DESKTOPS = "wt-mesa.desktops", CHAVE_FAVORITO = "wt-mesa.layout-favorito";
+let DESK = estadoFabrica();
+let layout_restaurado = false; // não sobrescrever antes de restaurar
+function abrirDesktops() {
+  const v = lerJson(CHAVE_DESKTOPS, null);
+  if (v) return (DESK = limparEstado(v, limparTelas));
+  // primeira abertura nesta versão: telas e layouts antigos vão para o backup
+  for (const k of [CHAVE_ULTIMO, CHAVE_LAYOUTS]) {
+    const bruto = localStorage.getItem(k);
+    if (bruto !== null && localStorage.getItem(k + ".v1-backup") === null) localStorage.setItem(k + ".v1-backup", bruto);
+  }
   const u = lerJson(CHAVE_ULTIMO, null);
-  // r64: o último guardado antes desta versão tinha as marcas ligadas por
-  // padrão, não por escolha: o gráfico abre limpo
+  // r64: o último guardado antes dessa versão tinha as marcas ligadas por padrão
   if (u && typeof u === "object" && !(u.v >= 64)) delete u.marcas;
-  return u;
+  DESK = migrarV1(u, limparTelas);
+  guardarJson(CHAVE_DESKTOPS, DESK);
+  return DESK;
 }
-function listarLayouts() {
-  const sel = $("sel-layout"), guardados = lerJson(CHAVE_LAYOUTS, {}), fav = lerJson(CHAVE_FAVORITO, null);
-  const nomes = [...Object.keys(LAYOUTS_PRONTOS), ...Object.keys(guardados).sort()];
-  if (nomes.includes(fav)) nomes.splice(nomes.indexOf(fav), 1), nomes.unshift(fav);
-  const antes = sel.value;
-  sel.innerHTML = nomes.map(n => `<option value="${esc(n)}">${n === fav ? "★ " : ""}${esc(n)}</option>`).join("");
-  if (nomes.includes(antes)) sel.value = antes;
-  $("chk-layout-auto").checked = lerJson(CHAVE_AUTO, false) === true;
-  $("layout-em-uso").textContent = layout_em_uso ? `em uso: ${layout_em_uso}` : "";
+const ajustesAtuais = () => { const l = layoutAtual(); return { periodo: l.periodo, marcas: l.marcas, calor: l.calor, dom_passo: l.dom_passo, ind: l.ind }; };
+const desktopAberto = () => DESK.desktops.find(d => d.id === (telaAtual() || {}).id);
+// guarda o que mudou nas telas; desktop de fábrica mexido ganha id de cópia
+function salvarDesktops() {
+  if (SOLTA || !layout_restaurado || aplicando_ajustes) return;
+  const r = sincronizar(DESK, telas, tela_i, ajustesAtuais());
+  for (const t of telas) if (r.renomeados[t.id]) t.id = r.renomeados[t.id];
+  const antes = JSON.stringify(DESK), depois = JSON.stringify(r.estado);
+  DESK = r.estado;
+  if (antes !== depois) { guardarJson(CHAVE_DESKTOPS, DESK); listarDesktops(); desenharAbas(); renderStatus(e_ultimo); }
 }
-$("btn-layout-usar").onclick = async () => {
-  const n = $("sel-layout").value;
-  await aplicarLayout(layoutPorNome(n));
-  layout_em_uso = n; listarLayouts();
-};
-function nomeLivre(base) {
-  const g = lerJson(CHAVE_LAYOUTS, {});
-  let n = base.slice(0, 40), k = 2;
-  while (g[n] || LAYOUTS_PRONTOS[n]) n = `${base.slice(0, 34)} (${k++})`;
-  return n;
+// abrir um desktop aplica os ajustes dele; o que valer depois de aplicar é
+// fixado sem criar cópia (abrir não é mexer)
+let aplicando_ajustes = false;
+async function abrirAjustesDoDesktop() {
+  const d = desktopAberto();
+  if (!d || SOLTA) return;
+  aplicando_ajustes = true;
+  try { await aplicarLayout(clonar(d.ajustes)); }
+  finally { aplicando_ajustes = false; }
+  DESK = fixarAjustes(DESK, d.id, ajustesAtuais());
+  listarDesktops();
 }
+async function aplicarDesktops(estado) {
+  DESK = estado;
+  const fav = lerJson(CHAVE_FAVORITO, null);
+  if (typeof fav === "string" && DESK.desktops.some(d => d.id === fav)) DESK.ativo = fav;
+  const p = paraTelas(DESK);
+  telas = p.telas; tela_i = p.i; mudouTela(); sincronizarSoltas(true);
+  await abrirAjustesDoDesktop();
+}
+async function voltarAosDeFabrica() {
+  salvarDesktops();
+  await aplicarDesktops(voltarFabrica(DESK));
+  guardarJson(CHAVE_DESKTOPS, DESK);
+  listarDesktops();
+}
+function listarDesktops() {
+  const sel = $("sel-layout"), imp = $("sel-importar");
+  if (!sel || !imp) return;
+  const fav = lerJson(CHAVE_FAVORITO, null), antes = sel.value;
+  sel.innerHTML = DESK.desktops.map(d => `<option value="${esc(d.id)}">${d.id === fav ? "★ " : ""}${esc(d.nome)}${d.fabrica ? " (fábrica)" : ""}</option>`).join("");
+  sel.value = DESK.desktops.some(d => d.id === antes) ? antes : DESK.ativo;
+  const antigos = lerJson(CHAVE_LAYOUTS + ".v1-backup", null) || lerJson(CHAVE_LAYOUTS, {});
+  const nomes = antigos && typeof antigos === "object" ? Object.keys(antigos).sort() : [];
+  imp.innerHTML = nomes.length ? nomes.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("") : "<option value=''>nenhum layout antigo</option>";
+  const a = desktopAberto();
+  $("layout-em-uso").textContent = a ? `aberto: ${a.nome}${a.fabrica ? " (fábrica)" : ""} · guardado sozinho` : "";
+}
+const idxDesktop = (id) => telas.findIndex(t => t.id === id);
+$("btn-layout-usar").onclick = () => { const i = idxDesktop($("sel-layout").value); if (i >= 0) irTela(i); };
+// salvar como: cópia do desktop aberto com outro nome, que passa a ser o aberto
+function salvarComo(nome) {
+  nome = String(nome || "").trim().slice(0, 40);
+  const t = telaAtual();
+  if (!nome || !t) return;
+  salvarDesktops();
+  const novo = clonar(t);
+  novo.id = `d${Date.now() % 1e8}`;
+  novo.nome = nomeUnico(telas.map(x => x.nome), nome);
+  novo.soltas = [];
+  telas.push(novo);
+  irTela(telas.length - 1);
+}
+$("btn-layout-salvar").onclick = () => { salvarComo($("inp-layout").value); $("inp-layout").value = ""; };
 $("btn-layout-duplicar").onclick = () => {
-  const n = $("sel-layout").value, l = layoutPorNome(n);
-  if (!l) return;
-  const g = lerJson(CHAVE_LAYOUTS, {}), novo = nomeLivre(`${n.replace(/^pronto: /, "")} (cópia)`);
-  g[novo] = clonar(l);
-  guardarJson(CHAVE_LAYOUTS, g);
-  listarLayouts(); $("sel-layout").value = novo;
+  const i = idxDesktop($("sel-layout").value);
+  if (i < 0) return;
+  if (i !== tela_i) irTela(i);
+  salvarComo(`${telas[i].nome} (cópia)`);
 };
 $("btn-layout-renomear").onclick = () => {
-  const n = $("sel-layout").value, novo = $("inp-layout").value.trim().slice(0, 40), g = lerJson(CHAVE_LAYOUTS, {});
-  if (!(n in g) || !novo || novo === n || g[novo] || LAYOUTS_PRONTOS[novo]) return;
-  g[novo] = g[n]; delete g[n];
-  guardarJson(CHAVE_LAYOUTS, g);
-  if (lerJson(CHAVE_FAVORITO, null) === n) guardarJson(CHAVE_FAVORITO, novo);
-  if (layout_em_uso === n) layout_em_uso = novo;
+  const i = idxDesktop($("sel-layout").value), novo = $("inp-layout").value.trim().slice(0, 40);
+  if (i < 0 || !novo) return;
+  telas[i].nome = nomeUnico(telas.filter((_, k) => k !== i).map(x => x.nome), novo);
   $("inp-layout").value = "";
-  listarLayouts(); $("sel-layout").value = novo;
+  salvarDesktops();
 };
 $("btn-layout-favorito").onclick = () => {
-  const n = $("sel-layout").value;
-  if (!layoutPorNome(n)) return;
-  guardarJson(CHAVE_FAVORITO, lerJson(CHAVE_FAVORITO, null) === n ? null : n);
-  listarLayouts();
-};
-$("chk-layout-auto").onchange = () => guardarJson(CHAVE_AUTO, $("chk-layout-auto").checked);
-$("btn-layout-salvar").onclick = () => {
-  const n = $("inp-layout").value.trim().slice(0, 40);
-  if (!n || LAYOUTS_PRONTOS[n]) return;
-  const g = lerJson(CHAVE_LAYOUTS, {});
-  g[n] = layoutAtual();
-  guardarJson(CHAVE_LAYOUTS, g);
-  layout_em_uso = n;
-  listarLayouts();
-  $("sel-layout").value = n;
-  $("inp-layout").value = "";
+  const id = $("sel-layout").value;
+  guardarJson(CHAVE_FAVORITO, lerJson(CHAVE_FAVORITO, null) === id ? null : id);
+  listarDesktops();
 };
 $("btn-layout-apagar").onclick = () => {
-  const n = $("sel-layout").value, g = lerJson(CHAVE_LAYOUTS, {});
-  if (!(n in g)) return;
-  delete g[n];
-  guardarJson(CHAVE_LAYOUTS, g);
-  if (lerJson(CHAVE_FAVORITO, null) === n) guardarJson(CHAVE_FAVORITO, null);
-  if (layout_em_uso === n) layout_em_uso = null;
-  listarLayouts();
-};
-// o último layout usado é guardado sozinho (só quando muda)
-let ultimo_guardado = "";
-let layout_restaurado = false; // não sobrescrever o último antes de restaurá-lo
-setInterval(() => {
-  if (!layout_restaurado) return;
-  const t = JSON.stringify(layoutAtual());
-  if (t === ultimo_guardado) return;
-  ultimo_guardado = t;
-  guardarJson(CHAVE_ULTIMO, layoutAtual());
-  // r55: guardar sozinho no layout em uso (os prontos não mudam)
-  if (lerJson(CHAVE_AUTO, false) === true && layout_em_uso && !LAYOUTS_PRONTOS[layout_em_uso]) {
-    const g = lerJson(CHAVE_LAYOUTS, {});
-    if (layout_em_uso in g) { g[layout_em_uso] = layoutAtual(); guardarJson(CHAVE_LAYOUTS, g); }
+  const b = $("btn-layout-apagar"), i = idxDesktop($("sel-layout").value);
+  if (i < 0 || telas.length < 2) return;
+  if (b.dataset.conf !== "1") {
+    b.dataset.conf = "1"; b.textContent = "clique de novo para apagar";
+    setTimeout(() => { b.dataset.conf = ""; b.textContent = "apagar"; }, 3000);
+    return;
   }
-}, 2000);
-listarLayouts();
+  b.dataset.conf = ""; b.textContent = "apagar";
+  salvarDesktops();
+  telas.splice(i, 1);
+  if (tela_i >= telas.length || tela_i > i) tela_i = Math.max(0, tela_i - 1);
+  mudouTela();
+  salvarDesktops();
+};
+$("btn-importar").onclick = () => {
+  const n = $("sel-importar").value, antigos = lerJson(CHAVE_LAYOUTS + ".v1-backup", null) || lerJson(CHAVE_LAYOUTS, {});
+  if (!n || !antigos || !antigos[n]) return;
+  salvarDesktops();
+  const e = importarLayout(DESK, antigos[n], limparTelas);
+  const novos = e.desktops.slice(DESK.desktops.length);
+  if (!novos.length) return;
+  DESK = e;
+  for (const d of novos) telas.push(Object.assign({ id: d.id }, clonar({ nome: d.nome, jan: d.jan, max: d.max, soltas: [], travada: d.travada })));
+  guardarJson(CHAVE_DESKTOPS, DESK);
+  irTela(idxDesktop(novos[0].id));
+};
+$("btn-salvar-como").onclick = () => { $("det-layout").open = true; $("inp-layout").focus(); };
+setInterval(salvarDesktops, 2000);
+listarDesktops();
 desenharTela();
 $("btn-zoom+").onclick = () => zoomPor(0.5); // + aproxima
 $("btn-zoom-").onclick = () => zoomPor(2);    // − afasta

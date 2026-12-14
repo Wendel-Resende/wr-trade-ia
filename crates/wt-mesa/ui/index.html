@@ -32,20 +32,21 @@
     <div class="layout-menu" id="lista-paineis"></div>
   </details>
   <details class="menu mn" id="det-layout">
-    <summary title="desktops: as telas, com janelas presas e soltas, guardadas com um nome neste computador">Desktops</summary>
+    <summary title="desktops: telas com janelas e ajustes, guardadas sozinhas com um nome neste computador">Desktops</summary>
     <div class="layout-menu">
-      <div>layouts: <select id="sel-layout"></select>
-        <button id="btn-layout-usar">usar</button>
-        <button id="btn-layout-apagar" title="apaga o layout guardado (os prontos não se apagam)">apagar</button></div>
-      <div><button id="btn-layout-duplicar" title="guarda uma cópia do layout escolhido com o nome &quot;(cópia)&quot;">duplicar</button>
+      <div>desktop: <select id="sel-layout"></select>
+        <button id="btn-layout-usar">abrir</button>
         <button id="btn-layout-favorito" title="o favorito é o que a mesa abre ao ligar (clique de novo para tirar)">★ favorito</button></div>
-      <div><input type="text" id="inp-layout" placeholder="nome do layout" maxlength="40">
-        <button id="btn-layout-salvar">guardar o atual</button>
-        <button id="btn-layout-renomear" title="troca o nome do layout escolhido pelo nome escrito ao lado">renomear</button></div>
-      <div><label title="cada mudança nas telas vai sozinha para o layout em uso (só layouts guardados por você)"><input type="checkbox" id="chk-layout-auto"> guardar sozinho no layout em uso</label>
+      <div><input type="text" id="inp-layout" placeholder="nome" maxlength="40">
+        <button id="btn-layout-salvar" title="cria uma cópia do desktop aberto com este nome">salvar como…</button>
+        <button id="btn-layout-renomear" title="troca o nome do desktop escolhido pelo nome escrito ao lado">renomear</button></div>
+      <div><button id="btn-layout-duplicar" title="cria uma cópia do desktop escolhido">duplicar</button>
+        <button id="btn-layout-apagar" title="apaga o desktop escolhido (pede um segundo clique)">apagar</button>
         <span id="layout-em-uso" class="ag-nota"></span></div>
-      <div><button id="btn-telas-fabrica" title="volta todas as telas à arrumação de fábrica; os layouts guardados continuam">telas de fábrica</button></div>
-      <div class="ag-nota">Guarda as telas (painéis, posição e tamanho de cada um), a tela aberta, período, marcas, mapa de calor, indicadores e agrupamento do DOM. Fica só neste computador. A mesa abre como você deixou.</div>
+      <div>importar layout antigo: <select id="sel-importar"></select>
+        <button id="btn-importar" title="traz as telas desse layout antigo como desktops novos">importar</button></div>
+      <div><button id="btn-telas-fabrica" title="volta os desktops de fábrica (Day Trade e os outros); as suas cópias continuam">voltar aos de fábrica</button></div>
+      <div class="ag-nota">Cada desktop guarda as janelas (presas e soltas), período, marcas, mapa de calor, indicadores e agrupamento do DOM. Toda mudança é guardada sozinha. Mexer num desktop de fábrica cria uma cópia sua com o mesmo nome. Fica só neste computador.</div>
     </div>
   </details>
   <details class="menu mn" id="mn-janela">
@@ -143,8 +144,9 @@
   <span class="sep"></span>
   <nav id="barra-telas">
     <span class="rot">Desktops:</span>
-    <div id="abas" role="tablist" aria-label="telas"></div>
-    <button id="btn-tela-nova" title="cria uma tela vazia; escolha os painéis dela em painéis desta tela">+</button>
+    <div id="abas" role="tablist" aria-label="desktops"></div>
+    <button id="btn-tela-nova" title="cria um desktop vazio; escolha as ferramentas dele em Exibir">+</button>
+    <button id="btn-salvar-como" title="salva o desktop aberto com outro nome">salvar como…</button>
   </nav>
 </div>
 
@@ -623,6 +625,7 @@
   <span id="st-msg" class="st-msg"></span>
 </footer>
 <script src="nucleo/cores.js"></script>
+<script src="nucleo/desktops.js"></script>
 <script src="legado/00-comum.js"></script>
 <script src="legado/01-aparencia.js"></script>
 <script src="legado/02-ativo-livro.js"></script>

@@ -62,20 +62,25 @@ function migrarV1(ultimo, limparTelasFn) {
   const telas = (limparTelasFn ? limparTelasFn(u.telas) : u.telas);
   if (!Array.isArray(telas) || !telas.length) return estadoFabrica();
   const ajustes = limparAjustes(u);
-  const out = [];
+  const out = [], mexidas = new Set();
   for (const t of telas) {
     const v1 = TELAS_FABRICA_V1.find(f => f.id === t.id);
     if (v1 && mesmaGeometria(v1.jan, t.jan) && !(t.soltas || []).length) {
       out.push(Object.assign(copiar(DESKTOPS_FABRICA.find(d => d.id === t.id)), { ajustes: copiar(ajustes) }));
       continue;
     }
+    if (IDS_FABRICA.includes(t.id)) mexidas.add(t.id);
     const ids = out.map(d => d.id).concat(IDS_FABRICA);
     const id = IDS_FABRICA.includes(t.id) || out.some(d => d.id === t.id) ? idUnico(ids, `${t.id}-meu`) : idUnico(ids, t.id);
     out.push(desdeTela(t, { id, fabrica: false, ajustes: copiar(ajustes) }));
   }
-  for (const f of DESKTOPS_FABRICA) if (!out.some(d => d.id === f.id)) out.push(copiar(f));
+  // de fábrica que faltam entram no fim, menos os que o usuário já tem
+  // mexidos (mesmo nome, viraria aba repetida); o Day Trade é novo e entra
+  for (const f of DESKTOPS_FABRICA)
+    if (!out.some(d => d.id === f.id) && (f.id === "operacao" || !mexidas.has(f.id))) out.push(copiar(f));
   const i = Number.isInteger(u.tela) && u.tela >= 0 && u.tela < telas.length ? u.tela : 0;
-  return { versao: 2, desktops: out, ativo: out[i].id };
+  // quem estava na Operação abre no Day Trade, que a substitui
+  return { versao: 2, desktops: out, ativo: telas[i].id === "operacao" ? "operacao" : out[i].id };
 }
 // telas de um layout antigo com nome entram como desktops novos
 function importarLayout(estado, layoutV1, limparTelasFn) {
@@ -127,4 +132,39 @@ function limparEstado(v, limparTelasFn) {
   }
   if (!out.length) return estadoFabrica();
   return { versao: 2, desktops: out, ativo: out.some(d => d.id === v.ativo) ? v.ativo : out[0].id };
+}
+// ---- ligação com a tela: a mesa trabalha com "telas" (janelas de cada
+// desktop) e um índice; os desktops guardados guardam também os ajustes
+const geomDe = (t) => ({ nome: t.nome, jan: t.jan, max: Number.isInteger(t.max) ? t.max : null,
+  soltas: t.soltas || [], travada: t.travada === true });
+function paraTelas(estado) {
+  const telas = estado.desktops.map(d => Object.assign({ id: d.id }, copiar(geomDe(d))));
+  const i = Math.max(0, estado.desktops.findIndex(d => d.id === estado.ativo));
+  return { telas, i };
+}
+// grava os ajustes em vigor ao abrir um desktop: abrir não é mexer, então
+// não cria cópia do de fábrica
+function fixarAjustes(estado, id, ajustes) {
+  const e = copiar(estado), d = e.desktops.find(x => x.id === id);
+  if (d) d.ajustes = limparAjustes(ajustes);
+  return e;
+}
+// compara as telas abertas com os desktops guardados: tela nova entra,
+// apagada sai, mudada é guardada (de fábrica vira cópia, com id novo em
+// renomeados); os ajustes em vigor valem só para o desktop aberto (i)
+function sincronizar(estado, telas, i, ajustesAtuais) {
+  const ids = estado.desktops.map(d => d.id).concat(telas.map(t => t.id));
+  const desktops = [], renomeados = {};
+  telas.forEach((t, k) => {
+    const d = estado.desktops.find(x => x.id === t.id);
+    const aj = k === i ? limparAjustes(ajustesAtuais) : (d ? copiar(d.ajustes) : {});
+    const g = copiar(geomDe(t));
+    if (!d) { desktops.push(Object.assign({ id: t.id }, g, { fabrica: false, ajustes: aj })); return; }
+    if (mesmaGeometria(geomDe(d), g) && mesmaGeometria(d.ajustes, aj)) { desktops.push(copiar(d)); return; }
+    let id = d.id;
+    if (d.fabrica) { id = idUnico(ids, `${d.id}-meu`); ids.push(id); renomeados[d.id] = id; }
+    desktops.push(Object.assign({ id }, g, { fabrica: false, ajustes: aj }));
+  });
+  const atv = telas[i] ? (renomeados[telas[i].id] || telas[i].id) : (desktops[0] && desktops[0].id);
+  return { estado: { versao: 2, desktops, ativo: atv }, renomeados };
 }

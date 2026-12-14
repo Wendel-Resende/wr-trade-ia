@@ -118,7 +118,7 @@ setInterval(atualizar, 150);
     // r55: janela solta não restaura layout nem guarda: quem manda é a principal
     if (SOLTA) return;
     // r29: sem visão pedida na linha de comando, volta ao favorito ou ao último layout
-    if (!cfg || !cfg.visao) await aplicarLayout(layoutDeAbertura());
+    await aplicarDesktops(abrirDesktops());
     layout_restaurado = true;
     if (cfg && cfg.visao) setVisao(cfg.visao);
     if (!cfg || !cfg.auto_troca) return;

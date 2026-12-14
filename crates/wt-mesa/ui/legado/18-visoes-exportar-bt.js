@@ -3,7 +3,9 @@
 const TELA_DA_VISAO = { graficos: "graficos", operacao: "operacao", footprint: "footprint", repouso: "repouso", bt: "backtest" };
 const PAINEL_DA_VISAO = { tabelas: "velas", graficos: "candles", operacao: "dom", footprint: "foot", dom: "dom", repouso: "repouso", bt: "bt" };
 function setVisao(v) {
-  const i = telas.findIndex(t => t.id === TELA_DA_VISAO[v]);
+  const alvo = TELA_DA_VISAO[v];
+  let i = telas.findIndex(t => t.id === alvo);
+  if (i < 0) i = telas.findIndex(t => t.id.startsWith(`${alvo}-meu`));
   if (i >= 0) { irTela(i); return; }
   if (PAINEL_DA_VISAO[v]) mostrarPainel(PAINEL_DA_VISAO[v]);
 }

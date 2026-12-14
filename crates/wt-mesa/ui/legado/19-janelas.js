@@ -31,21 +31,8 @@ const PAINEL_COM_CFG = ["fita", "alertas", "candles", "cvd", "forca", "range", "
 const cfg_ab = {};
 const GRAFICOS = ["candles", "cvd", "forca", "volliq", "perfil", "range"];
 const JAN = (x, y, w, h, ...abas) => ({ x, y, w, h, abas, ativa: abas[0] });
-const TELAS_FABRICA = [
-  { id: "leitura", nome: "Leitura do fluxo", jan: [
-    JAN(0, 0, .2, .6, "livro"), JAN(.2, 0, .25, .6, "fita", "velas"), JAN(.45, 0, .33, .6, "agressao"),
-    JAN(.78, 0, .22, .6, "alertas"), JAN(0, .6, .62, .4, "candles", "range", "foot"), JAN(.62, .6, .38, .4, "cvd", "volliq", "perfil")] },
-  { id: "graficos", nome: "Gráficos", jan: [
-    JAN(0, 0, .72, .64, "candles", "range"), JAN(.72, 0, .28, .64, "perfil", "volpreco"),
-    JAN(0, .64, .5, .36, "cvd"), JAN(.5, .64, .5, .36, "volliq")] },
-  { id: "operacao", nome: "Operação", jan: [
-    JAN(0, 0, .5, .68, "candles", "foot", "range"), JAN(0, .68, .5, .32, "cvd", "volliq"),
-    JAN(.5, 0, .25, .64, "dom"), JAN(.5, .64, .25, .36, "sim"),
-    JAN(.75, 0, .25, .56, "fita", "velas"), JAN(.75, .56, .25, .44, "alertas", "agressao")] },
-  { id: "footprint", nome: "Footprint", jan: [JAN(0, 0, .74, 1, "foot"), JAN(.74, 0, .26, 1, "fita", "agressao")] },
-  { id: "repouso", nome: "Repouso e livro", jan: [JAN(0, 0, .72, 1, "repouso"), JAN(.72, 0, .28, 1, "livro", "dom")] },
-  { id: "backtest", nome: "Backtest", jan: [JAN(0, 0, 1, 1, "bt")] },
-];
+// parte 1: os desktops de fábrica (com o Day Trade) vêm de nucleo/desktops.js
+const TELAS_FABRICA = paraTelas(estadoFabrica()).telas;
 const clonar = (x) => JSON.parse(JSON.stringify(x));
 let telas = clonar(TELAS_FABRICA), tela_i = 0;
 const telaAtual = () => telas[tela_i] || telas[0];
@@ -365,7 +352,10 @@ function mudouTela() { desenharTela(); renderVisiveis(); }
 // ---- ações
 function irTela(i) {
   if (!(i >= 0 && i < telas.length)) return;
+  // parte 1: guarda o desktop que estava aberto e aplica os ajustes do novo
+  if (typeof salvarDesktops === "function") salvarDesktops();
   tela_i = i; mudouTela();
+  if (typeof abrirAjustesDoDesktop === "function") abrirAjustesDoDesktop();
 }
 function mostrarPainel(p) {
   if (!Object.hasOwn(CATALOGO, p)) return;
@@ -687,7 +677,7 @@ $("btn-telas-fabrica").onclick = () => {
     return;
   }
   b.dataset.conf = ""; b.textContent = "telas de fábrica";
-  telas = clonar(TELAS_FABRICA); tela_i = 0; mudouTela();
+  voltarAosDeFabrica();
 };
 // ---- menu "painéis desta tela": marcar põe numa janela nova, desmarcar tira
 function listarPaineis() {

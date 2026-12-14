@@ -62,7 +62,7 @@ test("migrarV1: Operação mexida vira cópia do usuário e o Day Trade entra ta
   const minha = e.desktops.find(d => d.nome === "Operação");
   assert.ok(minha && minha.fabrica === false && minha.id !== "operacao");
   assert.equal(minha.jan[0].w, 0.4);
-  assert.equal(e.ativo, minha.id);
+  assert.equal(e.ativo, "operacao", "quem estava na Operação abre no Day Trade, que a substitui");
   assert.ok(e.desktops.some(d => d.id === "operacao" && d.nome === "Day Trade" && d.fabrica));
 });
 
@@ -126,4 +126,82 @@ test("limparEstado: ativo inexistente vira o primeiro; ids repetidos são descar
   const e = json(ev(`limparEstado(${JSON.stringify(f)})`));
   assert.equal(e.ativo, "operacao");
   assert.equal(e.desktops.length, 6);
+});
+
+// ---- Task 4: conciliação entre as telas abertas e os desktops guardados
+const telasDe = (e) => json(ev(`paraTelas(${JSON.stringify(e)})`));
+
+test("paraTelas dá as telas e o índice do ativo", () => {
+  const f = json(ev("estadoFabrica()"));
+  f.ativo = "graficos";
+  const r = telasDe(f);
+  assert.equal(r.i, 2);
+  assert.deepEqual(r.telas[0], { id: "operacao", nome: "Day Trade", jan: f.desktops[0].jan, max: null, soltas: [], travada: false });
+});
+
+test("sincronizar sem mudança mantém o estado igual", () => {
+  const f = json(ev("estadoFabrica()"));
+  const { telas, i } = telasDe(f);
+  ctx.__f = f;
+  const r = json(ev(`sincronizar(__f, ${JSON.stringify(telas)}, ${i}, {})`));
+  assert.deepEqual(r.estado, f);
+  assert.deepEqual(r.renomeados, {});
+});
+
+test("sincronizar: mover janela num de fábrica cria cópia e informa o id novo", () => {
+  const f = json(ev("estadoFabrica()"));
+  const { telas, i } = telasDe(f);
+  telas[0].jan[0].w = 0.3;
+  ctx.__f = f;
+  const r = json(ev(`sincronizar(__f, ${JSON.stringify(telas)}, ${i}, {})`));
+  const novo = r.renomeados.operacao;
+  assert.ok(novo && novo !== "operacao");
+  const d = r.estado.desktops[0];
+  assert.deepEqual([d.id, d.nome, d.fabrica, d.jan[0].w], [novo, "Day Trade", false, 0.3]);
+  assert.equal(r.estado.ativo, novo);
+});
+
+test("sincronizar: ajuste diferente no ativo também conta como mudança", () => {
+  const f = json(ev("estadoFabrica()"));
+  ctx.__f = ev(`fixarAjustes(estadoFabrica(), "operacao", { periodo: 1000 })`);
+  const { telas, i } = telasDe(json(ctx.__f));
+  const r = json(ev(`sincronizar(__f, ${JSON.stringify(telas)}, ${i}, { periodo: 60000 })`));
+  assert.equal(r.estado.desktops[0].fabrica, false);
+  assert.equal(r.estado.desktops[0].ajustes.periodo, 60000);
+  assert.equal(f.desktops[0].fabrica, true);
+});
+
+test("fixarAjustes não cria cópia", () => {
+  const e = json(ev(`fixarAjustes(estadoFabrica(), "operacao", { periodo: 5000, marcas: false })`));
+  assert.equal(e.desktops[0].fabrica, true);
+  assert.equal(e.desktops[0].id, "operacao");
+  assert.deepEqual(e.desktops[0].ajustes, { periodo: 5000, marcas: false });
+});
+
+test("sincronizar: tela nova entra, tela apagada sai, nome trocado vale", () => {
+  const f = json(ev("estadoFabrica()"));
+  const { telas } = telasDe(f);
+  telas.splice(5, 1); // apaga Backtest
+  telas.push({ id: "t123", nome: "Ações", jan: [], max: null, soltas: [], travada: false });
+  telas[1].nome = "Fluxo";
+  ctx.__f = f;
+  const r = json(ev(`sincronizar(__f, ${JSON.stringify(telas)}, 5, { periodo: 60000 })`));
+  const ids = r.estado.desktops.map(d => d.id);
+  assert.ok(!ids.includes("backtest"));
+  const acoes = r.estado.desktops.find(d => d.nome === "Ações");
+  assert.deepEqual([acoes.id, acoes.fabrica, acoes.ajustes.periodo], ["t123", false, 60000]);
+  assert.equal(r.estado.ativo, "t123");
+  const fluxo = r.estado.desktops[1];
+  assert.deepEqual([fluxo.nome, fluxo.fabrica], ["Fluxo", false]);
+});
+
+test("migrarV1: tela de fábrica mexida não ganha um de fábrica com o mesmo nome", () => {
+  const v1 = json(ev("TELAS_FABRICA_V1"));
+  v1[0].jan[0].w = 0.3;   // Leitura do fluxo mexida
+  v1[2].jan[0].w = 0.4;   // Operação mexida
+  const e = json(ev(`migrarV1(${JSON.stringify({ telas: v1, tela: 0 })})`));
+  const nomes = e.desktops.map(d => d.nome);
+  assert.equal(nomes.filter(n => n === "Leitura do fluxo").length, 1);
+  assert.ok(nomes.includes("Day Trade"), "o Day Trade é novo e entra");
+  assert.ok(nomes.includes("Operação"));
 });
