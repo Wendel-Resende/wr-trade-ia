@@ -487,6 +487,35 @@
   body:not(.tema-classico) #livro th { text-align: center; }
   body:not(.tema-classico) #livro td.q.grande { background: #ffff00; color: #000; }
   body:not(.tema-classico) #livro .spread-row td { color: var(--dim); font-weight: 400; background: transparent; border: 0; font-size: 11px; }
+  /* r65c: Super DOM como na referência: colunas de cor cheia, preço no meio,
+     último em laranja, barras de quantidade e boleta compacta embaixo */
+  body:not(.tema-classico) #sec-dom { display: flex; flex-direction: column; padding: 0; }
+  body:not(.tema-classico) #sec-dom .dom-wrap { flex: 1; min-height: 0; }
+  body:not(.tema-classico) table.dom th { position: sticky; top: 0; z-index: 2; background: var(--panel2); font-size: 12px; text-align: center; padding: 1px 4px; }
+  body:not(.tema-classico) table.dom td { line-height: 15px; padding: 0 5px; border-bottom: 0; color: #fff; font-size: 12px; }
+  body:not(.tema-classico) table.dom td.bid { background: #0a3d77; }
+  body:not(.tema-classico) table.dom tr.acima td.bid { background: #0063c6; }
+  body:not(.tema-classico) table.dom td.ask { background: #770000; }
+  body:not(.tema-classico) table.dom tr.acima td.ask { background: #b40808; }
+  body:not(.tema-classico) table.dom td.bid span.b { background: #2f86ee; opacity: 1; top: 1px; bottom: 1px; }
+  body:not(.tema-classico) table.dom td.ask span.b { background: #ff2a2a; opacity: 1; top: 1px; bottom: 1px; }
+  body:not(.tema-classico) table.dom td.ec, body:not(.tema-classico) table.dom td.ev { background: #1d1d1d; }
+  body:not(.tema-classico) table.dom td.ec span.b { background: #1f6fd0; opacity: .9; top: 1px; bottom: 1px; }
+  body:not(.tema-classico) table.dom td.ev span.b { background: #c41f1f; opacity: .9; top: 1px; bottom: 1px; }
+  body:not(.tema-classico) table.dom td.preco { min-width: 76px; font-weight: 400; }
+  body:not(.tema-classico) table.dom td.dest { background: var(--dom-dest, #e3c341); color: #111; }
+  body:not(.tema-classico) table.dom td.nd { color: #777; }
+  .dom-boleta { display: none; flex: none; flex-wrap: wrap; gap: 3px 4px; align-items: center; padding: 3px 4px; font-size: 11px;
+                background: var(--titulo); border-top: 1px solid #2a2a2a; }
+  body:not(.tema-classico) .dom-boleta { display: flex; }
+  .dom-boleta input { flex: none; width: 72px; height: 18px; padding: 0 4px; font-size: 11px; background: #1b1b1b; color: var(--txt); border: 1px solid #4a4a4a; }
+  .dom-boleta button { height: 20px; padding: 0 8px; font-size: 11px; }
+  .dom-boleta .db-c { background: #0063c6 !important; border-color: #1a7ae0 !important; color: #fff; }
+  .dom-boleta .db-v { background: #c40000 !important; border-color: #e02020 !important; color: #fff; }
+  .dom-boleta .db-sim { color: var(--amber); font-weight: 700; font-size: 10px; }
+  .dom-boleta .db-pos { color: var(--dim); white-space: nowrap; }
+  .dom-boleta .db-pos b { color: var(--txt); font-weight: 400; }
+  .dom-boleta .db-aguarda { color: var(--amber); }
 </style>
 </head>
 <body>
@@ -928,6 +957,18 @@
       <thead><tr id="dom-cab"></tr></thead>
       <tbody id="dom-corpo"></tbody>
     </table></div>
+    <div class="dom-boleta" id="dom-boleta" title="boleta do simulador: toda ordem é só simulada e espera a sua aprovação">
+      <button id="dom-bol-centro" title="leva a escada ao preço atual">Centralizar</button>
+      <span class="db-sim">SIMULADO</span>
+      <label>Qtd <input id="dom-bol-qtd" type="number" min="0.00001" step="0.001" value="0.01" /></label>
+      <label>Preço <input id="dom-bol-preco" type="text" inputmode="decimal" placeholder="mercado" /></label>
+      <button id="dom-bol-compra" class="db-c" title="propõe compra (limite no preço digitado, ou a mercado com o campo vazio); espera aprovação">Compra</button>
+      <button id="dom-bol-venda" class="db-v" title="propõe venda (limite no preço digitado, ou a mercado com o campo vazio); espera aprovação">Venda</button>
+      <button id="dom-bol-zerar" title="propõe zerar a posição a mercado; espera aprovação">Zerar</button>
+      <button id="dom-bol-inverter" title="propõe a ordem a mercado do lado oposto com o dobro da posição; espera aprovação">Inverter</button>
+      <button id="dom-bol-cancelar" title="cancela todas as ordens abertas no simulador">Cancelar</button>
+      <span id="dom-bol-pos" class="db-pos"></span>
+    </div>
     <div class="ag-nota">Escada do que o livro e a fita já mostraram até o instante exibido. ▲▼ iniciativa, ○ absorvida (◎ com parede no livro), ◆ varredura; verde = compra agressora, vermelho = venda agressora. Absorção é hipótese. Não é previsão nem recomendação.</div>
   </section>
   <section id="sec-sim">
@@ -1639,18 +1680,21 @@ function domMarcas(m) {
   return s.join(" ");
 }
 // ---- r60: Super DOM — colunas escolhidas, destaque por lote, centralização ----
+// r65: ordem e padrão como na referência: quantidade em repouso colada no
+// preço, agressão dos últimos 60 s por fora; Δ e rajadas ligam na engrenagem
 const DOM_COLS = [
-  { k: "d_compra", nome: "Δ compra 10 s", tit: "repouso de compra agora menos há 10 s; vazio = desconhecido" },
-  { k: "rep_compra", nome: "repouso compra" },
-  { k: "exec_venda", nome: "venda agrediu 60 s", tit: "venda agressora nos últimos 60 s (agride as compras)" },
-  { k: "preco", nome: "preço", fixa: true },
-  { k: "exec_compra", nome: "compra agrediu 60 s", tit: "compra agressora nos últimos 60 s (agride as vendas)" },
-  { k: "rep_venda", nome: "repouso venda" },
-  { k: "d_venda", nome: "Δ venda 10 s", tit: "repouso de venda agora menos há 10 s; vazio = desconhecido" },
-  { k: "marcas", nome: "rajadas 60 s", tit: "rajadas resolvidas nos últimos 60 s nesta faixa" },
+  { k: "d_compra", nome: "Δ C 10s", tit: "repouso de compra agora menos há 10 s; vazio = desconhecido" },
+  { k: "exec_venda", nome: "Agr. V 60s", tit: "venda agressora nos últimos 60 s (agride as compras)" },
+  { k: "rep_compra", nome: "Qtd. Compra", tit: "quantidade de compra em repouso no livro" },
+  { k: "preco", nome: "Preço", fixa: true },
+  { k: "rep_venda", nome: "Qtd. Venda", tit: "quantidade de venda em repouso no livro" },
+  { k: "exec_compra", nome: "Agr. C 60s", tit: "compra agressora nos últimos 60 s (agride as vendas)" },
+  { k: "d_venda", nome: "Δ V 10s", tit: "repouso de venda agora menos há 10 s; vazio = desconhecido" },
+  { k: "marcas", nome: "Rajadas", tit: "rajadas resolvidas nos últimos 60 s nesta faixa" },
 ];
+const DOM_COLS_PADRAO = ["exec_venda", "rep_compra", "preco", "rep_venda", "exec_compra"];
 function domOpPadrao() {
-  return { centro: "sempre", segundos: 5, colunas: Object.fromEntries(DOM_COLS.map(c => [c.k, true])),
+  return { v: 65, centro: "sempre", segundos: 5, colunas: Object.fromEntries(DOM_COLS.map(c => [c.k, DOM_COLS_PADRAO.includes(c.k)])),
     destaque: { regra: "maior_igual", lote: 10, cor: "#e3c341", agressao: false } };
 }
 function lerDomOp() {
@@ -1660,7 +1704,8 @@ function lerDomOp() {
   if (["sempre", "nunca", "cada"].includes(o.centro)) p.centro = o.centro;
   const sg = Math.round(Number(o.segundos));
   if (sg >= 1 && sg <= 600) p.segundos = sg;
-  for (const c of DOM_COLS) if (!c.fixa && o.colunas && typeof o.colunas[c.k] === "boolean") p.colunas[c.k] = o.colunas[c.k];
+  // colunas escolhidas antes da r65 eram todas ligadas por padrão: voltam ao novo padrão
+  if (o.v >= 65) for (const c of DOM_COLS) if (!c.fixa && o.colunas && typeof o.colunas[c.k] === "boolean") p.colunas[c.k] = o.colunas[c.k];
   const d = o.destaque || {};
   if (["maior_igual", "maior", "igual", "menor_igual", "menor", "desligado"].includes(d.regra)) p.destaque.regra = d.regra;
   if (Number.isFinite(Number(d.lote)) && Number(d.lote) >= 0) p.destaque.lote = Number(d.lote);
@@ -1793,6 +1838,10 @@ function simQtd() {
   return Number.isFinite(q) && q > 0 ? q : 0;
 }
 function renderSim(o) {
+  const bp = $("dom-bol-pos");
+  if (bp) bp.innerHTML = !o ? "" : `Pos <b>${o.posicao_sats > 0 ? "+" : ""}${agSats(o.posicao_sats)}</b>` +
+    (o.posicao_sats ? ` PM <b>${simUsd(o.preco_medio_micros)}</b> ${simSinal(o.resultado_total_micros)}` : "") +
+    (o.aguardando ? ` <span class='db-aguarda'>${o.aguardando} aguardando aprovação</span>` : "");
   if (!o) { $("sim-pos").textContent = "—"; return; }
   $("sim-pos").innerHTML = `<span>posição <b>${o.posicao_sats > 0 ? "+" : ""}${agSats(o.posicao_sats)}</b> ${ATIVO.base}</span>`
     + `<span>preço médio <b>${simUsd(o.preco_medio_micros)}</b></span>`
@@ -1933,6 +1982,36 @@ $("btn-sim-limites").onclick = (ev) => {
   simChamar("mesa_ordem_limites", { limites: { max_ordem_sats: s("inp-sim-lim-ordem"), max_posicao_sats: s("inp-sim-lim-pos") } });
 };
 $("chk-sim-dom").onchange = () => { if (e_ultimo) renderDom(e_ultimo.dom); };
+// r65: boleta compacta embaixo do Super DOM; usa o mesmo simulador e a mesma
+// aprovação da boleta completa. Nada sai da mesa.
+$("dom-bol-qtd").oninput = () => { $("inp-sim-qtd").value = $("dom-bol-qtd").value; };
+$("inp-sim-qtd").addEventListener("input", () => { $("dom-bol-qtd").value = $("inp-sim-qtd").value; });
+function domBolPreco() {
+  const t = String($("dom-bol-preco").value || "").trim();
+  if (!t) return null;
+  const v = Number(t.replace(",", "."));
+  return Number.isFinite(v) && v > 0 ? Math.round(v * 1e6) : NaN;
+}
+function domBolEnviar(lado) {
+  $("inp-sim-qtd").value = $("dom-bol-qtd").value;
+  const p = domBolPreco();
+  if (Number.isNaN(p)) { $("sim-erro").textContent = "preço inválido"; return null; }
+  return p == null ? simPropor(lado, "mercado") : simPropor(lado, "limite", p);
+}
+$("dom-bol-compra").onclick = () => domBolEnviar("compra");
+$("dom-bol-venda").onclick = () => domBolEnviar("venda");
+$("dom-bol-centro").onclick = () => $("btn-dom-centralizar").click();
+$("dom-bol-zerar").onclick = () => simChamar("mesa_ordem_zerar");
+$("dom-bol-cancelar").onclick = () => simChamar("mesa_ordem_cancelar", { ordem: null });
+$("dom-bol-inverter").onclick = () => {
+  const pos = sim_ultimo ? sim_ultimo.posicao_sats || 0 : 0;
+  if (!pos) { $("sim-erro").textContent = "sem posição para inverter"; return null; }
+  return simChamar("mesa_ordem_propor", { pedido: { lado: pos > 0 ? "venda" : "compra", qtd_sats: Math.abs(pos) * 2, tipo: "mercado", preco_micros: null } });
+};
+$("dom-corpo").addEventListener("dblclick", (ev) => {
+  const td = ev.target.closest ? ev.target.closest("td[data-p]") : null;
+  if (td) $("dom-bol-preco").value = px(Number(td.dataset.p));
+});
 // r60: opções do Super DOM (ligadas depois que a página inteira carregou)
 document.addEventListener("DOMContentLoaded", () => {
   domOpParaTela(); domCabecalho(); desenharDomColunas(); aplicarCentroDom();
