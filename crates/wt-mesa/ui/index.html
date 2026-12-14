@@ -43,7 +43,7 @@
   button:hover { border-color: var(--blue); }
   button.primary { border-color: var(--green); color: var(--green); }
   button.warn { border-color: var(--amber); color: var(--amber); }
-  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.1fr 1fr;
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.1fr 1fr 0.95fr;
          grid-template-rows: minmax(0, 1fr) minmax(0, 360px);
          gap: 1px; background: var(--line); overflow: auto; }
   .linha2 { grid-column: 1 / -1; display: grid; grid-template-columns: 1.2fr 1fr;
@@ -59,7 +59,7 @@
     /* janela estreita: controles fixos fora do main; o conteúdo rola
        para os gráficos manterem altura legível (nada cortado) */
     main { grid-template-columns: 1fr; overflow: auto;
-           grid-template-rows: minmax(240px, 320px) minmax(200px, 260px) auto; }
+           grid-template-rows: minmax(240px, 320px) minmax(200px, 260px) minmax(260px, 340px) auto; }
     /* empilhamento com ALTURA FIXA por painel: o grid de main não
        garante a altura da linha dos gráficos em janela estreita */
     .linha2 { display: block; }
@@ -128,6 +128,18 @@
   .ag-venda { color: var(--red); font-weight: 700; }
   .ag-desc { color: var(--dim); }
   .pos { color: var(--green); } .neg { color: var(--red); }
+  /* r21: leitura de agressão */
+  #sec-agressao h3 { font-size: 12px; color: var(--dim); margin: 10px 0 4px; font-weight: 600; }
+  .tend { font-size: 15px; font-weight: 700; padding: 6px 8px; border-radius: 4px;
+          border: 1px solid var(--line); background: var(--panel); margin: 4px 0; }
+  .tend.alta { color: var(--green); border-color: var(--green); }
+  .tend.baixa { color: var(--red); border-color: var(--red); }
+  .tend.diverge { color: var(--amber); border-color: var(--amber); }
+  .tend.neutra { color: var(--dim); }
+  table.ag { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.ag th, table.ag td { padding: 2px 6px; border-bottom: 1px solid var(--line); text-align: right; }
+  table.ag th.txt, table.ag td.txt { text-align: left; }
+  .ag-nota { color: var(--dim); font-size: 11px; margin-top: 6px; }
   #bloqueio { padding: 26px; display: none; }
   #bloqueio h1 { color: var(--red); font-size: 17px; margin-bottom: 12px; }
   #bloqueio li { margin: 6px 0 6px 18px; color: var(--txt); }
@@ -150,6 +162,7 @@
   <span class="chip" title="idade do último negócio (marca m), pelo relógio de recepção local">negócios <b id="ultneg">—</b></span>
   <span class="chip" title="idade do último evento de bolsa (snapshot/depth/trade) pela recepção local; a hora de bolsa (UTC) de cada evento aparece nas tabelas">bolsa <b id="bolsa">—</b></span>
   <span class="chip">saldo líquido <b id="saldo">—</b></span>
+  <span class="chip" title="estado da janela longa da leitura de agressão; descritivo, não é previsão">fluxo <b id="chip-tend">—</b></span>
   <span class="chip" id="chip-aviso" style="display:none"></span>
 </header>
 <div class="toolbar">
@@ -201,6 +214,26 @@
       </tr></thead>
       <tbody id="fita-corpo"></tbody>
     </table>
+  </section>
+  <section id="sec-agressao">
+    <h2>leitura de agressão — tendência pelo fluxo (hora da bolsa)</h2>
+    <div id="ag-tend" class="tend neutra">—</div>
+    <div class="chip" id="ag-sub">—</div>
+    <h3>janelas</h3>
+    <table class="ag">
+      <thead><tr><th class="txt">janela</th><th>pontuação</th><th>saldo BTC</th>
+        <th>desloc. USDT</th><th>absorvida C/V</th><th>iniciativa C/V</th><th>varredura C/V</th></tr></thead>
+      <tbody id="ag-janelas"></tbody>
+    </table>
+    <h3>rajadas relevantes (mais recente em cima)</h3>
+    <table class="ag">
+      <thead><tr><th class="txt">hora bolsa</th><th class="txt">lado</th><th class="txt">tipo</th>
+        <th>qty BTC</th><th>preço</th><th>preços</th><th class="txt">depois de 5 s</th></tr></thead>
+      <tbody id="ag-rajadas"></tbody>
+    </table>
+    <h3>contagem do trecho (rajadas compra / venda)</h3>
+    <div id="ag-contagem" class="chip">—</div>
+    <div class="ag-nota" id="ag-nota">Leitura descritiva do fluxo. Absorção é hipótese (agressão grande sem o preço seguir). Não é previsão nem recomendação.</div>
   </section>
   <div id="linha2-tabelas" class="linha2">
   <section id="sec-velas">
@@ -305,6 +338,81 @@ function renderLivro(q) {
          + ` · uid ${q.ultimo_update_id ?? "n/d"}</td></tr>`;
   }
   t.innerHTML = html;
+}
+
+// r21: leitura de agressão (bloco "agressao" do estado)
+const AG_TXT = {
+  alta: "alta", baixa: "baixa", lateral: "lateral",
+  compra_sem_avanco: "compra sem avanço", venda_sem_avanco: "venda sem avanço",
+  compra_contra_queda: "compra contra queda", venda_contra_alta: "venda contra alta",
+  indefinido: "indefinido", aquecendo: "juntando histórico", parado: "sem negócios recentes",
+  esparso: "negócios espaçados", pouca_cobertura: "pouco lado conhecido",
+  poucas_rajadas: "poucas rajadas", iniciativa: "iniciativa", absorvida: "absorvida",
+  varredura: "varredura", comum: "comum", sem_referencia: "sem referência",
+  avancou: "seguiu", parou: "parou", voltou: "voltou",
+};
+function agSats(s) {
+  if (s === null || s === undefined) return "—";
+  const neg = s < 0; let a = Math.abs(s);
+  const w = Math.floor(a / 1e8), f = String(a % 1e8).padStart(8, "0").replace(/0+$/, "");
+  return (neg ? "-" : "") + w + (f ? "." + f : "");
+}
+function agPreco(m) { return m === null || m === undefined ? "—" : (m / 1e6).toFixed(2); }
+function agHora(ms) {
+  if (!ms) return "—";
+  const d = new Date(ms);
+  return d.toISOString().slice(11, 23);
+}
+function agCV(p) { return p ? `${agSats(p.compra_sats)} / ${agSats(p.venda_sats)}` : "—"; }
+function renderAgressao(a) {
+  const tend = $("ag-tend"), sub = $("ag-sub"), chip = $("chip-tend");
+  if (!a) { tend.textContent = "—"; chip.textContent = "—"; return; }
+  if (a.estado !== "ok") {
+    const t = a.estado === "sem_negocios" ? "sem negócios ainda"
+      : `leitura parada: ${a.falha || a.estado}`;
+    tend.textContent = t; tend.className = "tend neutra"; chip.textContent = t;
+    sub.textContent = "";
+  } else {
+    const td = a.tendencia || {};
+    tend.textContent = td.rotulo || "—";
+    tend.className = "tend " + (td.estado === "alta" ? "alta"
+      : td.estado === "baixa" ? "baixa"
+      : /contra|sem_avanco/.test(td.estado || "") ? "diverge" : "neutra");
+    const base = td.motivo ? AG_TXT[td.motivo] : (AG_TXT[td.estado] || td.estado);
+    chip.textContent = base + (td.confirmada ? " (confirmada)" : "");
+    chip.className = td.estado === "alta" ? "pos" : td.estado === "baixa" ? "neg" : "";
+    const ab = a.rajada_aberta;
+    sub.textContent = `trecho ${a.trecho} · ${a.negocios_no_trecho} negócios no trecho · ` +
+      `${a.rajadas_fechadas} rajadas fechadas, ${a.rajadas_pendentes} esperando 5 s` +
+      (ab ? ` · rajada aberta: ${ab.lado} ${agSats(ab.quantidade_sats)} BTC` : "") +
+      ` · leitura às ${agHora(a.as_of_ms)}`;
+  }
+  $("ag-janelas").innerHTML = (a.janelas || []).map(j => {
+    const est = j.motivo ? AG_TXT[j.motivo] : AG_TXT[j.estado] || j.estado;
+    const sc = j.pontuacao === null || j.pontuacao === undefined ? "—" : j.pontuacao;
+    const cls = j.pontuacao > 0 ? "pos" : j.pontuacao < 0 ? "neg" : "";
+    const desl = j.deslocamento_passos === null || j.deslocamento_passos === undefined
+      ? "—" : (j.deslocamento_passos / 100).toFixed(2);
+    return `<tr><td class="txt">${j.duracao_s} s · ${est}${j.intensificando ? " ↑" : ""}</td>
+      <td class="${cls}">${sc}</td><td class="${j.saldo_sats < 0 ? "neg" : "pos"}">${agSats(j.saldo_sats)}</td>
+      <td>${desl}</td><td>${agCV(j.absorvidas)}</td><td>${agCV(j.iniciativas)}</td>
+      <td>${agCV(j.varreduras)}</td></tr>`;
+  }).join("");
+  $("ag-rajadas").innerHTML = (a.rajadas || []).map(r => {
+    const cls = r.lado === "compra" ? "pos" : r.lado === "venda" ? "neg" : "";
+    return `<tr><td class="txt">${agHora(r.hora_ms)}</td><td class="txt ${cls}">${r.lado}</td>
+      <td class="txt">${AG_TXT[r.tipo] || r.tipo || "—"}</td><td>${agSats(r.quantidade_sats)}</td>
+      <td>${agPreco(r.preco_final_micros)}</td><td>${r.precos}</td>
+      <td class="txt">${AG_TXT[r.desfecho] || "—"}${r.movimento_final_passos === null ? ""
+        : ` (${(r.movimento_final_passos / 100).toFixed(2)})`}</td></tr>`;
+  }).join("") || `<tr><td class="txt" colspan="7">nenhuma rajada grande ou varredura ainda</td></tr>`;
+  const c = a.contagem || {};
+  $("ag-contagem").innerHTML = ["iniciativa", "absorvida", "varredura", "comum", "sem_referencia"]
+    .filter(k => c[k]).map(k =>
+      `${AG_TXT[k]} <b>${c[k].compra.rajadas} / ${c[k].venda.rajadas}</b>`).join(" · ");
+  $("ag-nota").textContent = (a.recomecos && a.recomecos.length
+    ? `Leitura recomeçou ${a.trecho - 1} vez(es): ${a.recomecos.join("; ")}. ` : "") +
+    "Leitura descritiva do fluxo. Absorção é hipótese (agressão grande sem o preço seguir). Não é previsão nem recomendação.";
 }
 
 function renderFita(rows) {
@@ -486,6 +594,7 @@ async function atualizar() {
     }
     renderLivro(q);
     renderFita(e.negocios || []);
+    renderAgressao(e.agressao);
     const m = e.metricas || {};
     const ps = (m.periodo_ms || 1000) / 1000;
     $("h2-velas").textContent =

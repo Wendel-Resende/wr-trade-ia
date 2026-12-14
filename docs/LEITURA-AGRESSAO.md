@@ -85,10 +85,20 @@ Arquivo `BTCUSDT-trades-AAAA-MM-DD.zip`: id, preço, quantidade, quantidade cota
 - **Decisão de calibração:** os padrões ficam como estão por enquanto. É um dia só, os quadros se sobrepõem, e escolher limiar pelo que o preço fez depois na mesma amostra seria ajustar ao passado. O estado de tendência continua sendo descrição dos últimos 300 s, não previsão; nesse dia ele foi melhor lido como esticamento do que como continuação. O próximo passo é rodar a varredura em mais dias (de preferência de semanas diferentes) e escolher os limiares pela proporção de quadros em cada estado, conferindo depois num dia que não entrou na escolha.
 - As rajadas `sem_referencia` (as primeiras antes de 200 rajadas no trecho) saíram da tabela de tipos e aparecem só contadas: com tão poucas, as médias ficam dominadas pelos primeiros minutos do trecho.
 
+## Na mesa (r21)
+
+A mesa (`wt-mesa`) mostra a leitura num painel à direita da fita e num item do cabeçalho (“fluxo”). É o mesmo `Leitor`, com `Params::btc_spot()` (os mesmos valores do script), alimentado pelos negócios que a mesa já processou: replay e ao vivo passam pelo mesmo caminho.
+
+- **Relógio:** hora da bolsa. `T` do negócio é a hora da rajada; `E` é a recepção para o motor. O instante da leitura é o maior `E` já processado, de negócio ou de livro. Se os negócios param e o livro anda, a janela vira “sem negócios recentes”.
+- **Painel:** tendência da janela longa (com “janela curta confirma” quando as duas apontam o mesmo lado), tabela das janelas de 60 s e 300 s (pontuação, saldo, deslocamento, absorvida, iniciativa e varredura por lado), as últimas rajadas grandes e varreduras com o que aconteceu em 5 s, e a contagem por tipo no trecho.
+- **Lacuna na sequência:** o motor trava por regra. A mesa abre um trecho novo a partir dali e mostra quantas vezes isso aconteceu e por quê. Nada da leitura anterior atravessa a lacuna.
+- **Sem tela:** `wt_mesa verificar --pasta P --pontos L1,L2` traz o bloco `agressao` em cada ponto, só com o que já foi processado até a linha.
+- Reenvio exato de negócio fica fora da leitura, como já fica fora do saldo.
+
 ## Limites
 
 1. Rajada não é ordem original. Na B3 (ProfitDLL) o agrupamento por milissegundo tem outro significado e precisa ser conferido com a fita autorizada.
 2. Absorção sem livro é hipótese. O próximo passo natural é cruzar com as ordens em repouso por preço que a mesa já grava (`repouso`).
 3. Correção de negócio (`TradeCorrection`) ou perda (`FeedGap`) exige `disconnect()` e reconstrução a partir de fita íntegra, como no motor.
-4. Ainda não aparece na mesa nem no MCP.
+4. Já aparece na mesa; ainda não no MCP.
 5. Resultado de cripto não valida WIN nem WDO.
