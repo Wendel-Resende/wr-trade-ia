@@ -1,40 +1,66 @@
-# Mesa de operação e layouts (r29)
+# Telas, janelas e layouts (r54)
 
 Só arrumação da tela. Nada aqui muda o motor, a leitura ou o que é gravado.
 
-## Mesa de operação
+## Telas
 
-Botão **operação**: candles (com marcas de agressão, mapa de calor e
-execuções do backtest, quando ligados) e o Super DOM lado a lado na linha de
-baixo, que fica mais alta nessa visão. Volume e perfil saem para dar espaço.
-O DOM volta ao lugar dele quando se troca de visão.
+A mesa não cabe mais numa tela só: os painéis ficam espalhados em várias
+**telas**, escolhidas pelas abas logo abaixo da barra de botões. Vêm seis de
+fábrica:
 
-## Painéis de cima
+| Tela | O que tem |
+|---|---|
+| Leitura do fluxo | livro, fita (com velas em aba), leitura de agressão, alertas, candles, saldo acumulado, volume e perfil |
+| Gráficos | candles (com range em aba), perfil e volume por preço, saldo acumulado, volume e liquidez |
+| Operação | candles, saldo acumulado, Super DOM, boleta simulada, fita e alertas |
+| Footprint | footprint, fita e leitura de agressão |
+| Repouso e livro | repouso, livro e Super DOM |
+| Backtest | backtest |
 
-No menu **layout**, escolha quais painéis aparecem em cima: livro, fita,
-agressão e alertas. As colunas se ajustam ao que ficou. Sem nenhum painel em
-cima, a linha de baixo ocupa a tela toda. Janela estreita (até 1100 px)
-continua empilhando tudo numa coluna.
+- **+ tela** cria uma tela vazia. Duplo clique na aba renomeia; o **×** da
+  aba apaga com um segundo clique em até 3 segundos.
+- As teclas **1** a **9** vão para a tela 1, 2… pela ordem das abas.
+- **telas de fábrica** (no menu **layouts**) volta às seis telas acima, com
+  um segundo clique de confirmação.
+
+## Janelas e abas
+
+Cada painel fica numa janela solta dentro da tela.
+
+- **Mover:** arraste pela barra de cima da janela. Ao chegar perto da borda
+  de outra janela ou da área, ela encaixa.
+- **Redimensionar:** pelas bordas e cantos.
+- **Abas:** uma janela pode ter vários painéis em abas. Clique na aba para
+  trocar; arraste a aba para a barra de outra janela para juntar, ou para um
+  espaço vazio para abrir numa janela nova. O **×** da aba tira o painel da
+  tela.
+- **+** na barra da janela abre um painel que não está nessa tela como nova
+  aba; **❐** maximiza e volta; **×** fecha a janela.
+- **painéis desta tela:** lista com caixas para ligar e desligar cada
+  painel. Um painel aparece uma vez por tela, mas pode estar em várias telas.
+- **organizar:** arruma as janelas da tela em grade.
+- Os gráficos se redesenham no tamanho da janela.
+
+Os 16 painéis: livro, fita, leitura de agressão, alertas, candles, saldo
+acumulado, volume e liquidez, perfil, candles de range, footprint, Super DOM,
+boleta simulada, repouso, velas, volume por preço e backtest.
+
+Os painéis que não estão na tela visível não são redesenhados; a leitura
+continua igual por trás.
 
 ## Layouts guardados
 
-Um layout guarda visão, período das velas, marcas, mapa de calor,
-agrupamento do DOM e painéis de cima. Fica no armazenamento local da janela,
-só neste computador.
+Um layout guarda as telas (com janelas e abas), a tela aberta, período das
+velas, marcas, mapa de calor, agrupamento do DOM e indicadores. Fica no
+armazenamento local da janela, só neste computador.
 
-- Três prontos: leitura completa, mesa de operação, DOM e fita.
-- **guardar o atual** com um nome; **usar** e **apagar** pelo menu. Os
-  prontos não se apagam.
-- A tela abre no último layout usado. Com `--visao` na linha de comando, a
-  visão pedida vale e o último layout não é aplicado.
+- Dois prontos: telas de fábrica e mesa de operação.
+- **guardar o atual** com um nome; **usar** e **apagar** pelo menu
+  **layouts**. Os prontos não se apagam.
+- A mesa abre como foi deixada (a arrumação é guardada sozinha a cada 2 s).
+  Com `--visao` na linha de comando, abre na tela correspondente.
 - O que vier do armazenamento é conferido campo a campo; valor inválido é
-  ignorado.
-
-## Correções de arrumação (nos PRs 11, 12 e 14)
-
-- Super DOM, repouso e backtest ocupam a largura inteira da linha de baixo
-  (antes ficavam espremidos numa coluna).
-- Alertas ganharam coluna própria em cima (antes empurravam a linha de baixo).
+  ignorado. Layouts antigos, de antes das telas, ainda abrem pela visão.
 
 ## Vários ativos (ainda não)
 

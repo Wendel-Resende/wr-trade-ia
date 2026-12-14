@@ -3258,7 +3258,7 @@ fn main() {
                             let id = acao[4..].to_string();
                             format!("var b=document.getElementById('{id}'); if (b) b.click();")
                         }
-                        "dumpvis" => "var f=function(id){var e=document.getElementById(id);return e?getComputedStyle(e).display:'?';};setInterval(function(){var d=document.getElementById('zoom-chip');if(d){d.textContent='dumpvis tab='+f('linha2-tabelas')+' graf='+f('linha2-graficos')+' foot='+f('sec-foot')+' btn='+document.getElementById('btn-foot').className+' visao='+visao;}},100);".to_string(),
+                        "dumpvis" => "var f=function(id){var e=document.getElementById(id);return e?getComputedStyle(e).display:'?';};setInterval(function(){var d=document.getElementById('zoom-chip');if(d){d.textContent='dumpvis tela='+telaAtual().id+' janelas='+document.querySelectorAll('#painel .janela').length+' foot='+f('sec-foot')+' foot visivel='+visivel('foot');}},100);".to_string(),
 
                         _ => "".to_string(),
                     };

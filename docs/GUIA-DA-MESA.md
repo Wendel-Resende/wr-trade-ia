@@ -31,7 +31,7 @@ Observação: o atalho `scripts\WR Trade IA.bat` abre o painel antigo
 | Ao vivo BTCUSDT (dados públicos) | `.\target\release\wt-mesa.exe --ao-vivo --simbolo BTCUSDT --duracao 3600` |
 | Ao vivo outro ativo da Binance | `.\target\release\wt-mesa.exe --ao-vivo --simbolo ETHUSDT` |
 | Ao vivo WIN/WDO pelo MT5 | `$env:WR_MT5_MCP_KEY = Get-Content C:\WR\.mt5_mcp_token` e depois `.\target\release\wt-mesa.exe --ao-vivo --simbolo WDOF27` |
-| Abrir já numa visão | acrescente `--visao tabelas`, `graficos`, `footprint` ou `repouso` |
+| Abrir já numa tela | acrescente `--visao graficos`, `operacao`, `footprint`, `repouso` ou `bt` |
 | Período da vela | acrescente `--periodo 60000` (1000, 5000, 15000, 60000 ou 300000 ms) |
 
 Sem argumentos, a mesa abre vazia: digite a pasta no campo de cima e clique
@@ -47,8 +47,14 @@ python scripts\binance_livro_capture.py --simbolo BTCUSDT --seconds 3600 --outdi
 
 Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
 
+Os painéis ficam em janelas soltas, espalhadas em telas que se trocam pelas
+abas abaixo da barra de botões (ou pelas teclas 1 a 9). Cada janela se move
+pela barra, muda de tamanho pelas bordas e pode juntar vários painéis em
+abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
+`docs/LAYOUTS-MESA.md`.
+
 ### Livro de ofertas e fita de negócios
-- **Onde:** visão **tabelas**.
+- **Onde:** tela **Leitura do fluxo**.
 - **Conferir:** bid e ask andando, idade e estado do livro no topo, fita com
   o lado agressor oficial (compra, venda ou desconhecido) e saldo
   acumulado. O desconhecido entra no volume e fica fora do saldo.
@@ -78,7 +84,7 @@ Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
 - **Detalhe:** `docs/ALERTAS-FLUXO.md`.
 
 ### Candles, indicadores, níveis e desenhos
-- **Onde:** visão **gráficos**.
+- **Onde:** telas **Leitura do fluxo**, **Gráficos** e **Operação**.
 - **Conferir:**
   - **Indicadores:** MME, MMA, Bollinger e bandas da VWAP pelo menu
     **indicadores**.
@@ -87,27 +93,28 @@ Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
   - **Níveis de preço:** digite um preço e clique em **+ nível**. A linha
     aparece no gráfico, fica guardada por ativo neste computador e avisa
     quando o preço cruza.
-  - **Desenhos:** escolha linha, linha estendida ou zona na caixa
-    **desenho** e clique dois pontos no gráfico. Ficam guardados por ativo;
-    clique na lista para remover.
+  - **Desenhos:** na barra de ferramentas à esquerda do gráfico, escolha
+    nível (─, um clique), linha (╱), linha estendida (↗) ou zona (▭) e
+    clique dois pontos. ↖ volta ao cursor e ⌫ limpa os desenhos. Ficam
+    guardados por ativo; clique na lista para remover.
   - **Simulador no gráfico:** posição, ordens abertas e execuções do
     simulador aparecem nos candles com o prefixo SIM; a caixa
-    **simulador no gráfico** esconde.
+    **simulador** acima do gráfico esconde.
   - **Saldo acumulado:** painel abaixo dos candles com o saldo de agressão
     somado desde o início da sessão, no mesmo zoom.
-  - **Candles de range:** no painel de baixo, marque **ligar** e escolha
+  - **Candles de range:** na aba **candles de range**, marque **ligar** e escolha
     os passos. Cada vela fecha quando o preço anda esse tanto, com o saldo
     de agressão da vela embaixo.
 - **Detalhe:** `docs/INDICADORES.md`.
 
 ### Atalhos de teclado
 - **Onde:** botão **atalhos (?)** ou a tecla **?** abre a lista.
-- **Teclas:** **1** a **7** trocam a visão (tabelas, gráficos, operação,
-  footprint, DOM, repouso, backtest); **Espaço** pausa ou retoma o replay;
+- **Teclas:** **1** a **9** vão para a tela 1, 2… pela ordem das abas;
+  **Espaço** pausa ou retoma o replay;
   **.** avança um evento; **+** e **-** dão zoom; **F** volta ao mais
   recente; **E** exporta CSV; **Esc** fecha a lista.
 - **Conferir:** com o cursor numa caixa de texto, nenhum atalho age. Com os
-  atalhos do simulador ligados e o DOM visível, **C**, **V**, **Z** e **Esc**
+  atalhos do simulador ligados e o DOM ou a boleta visível, **C**, **V**, **Z** e **Esc**
   continuam sendo do simulador e só propõem ordem simulada.
 
 ### Exportar em CSV
@@ -124,18 +131,19 @@ Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
 - **Detalhe:** `docs/MAPA-CALOR.md`.
 
 ### Footprint
-- **Onde:** visão **footprint**.
+- **Onde:** tela **Footprint**.
 - **Conferir:** volume executado por preço dentro de cada vela, com o lado
   desconhecido separado.
 
 ### Repouso
-- **Onde:** visão **repouso**.
+- **Onde:** tela **Repouso e livro**.
 - **Conferir:** ordens em repouso por vela. Um clique num nível abre a série
   do tempo daquele preço.
 
 ### Super DOM e ordens simuladas
-- **Onde:** botão **DOM**, ou **operação**, que põe os candles ao lado do
-  DOM.
+- **Onde:** tela **Operação** (candles, Super DOM e boleta simulada lado a
+  lado) ou **Repouso e livro**. A boleta é um painel próprio e pode ir para
+  qualquer tela.
 - **Conferir:**
   - **Leitura do DOM:** repouso por preço, variação em 10 s, agressão em
     60 s e marcas de rajada.
@@ -149,7 +157,7 @@ Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
   `docs/LIMITES-EXECUCAO.md`.
 
 ### Backtest de estratégia de fluxo
-- **Na tela:** botão **backtest**, escolha a estratégia e clique em **rodar
+- **Na tela:** tela **Backtest**, escolha a estratégia e clique em **rodar
   na gravação**.
 - **Sem tela:**
   ```powershell
@@ -172,8 +180,10 @@ Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
 - **Detalhe:** `docs/REPLAY.md`.
 
 ### Layouts
-- **Onde:** menu **layout**: **usar**, **guardar o atual** e **apagar**.
-- **Conferir:** a arrumação guardada volta ao abrir a mesa de novo.
+- **Onde:** menu **layouts**: **usar**, **guardar o atual**, **apagar** e
+  **telas de fábrica**.
+- **Conferir:** telas, janelas e abas voltam como estavam ao abrir a mesa de
+  novo.
 - **Detalhe:** `docs/LAYOUTS-MESA.md`.
 
 ### Vários ativos e B3
