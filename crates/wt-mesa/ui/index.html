@@ -188,6 +188,9 @@
   .bar { display: inline-block; height: 9px; background: #2c4a33; vertical-align: middle; }
   .ask .bar { background: #4a2c2c; }
   .ag-compra { color: var(--green); font-weight: 700; }
+  .fita-filtro { font-size: 11px; margin: 2px 0 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .fita-filtro input { width: 70px; }
+  #fita tr.grande td { background: #2a2208; font-weight: 700; }
   .ag-venda { color: var(--red); font-weight: 700; }
   .ag-desc { color: var(--dim); }
   .pos { color: var(--green); } .neg { color: var(--red); }
@@ -322,6 +325,15 @@
   </section>
   <section id="sec-fita">
     <h2>fita de negócios — agressor oficial (marca m) e saldo acumulado (mais recente visível)</h2>
+    <div class="fita-filtro">
+      qtd mín <input id="inp-fita-min" type="number" min="0" step="any" value="0" title="só exibição: saldo e métricas usam todos os negócios" /> <span class="u-base">BTC</span>
+      <select id="sel-fita-lado">
+        <option value="todos">todos</option><option value="buy">compra</option>
+        <option value="sell">venda</option><option value="unknown">desconhecido</option>
+      </select>
+      realce ≥ <input id="inp-fita-realce" type="number" min="0" step="any" value="0" /> <span class="u-base">BTC</span>
+      <span id="fita-filtro-nota"></span>
+    </div>
     <table id="fita">
       <thead><tr>
         <th class="txt">hora recep.</th><th>preço</th><th>qty <span class="u-base">BTC</span></th>
@@ -514,7 +526,15 @@ const px = (m) => (m / 1e6).toFixed(ATIVO.casas_preco);
 const casasValor = () => COT_DOLAR.includes(ATIVO.cotacao) ? 2 : Math.max(2, ATIVO.casas_preco);
 function aplicarAtivo(a) {
   if (!a || !a.simbolo) return;
+  const trocou = ATIVO.simbolo !== a.simbolo;
   ATIVO = a;
+  // filtro da fita em quantidade da base: o núcleo zera ao trocar de ativo
+  if (trocou && document.getElementById) {
+    for (const id of ["inp-fita-min", "inp-fita-realce"]) {
+      const el = document.getElementById(id);
+      if (el) el.value = "0";
+    }
+  }
   const troca = (cls, txt) => document.querySelectorAll(cls).forEach(el => {
     if (el.textContent !== txt) el.textContent = txt;
   });
@@ -683,7 +703,7 @@ function renderFita(rows) {
              : "<span class='ag-desc'>DESC</span>";
     const liq = r.saldo_liquido_btc;
     const cls = liq.startsWith("-") ? "neg" : "pos";
-    return `<tr><td class='txt'>${r.hora_recep.slice(11)}</td><td>${r.preco}</td>`
+    return `<tr${r.grande ? " class='grande'" : ""}><td class='txt'>${r.hora_recep.slice(11)}</td><td>${r.preco}</td>`
          + `<td>${r.qtd_btc}</td><td class='txt'>${ag}</td>`
          + `<td class='${cls}'>${liq}</td><td>${r.t}</td></tr>`;
   }).join("");
@@ -694,6 +714,32 @@ function renderFita(rows) {
   }
 }
 let scroll_fita_ok = true;
+// Filtro da fita (Times & Trades): quantidade na base do ativo → 1e-8.
+function filtroFitaArgs() {
+  const sats = (id) => {
+    const v = Number(document.getElementById(id).value);
+    return Number.isFinite(v) && v > 0 ? Math.round(v * 1e8) : 0;
+  };
+  return { qtd_min_sats: sats("inp-fita-min"), lado: document.getElementById("sel-fita-lado").value,
+           realce_sats: sats("inp-fita-realce") };
+}
+async function aplicarFiltroFita() {
+  try { await invoke("mesa_set_fita_filtro", { filtro: filtroFitaArgs() }); } catch (e) { /* inválido */ }
+  scroll_fita_ok = true;
+}
+function notaFiltroFita(f) {
+  const el = document.getElementById("fita-filtro-nota");
+  if (!el || !f) return;
+  el.textContent = !f.ativo ? "" : f.limite_busca
+    ? `filtro: procurou nos últimos ${f.varridos} negócios`
+    : `filtro: ${f.varridos} negócios percorridos`;
+}
+document.addEventListener("DOMContentLoaded", () => {
+  for (const id of ["inp-fita-min", "sel-fita-lado", "inp-fita-realce"]) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", aplicarFiltroFita);
+  }
+});
 document.addEventListener("DOMContentLoaded", () => {
   const el = $("sec-fita");
   if (!el) return;
@@ -858,6 +904,7 @@ async function atualizar() {
     }
     renderLivro(q);
     renderFita(e.negocios || []);
+    notaFiltroFita(e.fita_filtro);
     renderAgressao(e.agressao);
     renderAlertas(e.alertas);
     const m = e.metricas || {};
