@@ -1113,6 +1113,9 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
         "cotacao": st.ativo.cotacao,
         "tick_micros": st.ativo.tick_micros,
         "casas_preco": st.ativo.casas_preco(),
+        "mercado": st.ativo.mercado,
+        "valor_ponto_micros": st.ativo.valor_ponto_micros,
+        "moeda_resultado": st.ativo.moeda_resultado,
     });
     out["linha_tempo"] = match (&st.sessao, st.vivo.is_none()) {
         (Some(s), true) => json!({
@@ -1720,19 +1723,42 @@ fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64, simbol
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent().and_then(|p| p.parent()).map(|p| p.to_path_buf())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
+    // r35: WIN/WDO vêm do MT5 local pelo gravador da B3 (agressor oficial
+    // pelas flags do tick); o resto, da Binance pública
+    let b3 = wt_core::fita_b3::ativo_b3_conhecido(&simbolo).is_some();
     let pasta: String = match pasta {
         Some(p) => p.to_string(),
-        None => raiz.join("data").join("binance")
+        None => raiz.join("data").join(if b3 { "b3" } else { "binance" })
             .join(format!("ao-vivo-{}", wall_ms()))
             .to_string_lossy().into_owned(),
     };
-    let script = raiz.join("scripts").join("binance_livro_capture.py");
-    let child = match std::process::Command::new("python")
-        .arg(script)
-        .arg("--outdir").arg(&pasta)
-        .arg("--seconds").arg(format!("{duracao_s}"))
-        .arg("--simbolo").arg(&simbolo)
-        .spawn()
+    let comando = if b3 {
+        let exe = std::env::current_exe().ok()
+            .and_then(|e| e.parent().map(|d| d.join(format!("wt_gravar_b3{}",
+                                                            std::env::consts::EXE_SUFFIX))))
+            .filter(|p| p.exists());
+        let Some(exe) = exe else {
+            let msg = "gravador da B3 não encontrado ao lado da mesa; compile com \
+                       cargo build -p wt-core --bin wt_gravar_b3".to_string();
+            st.bloqueios.push(msg.clone());
+            return Err(msg);
+        };
+        let mut c = std::process::Command::new(exe);
+        c.arg("--simbolo").arg(&simbolo)
+            .arg("--saida").arg(&pasta)
+            .arg("--segundos").arg(format!("{}", duracao_s.max(1.0) as u64));
+        c
+    } else {
+        let script = raiz.join("scripts").join("binance_livro_capture.py");
+        let mut c = std::process::Command::new("python");
+        c.arg(script)
+            .arg("--outdir").arg(&pasta)
+            .arg("--seconds").arg(format!("{duracao_s}"))
+            .arg("--simbolo").arg(&simbolo);
+        c
+    };
+    let mut comando = comando;
+    let child = match comando.spawn()
     {
         Ok(c) => c,
         Err(e) => {
@@ -3586,6 +3612,47 @@ mod testes {
         assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
         assert!(simbolo_valido("eth-usdt").is_err());
         assert_eq!(simbolo_valido(" ethusdt ").unwrap(), "ETHUSDT");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wdo_do_mt5_com_agressor_oficial_e_resultado_em_reais() {
+        use wt_core::fita_b3::{ativo_b3_conhecido, EscritorFita, NegocioB3};
+        use wt_core::flow::Aggressor;
+        let mut f = EscritorFita::novo(Vec::new());
+        let p = |x: f64| (x * 1e6) as i64;
+        f.livro(1000, &[(p(5430.0), 50)], &[(p(5430.5), 40)]).unwrap();
+        let n = |h, preco, qtd, ag| NegocioB3 { hora_ms: h, preco_micros: p(preco), qtd, agressor: ag };
+        f.negocio(1500, &n(1490, 5430.5, 3, Aggressor::Buy), "mt5_flags").unwrap();
+        f.negocio(2000, &n(1990, 5430.0, 2, Aggressor::Sell), "mt5_flags").unwrap();
+        f.negocio(2500, &n(2490, 5430.0, 4, Aggressor::Unknown), "mt5_flags").unwrap();
+        f.livro(3000, &[(p(5431.0), 30)], &[(p(5431.5), 20)]).unwrap();
+        f.fim(4000).unwrap();
+        let meta = f.meta(&ativo_b3_conhecido("WDOF27").unwrap(), "teste", "oficial");
+        let texto = String::from_utf8(f.into_inner()).unwrap();
+        let linhas: Vec<Value> = texto.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let dir = sessao_sintetica("wdo", &linhas);
+        std::fs::write(dir.join("captura.json"), meta.to_string()).unwrap();
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        processar_proxima(&mut st); // livro
+        // compra 1 contrato a mercado (aprovada): pega 5430,5
+        let id = st.ordens.propor(&ordens::Pedido { lado: "compra".into(), qtd_sats: 100_000_000,
+            tipo: ordens::Tipo::Mercado, preco_micros: None }).unwrap();
+        st.ordens.aprovar(id).unwrap();
+        assert!(st.ordens.propor(&ordens::Pedido { lado: "compra".into(), qtd_sats: 50_000_000,
+            tipo: ordens::Tipo::Mercado, preco_micros: None }).unwrap_err().contains("inteiros"));
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        assert_eq!(e["ativo"]["mercado"], "b3");
+        assert_eq!(e["ativo"]["moeda_resultado"], "BRL");
+        assert_eq!(e["ativo"]["tick_micros"], 500_000);
+        // saldo: +3 −2 = 1 contrato; o desconhecido só no volume
+        assert_eq!(st.metricas.n_contados, 3);
+        assert_eq!(e["ordens_sim"]["posicao_sats"], 100_000_000);
+        assert_eq!(e["ordens_sim"]["moeda_resultado"], "BRL");
+        // meio dos 5431,0/5431,5 = 5431,25: +0,75 ponto × R$ 10 = R$ 7,50
+        assert_eq!(e["ordens_sim"]["resultado_aberto_micros"], 7_500_000);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

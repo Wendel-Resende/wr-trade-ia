@@ -527,6 +527,16 @@ function aplicarAtivo(a) {
     const t = px(Number(o.value) * a.tick_micros).replace(".", ",");
     if (o.textContent !== t) o.textContent = t;
   });
+  // B3: quantidade em contratos inteiros; cripto: fração da moeda base
+  const q = document.getElementById ? document.getElementById("inp-sim-qtd") : null;
+  if (q) {
+    const b3 = a.mercado === "b3";
+    const passo = b3 ? "1" : "0.001", minimo = b3 ? "1" : "0.00001";
+    if (q.step !== passo) {
+      q.step = passo; q.min = minimo;
+      q.value = b3 ? "1" : "0.01";
+    }
+  }
 }
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
 const $ = (id) => document.getElementById(id);
@@ -1005,7 +1015,7 @@ function renderSim(o) {
     + `<span>preço médio <b>${simUsd(o.preco_medio_micros)}</b></span>`
     + `<span>aberto ${simSinal(o.resultado_aberto_micros)}</span>`
     + `<span>realizado ${simSinal(o.resultado_realizado_micros)}</span>`
-    + `<span>total ${simSinal(o.resultado_total_micros)} ${ATIVO.cotacao}</span>`
+    + `<span>total ${simSinal(o.resultado_total_micros)} ${o.moeda_resultado || ATIVO.cotacao}</span>`
     + (o.aguardando ? `<span style='color:var(--amber)'><b>${o.aguardando}</b> aguardando aprovação</span>` : "");
   $("sim-propostas").innerHTML = (o.propostas || []).map(p => `<tr class='${p.aguardando ? "aguarda" : ""}'>`
     + `<td class='txt'>#${p.id}</td><td class='txt'>${p.lado}</td><td class='txt'>${p.tipo}</td>`
