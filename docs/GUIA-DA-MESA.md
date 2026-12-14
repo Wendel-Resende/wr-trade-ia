@@ -1,0 +1,181 @@
+# Guia da mesa WR Trade IA
+
+O que a mesa tem hoje, como abrir e como testar cada parte. Os comandos são
+para o PowerShell no PC, dentro da pasta do repositório
+(`D:\WR Trade IA\wr-trade-ia`). Tudo aqui é leitura e simulação: a mesa não
+envia ordem real e não usa conta de corretora.
+
+## 1. Preparar (uma vez)
+
+```powershell
+cd "D:\WR Trade IA\wr-trade-ia"
+git checkout feat/mesa-repouso
+git pull
+cargo build --release -p wt-mesa
+cargo build --release -p wt-core --bin wt_gravar_b3 --bin wt_mcp
+python -m pip install websockets
+```
+
+O executável fica em `target\release\wt-mesa.exe`. O `wt_gravar_b3.exe`
+precisa estar na mesma pasta para o ao vivo de WIN/WDO.
+
+Observação: o atalho `scripts\WR Trade IA.bat` abre o painel antigo
+(`wt-ui`, etapa 5) e aponta para `C:\WR\wr-trade-ia`. A mesa de fluxo é o
+`wt-mesa.exe`.
+
+## 2. Abrir
+
+| Para quê | Comando |
+|---|---|
+| Replay de uma gravação | `.\target\release\wt-mesa.exe --carregar data\binance\livro-20261212T151902Z` |
+| Ao vivo BTCUSDT (dados públicos) | `.\target\release\wt-mesa.exe --ao-vivo --simbolo BTCUSDT --duracao 3600` |
+| Ao vivo outro ativo da Binance | `.\target\release\wt-mesa.exe --ao-vivo --simbolo ETHUSDT` |
+| Ao vivo WIN/WDO pelo MT5 | `$env:WR_MT5_MCP_KEY = Get-Content C:\WR\.mt5_mcp_token` e depois `.\target\release\wt-mesa.exe --ao-vivo --simbolo WDOF27` |
+| Abrir já numa visão | acrescente `--visao tabelas`, `graficos`, `footprint` ou `repouso` |
+| Período da vela | acrescente `--periodo 60000` (1000, 5000, 15000, 60000 ou 300000 ms) |
+
+Sem argumentos, a mesa abre vazia: digite a pasta no campo de cima e clique
+em **carregar sessão**, ou use **iniciar ao vivo**.
+
+Para gravar uma sessão nova da Binance (livro e negócios):
+
+```powershell
+python scripts\binance_livro_capture.py --simbolo BTCUSDT --seconds 3600 --outdir data\binance\livro-backtest
+```
+
+## 3. As partes da mesa e como testar cada uma
+
+Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
+
+### Livro de ofertas e fita de negócios
+- **Onde:** visão **tabelas**.
+- **Conferir:** bid e ask andando, idade e estado do livro no topo, fita com
+  o lado agressor oficial (compra, venda ou desconhecido) e saldo
+  acumulado. O desconhecido entra no volume e fica fora do saldo.
+- **Detalhe:** `docs/MESA-REPLAY.md`, `docs/LIVRO-SPOT.md`.
+
+### Filtro da fita (Times & Trades)
+- **Onde:** acima da fita: quantidade mínima, lado e realce de negócios
+  grandes.
+- **Conferir:** com um mínimo alto, só sobram os negócios grandes; o saldo
+  e os candles não mudam, porque o filtro é só da lista.
+- **Detalhe:** `docs/TIMES-TRADES.md`.
+
+### Leitura de agressão e tendência
+- **Onde:** painel **leitura de agressão**.
+- **Conferir:** os tipos de agressão (iniciativa, absorvida, varredura,
+  grandes), o estado por janela (compra, venda, lateral, indefinido) e a
+  linha "pontuação / limiar". No começo do dia o limiar aparece como
+  "fixo"; depois de cerca de 30 minutos passa a ser relativo ao próprio dia.
+  Absorção é hipótese, e nada disso é previsão.
+- **Detalhe:** `docs/LEITURA-AGRESSAO.md`.
+
+### Alertas de fluxo
+- **Onde:** painel **alertas de fluxo**, com o botão **som** (desligado por
+  padrão).
+- **Conferir:** um alerta novo a cada rajada resolvida que passa dos
+  limites; com o som ligado, um aviso curto.
+- **Detalhe:** `docs/ALERTAS-FLUXO.md`.
+
+### Candles, indicadores e níveis de preço
+- **Onde:** visão **gráficos**.
+- **Conferir:**
+  - **Indicadores:** MME, MMA, Bollinger e bandas da VWAP pelo menu
+    **indicadores**.
+  - **Marcas de agressão:** botão **marcas de agressão**.
+  - **Navegação:** zoom e arrasto, e **voltar ao mais recente**.
+  - **Níveis de preço:** digite um preço e clique em **+ nível**. A linha
+    aparece no gráfico, fica guardada por ativo neste computador e avisa
+    quando o preço cruza.
+- **Detalhe:** `docs/INDICADORES.md`.
+
+### Mapa de calor do livro
+- **Onde:** botão **mapa de calor** sobre os candles.
+- **Conferir:** faixas verdes (compra) e vermelhas (venda) com as ordens em
+  repouso ao longo do tempo. Espaço vazio quer dizer fora do livro
+  conhecido, não zero.
+- **Detalhe:** `docs/MAPA-CALOR.md`.
+
+### Footprint
+- **Onde:** visão **footprint**.
+- **Conferir:** volume executado por preço dentro de cada vela, com o lado
+  desconhecido separado.
+
+### Repouso
+- **Onde:** visão **repouso**.
+- **Conferir:** ordens em repouso por vela. Um clique num nível abre a série
+  do tempo daquele preço.
+
+### Super DOM e ordens simuladas
+- **Onde:** botão **DOM**, ou **operação**, que põe os candles ao lado do
+  DOM.
+- **Conferir:**
+  - **Leitura do DOM:** repouso por preço, variação em 10 s, agressão em
+    60 s e marcas de rajada.
+  - **Ordens:** **propor compra/venda/zerar**. Toda ordem fica pendente
+    até você clicar em **aprovar**.
+  - **Limites:** **aplicar limites** trava posição e perda.
+  - **Atalhos:** com a caixa de atalhos ligada, C propõe compra, V venda,
+    Z zerar e Esc cancela. O atalho só propõe e nunca aprova.
+  - **Resultado:** em USDT na Binance e em reais na B3.
+- **Detalhe:** `docs/SUPER-DOM.md`, `docs/ORDENS-SIMULADAS.md`,
+  `docs/LIMITES-EXECUCAO.md`.
+
+### Backtest de estratégia de fluxo
+- **Na tela:** botão **backtest**, escolha a estratégia e clique em **rodar
+  na gravação**.
+- **Sem tela:**
+  ```powershell
+  .\target\release\wt-mesa.exe backtest --pasta data\binance\livro-backtest --estrategia seguir_saldo
+  .\target\release\wt-mesa.exe backtest --pasta data\binance\livro-backtest --estrategia iniciativa
+  .\target\release\wt-mesa.exe backtest --pasta data\binance\livro-backtest --estrategia absorcao_reversao
+  ```
+- **Conferir:** o resultado sem tela é igual ao da tela na mesma gravação.
+  A gravação precisa ter livro; o arquivo diário da Binance só tem
+  negócios.
+- **Detalhe:** `docs/BACKTEST-FLUXO.md`.
+
+### Replay
+- **Onde:** botões **pausar**, **retomar**, **passo (1 evento)**, ±1 min, a
+  barra de tempo e a velocidade.
+- **Conferir:** pausar congela o relógio, e passo avança exatamente um
+  evento.
+- **Detalhe:** `docs/REPLAY.md`.
+
+### Layouts
+- **Onde:** menu **layout**: **usar**, **guardar o atual** e **apagar**.
+- **Conferir:** a arrumação guardada volta ao abrir a mesa de novo.
+- **Detalhe:** `docs/LAYOUTS-MESA.md`.
+
+### Vários ativos e B3
+- **Conferir:**
+  - **Binance:** qualquer ativo à vista, como ETHUSDT ou SOLUSDT.
+  - **B3:** WIN e WDO, com o lado agressor só pelas flags do tick do MT5.
+    A quantidade é em contratos inteiros.
+- **Detalhe:** `docs/VARIOS-ATIVOS.md`, `docs/B3-MT5.md`.
+
+### Ligar sua IA local (MCP)
+- **Onde:** o servidor `target\release\wt_mcp.exe` dá à IA as ferramentas
+  de leitura de fluxo e alertas das sessões gravadas.
+- **Detalhe:** `docs/CONECTAR-IA-LOCAL.md`.
+
+## 4. Testes automáticos
+
+```powershell
+cargo test -p wt-core
+cargo test -p wt-mesa
+cargo test -p wt-ui
+python scripts\binance_agressao_testes.py
+python scripts\binance_livro_testes.py
+python scripts\binance_mesa_testes.py
+python scripts\binance_testes_negativos.py
+```
+
+Para conferir a leitura de agressão contra um dia inteiro da Binance:
+
+```powershell
+python scripts\binance_agressao_check.py --baixar 2026-12-12
+```
+
+O resultado esperado é PASS com 0 divergências. Os testes `reentrada_*` do
+`wt-mesa` usam o `cmd` do Windows e só passam no PC.
