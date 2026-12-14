@@ -168,7 +168,7 @@ mod testes {
         LinhaNegocio {
             linha, t: 0, preco_micros: p, qtd_sats: q, agressor: ag, e_ms: None,
             t_ms: Some(1_000 + linha as i64), recep_ms: 2_000 + linha as i64,
-            saldo_compra_sats: sc, saldo_venda_sats: sv, conta,
+            saldo_compra_sats: sc, saldo_venda_sats: sv, conta, compradora: None, vendedora: None,
         }
     }
 

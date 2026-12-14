@@ -8,7 +8,7 @@
 //!   leitura:   market.candles, market.ticks, market.book, account.info,
 //!              killswitch.get, trade.status, orders.list, flow.aggression,
 //!              flow.alerts, flow.indicators, flow.sessions, desk.snapshot,
-//!              market.quotes
+//!              market.quotes, flow.tape
 //!   operação:  trade.propose, trade.execute
 //!
 //! Regra de ouro: leitura irrestrita; execução sempre atrás de
@@ -111,6 +111,20 @@ fn tools_list() -> Value {
              json!({"type":"object","properties":{
                  "session":{"type":"string","description":"pasta da sessão dentro da raiz --sessoes"}},
                "required":["session"]})),
+        tool("flow.tape", "Fita em abas de uma sessão gravada (só leitura): ordem_original (negócios seguidos do mesmo agressor no mesmo segundo viram uma linha), compradores, vendedores, saldo e evolucao. Agrupa por corretora onde a fonte informa (B3); na Binance, por tamanho do negócio. Não é previsão nem sinal",
+             json!({"type":"object","properties":{
+                 "session":{"type":"string","description":"pasta da sessão dentro da raiz --sessoes"},
+                 "tab":{"type":"string","enum":["ordem_original","compradores","vendedores","saldo","evolucao"]},
+                 "side":{"type":"string","enum":["todos","buy","sell","unknown"],"description":"lado agressor; padrão todos"},
+                 "lot_rule":{"type":"string","enum":["igual","menor","menor_igual","maior","maior_igual"],"description":"regra do lote; padrão maior_igual"},
+                 "lot":{"type":"integer","description":"lote em quantidade × 1e8 (0 = sem filtro). Na ordem_original vale para o total da linha"},
+                 "window_ms":{"type":"integer","description":"só os últimos N ms antes do fim da leitura (ex.: 300000 = 5 minutos)"},
+                 "broker":{"type":"integer","description":"código da corretora (só fontes que informam)"},
+                 "step_ms":{"type":"integer","description":"passo da evolucao, padrão 60000"},
+                 "until_ms":{"type":"integer","description":"opcional: para na primeira linha recebida depois desta hora local (epoch ms)"},
+                 "until_line":{"type":"integer","description":"opcional: lê só as primeiras N linhas da fita"},
+                 "max_rows":{"type":"integer","description":"linhas devolvidas, padrão 100, máximo 5000"}},
+               "required":["session","tab"]})),
         tool("market.quotes", "Cotações públicas das últimas 24 h na Binance à vista (último, variação, abertura, fechamento anterior, máxima, mínima, VWAP, melhores ofertas, volume, financeiro, negócios). Só leitura, sem conta e sem chave. Não é previsão nem recomendação",
              json!({"type":"object","properties":{
                  "symbols":{"type":"array","items":{"type":"string"},"description":"1 a 50 símbolos da Binance, ex.: [\"BTCUSDT\",\"ETHUSDT\"]"}},
@@ -249,6 +263,35 @@ fn flow_indicators(raiz: &std::path::Path, args: &Value) -> Value {
 
 /// Tamanho máximo aceito do retrato da tela (a mesa grava até 512 KB).
 const RETRATO_MAX: u64 = 1024 * 1024;
+
+/// `flow.tape`: uma aba da fita de uma sessão gravada.
+fn flow_tape(raiz: &std::path::Path, args: &Value) -> Value {
+    let pasta = match pasta_sessao(raiz, args["session"].as_str().unwrap_or("")) {
+        Ok(p) => p,
+        Err(e) => return json!({ "error": e }),
+    };
+    let aba = args["tab"].as_str().unwrap_or("");
+    if !wt_core::fita_abas::ABAS.contains(&aba) {
+        return json!({ "error": format!("tab deve ser uma de: {}", wt_core::fita_abas::ABAS.join(", ")) });
+    }
+    if args.get("since_ms").is_some() {
+        return json!({ "error": "since_ms não vale aqui: use window_ms ou until_ms" });
+    }
+    let filtro = match wt_core::fita_abas::FiltroAbas::de_json(args) {
+        Ok(f) => f,
+        Err(e) => return json!({ "error": e }),
+    };
+    let corte = wt_core::fita_mesa::Corte {
+        ate_ms: args["until_ms"].as_i64(),
+        ate_linha: args["until_line"].as_u64().map(|n| n as usize),
+    };
+    let max = args["max_rows"].as_u64().unwrap_or(100).min(5000) as usize;
+    let passo = args["step_ms"].as_i64().unwrap_or(60_000);
+    match wt_core::fita_mesa::fita_abas_pasta(&pasta, corte, aba, &filtro, max, passo) {
+        Ok(v) => v,
+        Err(e) => json!({ "error": e }),
+    }
+}
 
 /// `market.quotes`: cotações públicas de 24 h da Binance (só leitura).
 async fn market_quotes(base: &str, args: &Value) -> Value {
@@ -423,6 +466,7 @@ impl Server {
             "flow.alerts" => flow_alerts(&self.sessoes, &args),
             "flow.indicators" => flow_indicators(&self.sessoes, &args),
             "desk.snapshot" => desk_snapshot(&self.sessoes, &args),
+            "flow.tape" => flow_tape(&self.sessoes, &args),
             "market.quotes" => market_quotes(wt_core::cotacoes::BINANCE_API, &args).await,
             "flow.sessions" => match listar_sessoes(&self.sessoes) {
                 Ok(v) => json!({ "raiz": self.sessoes.display().to_string(), "sessions": v }),
@@ -546,6 +590,7 @@ mod testes {
         assert!(nomes.contains(&"flow.indicators"));
         assert!(nomes.contains(&"desk.snapshot"));
         assert!(nomes.contains(&"market.quotes"));
+        assert!(nomes.contains(&"flow.tape"));
     }
 
     #[tokio::test]
@@ -558,6 +603,17 @@ mod testes {
         assert!(!v["error"].as_str().unwrap().contains("sem conexão"), "{v}");
         let v = market_quotes(base, &json!({"symbols": ["BTCUSDT"]})).await;
         assert!(v["error"].as_str().unwrap().contains("sem conexão"), "{v}");
+    }
+
+    #[test]
+    fn fita_em_abas_valida_os_argumentos() {
+        let r = raiz_teste("abas");
+        assert!(flow_tape(&r, &json!({"session": "s1", "tab": "x"}))["error"].as_str().unwrap().contains("tab deve"));
+        assert!(flow_tape(&r, &json!({"session": "s1", "tab": "saldo", "side": "talvez"}))["error"].as_str().unwrap().contains("lado"));
+        assert!(flow_tape(&r, &json!({"session": "s1", "tab": "saldo", "since_ms": 5}))["error"].is_string());
+        assert!(flow_tape(&r, &json!({"session": "../s1", "tab": "saldo"}))["error"].is_string());
+        // sessão sem fita: erro da leitura, não pânico
+        assert!(flow_tape(&r, &json!({"session": "s1", "tab": "saldo"}))["error"].is_string());
     }
 
     #[test]

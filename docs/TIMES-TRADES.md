@@ -18,3 +18,8 @@ Trocar de ativo zera as quantidades do filtro, porque a unidade muda.
 Comando da mesa: `mesa_set_fita_filtro { filtro: { qtd_min_sats, lado,
 realce_sats } }`; o estado traz `fita_filtro` (valores, `varridos` e
 `limite_busca`) e cada linha da fita traz `grande`.
+
+Desde a r59 a fita tem abas (Ordem Original, Compradores, Vendedores, Saldo,
+Evolução), regra de lote (maior/igual, maior, igual, menor/igual, menor) e
+período (60 a 1 minuto, ou a partir de agora). O filtro aceita também
+`regra` e `janela_ms`. Detalhe em `docs/FITA-ABAS.md`.

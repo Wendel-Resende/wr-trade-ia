@@ -22,6 +22,7 @@ pub mod fita_b3;
 pub mod grafico_range;
 pub mod indicadores_fluxo;
 pub mod cotacoes;
+pub mod fita_abas;
 
 #[path = "connectors/mod.rs"]
 pub mod connectors;

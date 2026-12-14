@@ -270,6 +270,17 @@
   .fita-filtro { font-size: 11px; margin: 2px 0 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .fita-filtro input { width: 70px; }
   #fita tr.grande td { background: #2a2208; font-weight: 700; }
+  #fita .corr { display: none; } #fita.com-corretora .corr { display: table-cell; }
+  .fa-abas { display: flex; gap: 2px; flex-wrap: wrap; margin: 2px 0 2px; }
+  .fa-aba { padding: 1px 8px; font-size: 12px; border-radius: 4px 4px 0 0; color: var(--dim); }
+  .fa-aba.ativa { color: var(--txt); background: var(--panel2); font-weight: 600; }
+  .fa-tab { border-collapse: collapse; font-size: 12px; width: 100%; }
+  .fa-tab th { position: sticky; top: 0; background: var(--panel); text-align: right; padding: 2px 6px; white-space: nowrap; }
+  .fa-tab td { text-align: right; padding: 1px 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .fa-tab .txt { text-align: left; } .fa-tab td.pos { color: #3fb950; } .fa-tab td.neg { color: #f85149; }
+  #fita-aba-corpo .nd { color: var(--dim); font-size: 12px; padding: 4px; }
+  .fa-leg { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; }
+  .fa-leg i { display: inline-block; width: 10px; height: 3px; margin-right: 4px; vertical-align: middle; }
   .ag-venda { color: var(--red); font-weight: 700; }
   .ag-desc { color: var(--dim); }
   .pos { color: var(--green); } .neg { color: var(--red); }
@@ -487,22 +498,35 @@
   </section>
   <section id="sec-fita">
     <h2>fita de negócios — agressor oficial (marca m) e saldo acumulado (mais recente visível)</h2>
+    <div class="fa-abas" id="fita-abas"></div>
     <div class="fita-filtro">
-      qtd mín <input id="inp-fita-min" type="number" min="0" step="any" value="0" title="só exibição: saldo e métricas usam todos os negócios" /> <span class="u-base">BTC</span>
-      <select id="sel-fita-lado">
+      <select id="sel-fita-lado" title="negócio">
         <option value="todos">todos</option><option value="buy">compra</option>
         <option value="sell">venda</option><option value="unknown">desconhecido</option>
       </select>
-      realce ≥ <input id="inp-fita-realce" type="number" min="0" step="any" value="0" /> <span class="u-base">BTC</span>
+      lote <select id="sel-fita-regra" title="regra do lote">
+        <option value="maior_igual">maior/igual a</option><option value="maior">maior que</option>
+        <option value="igual">igual a</option><option value="menor_igual">menor/igual a</option><option value="menor">menor que</option>
+      </select>
+      <input id="inp-fita-min" type="number" min="0" step="any" value="0" title="0 = sem filtro de lote. Só exibição: saldo e métricas usam todos os negócios" /> <span class="u-base">BTC</span>
+      <select id="sel-fita-periodo" title="período">
+        <option value="0">sessão inteira</option><option value="3600000">60 min</option><option value="1800000">30 min</option>
+        <option value="900000">15 min</option><option value="300000">5 min</option><option value="60000">1 min</option>
+        <option value="agora">a partir de agora</option>
+      </select>
+      corretora <input id="inp-fita-corretora" type="number" min="1" step="1" placeholder="todas" style="width:60px" title="código da corretora; só onde a fonte informa (B3). Na Binance não há corretora" />
+      <span id="fita-realce-box">realce ≥ <input id="inp-fita-realce" type="number" min="0" step="any" value="0" /> <span class="u-base">BTC</span></span>
+      <span id="fita-passo-box">passo <select id="sel-fita-passo"><option value="10000">10 s</option><option value="60000" selected>1 min</option><option value="300000">5 min</option><option value="900000">15 min</option></select></span>
       <span id="fita-filtro-nota"></span>
     </div>
     <table id="fita">
       <thead><tr>
         <th class="txt">hora recep.</th><th>preço</th><th>qty <span class="u-base">BTC</span></th>
-        <th class="txt">agressor</th><th>saldo líquido <span class="u-base">BTC</span></th><th>t</th>
+        <th class="txt">agressor</th><th class="corr">compradora</th><th class="corr">vendedora</th><th>saldo líquido <span class="u-base">BTC</span></th><th>t</th>
       </tr></thead>
       <tbody id="fita-corpo"></tbody>
     </table>
+    <div id="fita-aba-corpo" style="display:none"></div>
   </section>
   <section id="sec-agressao">
     <h2>leitura de agressão — tendência pelo fluxo (hora da bolsa)</h2>
@@ -1017,8 +1041,11 @@ function renderFita(rows) {
     const cls = liq.startsWith("-") ? "neg" : "pos";
     return `<tr${r.grande ? " class='grande'" : ""}><td class='txt'>${r.hora_recep.slice(11)}</td><td>${r.preco}</td>`
          + `<td>${r.qtd_btc}</td><td class='txt'>${ag}</td>`
+         + `<td class='corr'>${r.compradora ?? "–"}</td><td class='corr'>${r.vendedora ?? "–"}</td>`
          + `<td class='${cls}'>${liq}</td><td>${r.t}</td></tr>`;
   }).join("");
+  // r59: colunas de corretora só quando a fonte informa (B3); Binance não tem
+  $("fita").classList.toggle("com-corretora", rows.some(r => r.compradora != null || r.vendedora != null));
   // negócio mais recente visível (a menos que o usuário tenha subido a fita)
   if (scroll_fita_ok) {
     const el = $("sec-fita");
@@ -1032,8 +1059,14 @@ function filtroFitaArgs() {
     const v = Number(document.getElementById(id).value);
     return Number.isFinite(v) && v > 0 ? Math.round(v * 1e8) : 0;
   };
+  const per = (document.getElementById("sel-fita-periodo") || {}).value || "0";
+  let janela_ms = +per > 0 ? +per : 0;
+  // r59: "a partir de agora" = janela que cresce desde a escolha
+  if (per === "agora" && typeof fita_desde_ms === "number" && e_ultimo && e_ultimo.relogio_ms)
+    janela_ms = Math.min(86_400_000, Math.max(1, e_ultimo.relogio_ms - fita_desde_ms + 1));
   return { qtd_min_sats: sats("inp-fita-min"), lado: document.getElementById("sel-fita-lado").value,
-           realce_sats: sats("inp-fita-realce") };
+           realce_sats: sats("inp-fita-realce"),
+           regra: (document.getElementById("sel-fita-regra") || {}).value || "maior_igual", janela_ms };
 }
 async function aplicarFiltroFita() {
   try { await invoke("mesa_set_fita_filtro", { filtro: filtroFitaArgs() }); } catch (e) { /* inválido */ }
@@ -1047,7 +1080,7 @@ function notaFiltroFita(f) {
     : `filtro: ${f.varridos} negócios percorridos`;
 }
 document.addEventListener("DOMContentLoaded", () => {
-  for (const id of ["inp-fita-min", "sel-fita-lado", "inp-fita-realce"]) {
+  for (const id of ["inp-fita-min", "sel-fita-lado", "inp-fita-realce", "sel-fita-regra"]) {
     const el = document.getElementById(id);
     if (el) el.addEventListener("change", aplicarFiltroFita);
   }
@@ -2767,6 +2800,7 @@ function retratoTela() {
     alertas_preco: ALERTAS_PRECO.slice(0, 50),
     fluxo_op: clonar(FLUXO_OP),
     monitor: retratoMonitor(),
+    fita: { aba: fita_aba, filtro: filtroAbasArgs() },
   };
 }
 function publicarTela() {
@@ -2940,6 +2974,141 @@ function tickMonitor() {
   renderMonitor();
 }
 setInterval(tickMonitor, 1000);
+
+// ---- r59: fita em abas (Times & Trades): Negócios, Ordem Original,
+// Compradores, Vendedores, Saldo e Evolução no tempo. As abas além de
+// Negócios pedem ao motor (mesa_fita_abas) só enquanto a fita está na tela.
+// Corretora só onde a fonte informa; na Binance as abas agrupam pelo
+// tamanho do negócio e dizem isso na nota.
+const FITA_ABAS = [["negocios", "Negócios"], ["ordem_original", "Ordem Original"], ["compradores", "Compradores"],
+  ["vendedores", "Vendedores"], ["saldo", "Saldo"], ["evolucao", "Evolução no tempo"]];
+let fita_aba = lerJson("wt-mesa.fita-aba", "negocios");
+if (!FITA_ABAS.some(a => a[0] === fita_aba)) fita_aba = "negocios";
+let fita_abas_dados = null, fita_abas_ms = 0, fita_abas_andando = false, fita_desde_ms = null;
+let fita_passo_ms = 60_000;
+function periodoFita() { return ($("sel-fita-periodo") || {}).value || "0"; }
+function filtroAbasArgs() {
+  const f = filtroFitaArgs(), out = { side: f.lado };
+  if (f.qtd_min_sats > 0) { out.lot = f.qtd_min_sats; out.lot_rule = f.regra; }
+  const per = periodoFita();
+  if (per === "agora") { if (fita_desde_ms) out.since_ms = fita_desde_ms; }
+  else if (+per > 0) out.window_ms = +per;
+  const c = Number(($("inp-fita-corretora") || {}).value);
+  if (Number.isInteger(c) && c > 0) out.broker = c;
+  return out;
+}
+function desenharAbasFita() {
+  const el = $("fita-abas"); if (!el) return;
+  el.innerHTML = FITA_ABAS.map(([k, n]) => `<button class="fa-aba${k === fita_aba ? " ativa" : ""}" data-fa="${k}">${n}</button>`).join("");
+  $("fita").style.display = fita_aba === "negocios" ? "" : "none";
+  $("fita-aba-corpo").style.display = fita_aba === "negocios" ? "none" : "";
+  const re = $("fita-realce-box"); if (re) re.style.display = fita_aba === "negocios" ? "" : "none";
+  const ps = $("fita-passo-box"); if (ps) ps.style.display = fita_aba === "evolucao" ? "" : "none";
+}
+function trocarAbaFita(k) {
+  if (!FITA_ABAS.some(a => a[0] === k)) return;
+  fita_aba = k; guardarJson("wt-mesa.fita-aba", k);
+  fita_abas_dados = null; fita_abas_ms = 0;
+  desenharAbasFita();
+  $("fita-aba-corpo").innerHTML = "<div class='nd'>calculando...</div>";
+  tickFitaAbas();
+}
+async function buscarFitaAbas() {
+  if (fita_abas_andando || fita_aba === "negocios") return;
+  fita_abas_andando = true; fita_abas_ms = Date.now();
+  const aba = fita_aba;
+  try {
+    const r = await invoke("mesa_fita_abas", { aba, filtro: filtroAbasArgs(), max: 300, passo: fita_passo_ms });
+    if (aba === fita_aba) { fita_abas_dados = r; renderFitaAba(r); }
+  } catch (err) {
+    if (aba === fita_aba) $("fita-aba-corpo").innerHTML = `<div class='nd'>${esc(String(err && err.message || err))}</div>`;
+  } finally { fita_abas_andando = false; }
+  // trocou de aba no meio da busca: busca a nova já
+  if (aba !== fita_aba && fita_aba !== "negocios") buscarFitaAbas();
+}
+function tickFitaAbas() {
+  if (!$("sec-fita") || !visivel("fita")) return;
+  // "a partir de agora" na aba Negócios: a janela cresce com o relógio
+  if (periodoFita() === "agora" && fita_aba === "negocios" && fita_desde_ms && e_ultimo && e_ultimo.relogio_ms) aplicarFiltroFita();
+  if (fita_aba !== "negocios" && Date.now() - fita_abas_ms >= 1000) buscarFitaAbas();
+}
+setInterval(tickFitaAbas, 500);
+const qtdFa = (s) => btcTxt(s);
+const sinalFa = (s) => (s > 0 ? "+" : "") + btcTxt(s);
+const finFa = (m) => mcGrande(m / 1e6);
+function grupoFa(l) {
+  return l.corretora != null ? "corretora " + l.corretora : esc(l.faixa || "");
+}
+function renderFitaAba(r) {
+  const box = $("fita-aba-corpo"); if (!box || !r) return;
+  const porFaixa = r.agrupado && r.agrupado.por === "faixa";
+  const u = ATIVO.base, uc = ATIVO.cotacao;
+  const grupoTit = porFaixa ? `tamanho do negócio (${esc(r.agrupado.unidade || uc)})` : "corretora";
+  let h = "";
+  if (r.aba === "ordem_original") {
+    const ls = r.linhas || [];
+    const temCorr = ls.some(l => l.corretora != null);
+    h = `<table class="fa-tab"><thead><tr><th class="txt">hora (bolsa)</th><th class="txt">agressor</th><th>qtd ${u}</th><th>preço médio</th><th>de → até</th><th>negócios</th><th>financeiro ${uc}</th>${temCorr ? "<th>corretora</th>" : ""}</tr></thead><tbody>` +
+      ls.map(l => {
+        const ag = l.agressor === "buy" ? "<span class='ag-compra'>COMPRA</span>" : l.agressor === "sell" ? "<span class='ag-venda'>VENDA</span>" : "<span class='ag-desc'>DESC</span>";
+        return `<tr><td class="txt">${fmtH(l.ini_ms)}</td><td class="txt">${ag}</td><td>${qtdFa(l.qtd_sats)}</td><td>${px(l.preco_medio_micros)}</td>` +
+          `<td>${px(l.preco_ini_micros)}${l.preco_fim_micros !== l.preco_ini_micros ? " → " + px(l.preco_fim_micros) : ""}</td><td>${l.n}</td><td>${finFa(l.fin_micros)}</td>${temCorr ? `<td>${l.corretora ?? "–"}</td>` : ""}</tr>`;
+      }).join("") + "</tbody></table>";
+    if (!ls.length) h += "<div class='nd'>nenhuma linha com esses filtros</div>";
+    h += `<div class="ag-nota">${r.total} linhas no total; mostra as ${ls.length} mais recentes. ${esc(r.nota || "")}</div>`;
+  } else if (r.aba === "compradores" || r.aba === "vendedores") {
+    const ls = r.linhas || [];
+    h = `<table class="fa-tab"><thead><tr><th class="txt">${grupoTit}</th><th>%</th><th>vol. fin. ${uc}</th><th>vol. qtd ${u}</th><th>média</th><th>negócios</th></tr></thead><tbody>` +
+      ls.map(l => `<tr><td class="txt">${grupoFa(l)}</td><td>${l.pct.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}%</td><td>${finFa(l.fin_micros)}</td><td>${qtdFa(l.qtd_sats)}</td><td>${px(l.preco_medio_micros)}</td><td>${l.n.toLocaleString("pt-BR")}</td></tr>`).join("") +
+      "</tbody></table>" + (ls.length ? "" : "<div class='nd'>nenhum negócio com esses filtros</div>");
+  } else if (r.aba === "saldo") {
+    const ls = r.linhas || [];
+    const cl = (v) => v > 0 ? "pos" : v < 0 ? "neg" : "";
+    h = `<table class="fa-tab"><thead><tr><th class="txt">${grupoTit}</th><th>agressão compra</th><th>agressão venda</th><th>agressão líquida</th><th>passivo líquido</th><th>saldo ${u}</th>${porFaixa ? "<th>desconhecido</th>" : ""}</tr></thead><tbody>` +
+      ls.map(l => `<tr><td class="txt">${grupoFa(l)}</td><td>${qtdFa(l.agressao_compra_sats)}</td><td>${qtdFa(l.agressao_venda_sats)}</td>` +
+        `<td class="${cl(l.agressao_liquida_sats)}">${sinalFa(l.agressao_liquida_sats)}</td><td>${l.passivo_liquido_sats == null ? "–" : sinalFa(l.passivo_liquido_sats)}</td>` +
+        `<td class="${cl(l.saldo_sats)}"><b>${sinalFa(l.saldo_sats)}</b></td>${porFaixa ? `<td>${qtdFa(l.desconhecido_sats || 0)}</td>` : ""}</tr>`).join("") +
+      "</tbody></table>" + (ls.length ? "" : "<div class='nd'>nenhum negócio com esses filtros</div>") +
+      `<div class="ag-nota">${esc(r.nota || "")}</div>`;
+  } else if (r.aba === "evolucao") {
+    h = evolucaoSvg(r) + `<div class="ag-nota">${esc(r.nota || "")}</div>`;
+  }
+  if (r.agrupado && r.agrupado.nota) h += `<div class="ag-nota">${esc(r.agrupado.nota)}</div>`;
+  box.innerHTML = h;
+}
+const FA_CORES = ["#58a6ff", "#3fb950", "#e5c07b", "#f85149", "#bc8cff", "#39c5cf", "#ff9e64", "#c9d1d9", "#8b949e", "#d2a8ff"];
+function evolucaoSvg(r) {
+  const pts = r.pontos || [], ser = r.series || [];
+  if (!pts.length || !ser.length) return "<div class='nd'>sem negócios com esses filtros</div>";
+  const W = 640, H = 260, PL = 70, PR = 10, PT = 10, PB = 24;
+  const t0 = pts[0].ms, t1 = Math.max(pts[pts.length - 1].ms, t0 + 1);
+  let lo = 0, hi = 0;
+  for (const p of pts) for (const v of p.saldo_sats) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (hi === lo) hi = lo + 1;
+  const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR), Y = (v) => PT + (hi - v) / (hi - lo) * (H - PT - PB);
+  let s = `<svg class="fa-evo" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Evolução do saldo">`;
+  s += `<line x1="${PL}" x2="${W - PR}" y1="${Y(0).toFixed(1)}" y2="${Y(0).toFixed(1)}" stroke="#30363d"/>`;
+  s += `<text x="4" y="${PT + 10}" fill="#8b949e" font-size="10">${sinalFa(hi)}</text><text x="4" y="${H - PB}" fill="#8b949e" font-size="10">${sinalFa(lo)}</text>`;
+  s += `<text x="${PL}" y="${H - 6}" fill="#8b949e" font-size="10">${fmtH(t0)}</text><text x="${W - PR - 50}" y="${H - 6}" fill="#8b949e" font-size="10">${fmtH(t1)}</text>`;
+  ser.forEach((g, i) => {
+    const d = pts.map((p, j) => (j ? "L" : "M") + X(p.ms).toFixed(1) + " " + Y(p.saldo_sats[i]).toFixed(1)).join(" ");
+    s += `<path d="${d}" fill="none" stroke="${FA_CORES[i % FA_CORES.length]}" stroke-width="1.5"/>`;
+  });
+  s += "</svg><div class='fa-leg'>" + ser.map((g, i) =>
+    `<span><i style="background:${FA_CORES[i % FA_CORES.length]}"></i>${grupoFa(g)}: ${sinalFa(pts[pts.length - 1].saldo_sats[i])}</span>`).join("") + "</div>";
+  return s;
+}
+if ($("fita-abas")) {
+  $("fita-abas").onclick = (ev) => { const b = ev.target.closest("[data-fa]"); if (b) trocarAbaFita(b.dataset.fa); };
+  $("sel-fita-periodo").addEventListener("change", () => {
+    fita_desde_ms = periodoFita() === "agora" ? ((e_ultimo && e_ultimo.relogio_ms) || Date.now()) : null;
+    aplicarFiltroFita(); fita_abas_ms = 0; tickFitaAbas();
+  });
+  for (const id of ["inp-fita-min", "sel-fita-lado", "sel-fita-regra", "inp-fita-corretora"])
+    $(id).addEventListener("change", () => { fita_abas_ms = 0; tickFitaAbas(); });
+  $("sel-fita-passo").onchange = (ev) => { fita_passo_ms = +ev.target.value || 60_000; fita_abas_ms = 0; tickFitaAbas(); };
+  desenharAbasFita();
+}
 function retratoMonitor() {
   return {
     abas: clonar(MC.abas), ativa: MC.ativa, binance_ligada: MC.binance_on,

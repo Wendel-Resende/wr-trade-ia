@@ -28,6 +28,10 @@ pub struct LinhaNegocio {
     pub saldo_compra_sats: u64, // acumulado até e incluindo este negócio
     pub saldo_venda_sats: u64,
     pub conta: bool, // false = reenvio exato (entra na fita, fora do saldo/métrica)
+    /// r59: corretoras (códigos), só onde a fonte informa (B3 pela
+    /// ProfitDLL: campos `compradora`/`vendedora` na linha). Binance: None.
+    pub compradora: Option<u32>,
+    pub vendedora: Option<u32>,
 }
 
 
@@ -251,10 +255,17 @@ impl AcumuladorNegocios {
             saldo_compra_sats: self.sc,
             saldo_venda_sats: self.ss,
             conta: !duplicata,
+            compradora: corretora_da_linha(v, "compradora"),
+            vendedora: corretora_da_linha(v, "vendedora"),
         })
     }
 }
 
+
+/// r59: código da corretora gravado na linha (só fontes que informam).
+fn corretora_da_linha(v: &Value, campo: &str) -> Option<u32> {
+    v.get(campo).and_then(|x| x.as_u64()).filter(|x| *x <= u32::MAX as u64).map(|x| x as u32)
+}
 
 /// Profundidade do livro reconstruído para a leitura (igual à da mesa).
 const PROFUNDIDADE: usize = 12;
@@ -328,10 +339,10 @@ pub fn indicadores_fluxo_pasta(pasta: &std::path::Path, corte: Corte,
     indicadores_fluxo_fita(&fita, &meta, corte, op, fuso_explicito)
 }
 
-/// Igual a [`indicadores_fluxo_pasta`], com a fita já em memória.
-pub fn indicadores_fluxo_fita(fita: &[Value], meta: &Value, corte: Corte,
-                              mut op: crate::indicadores_fluxo::OpcoesIndicadores,
-                              fuso_explicito: bool) -> Result<Value, String> {
+/// r59: negócios dentro do corte, com a fita inteira validada (como a
+/// leitura). Devolve também o ativo, as linhas lidas e a última hora.
+pub fn negocios_no_corte(fita: &[Value], meta: &Value, corte: Corte)
+                         -> Result<(Vec<LinhaNegocio>, Ativo, u64, Option<i64>), String> {
     let mut bloqueios = validar_sessao(fita, meta);
     let ativo = Ativo::da_meta(meta).map_err(|e| format!("sessão bloqueada: {e}"))?;
     let mut acc = AcumuladorNegocios::com_tick(ativo.tick_micros);
@@ -365,6 +376,33 @@ pub fn indicadores_fluxo_fita(fita: &[Value], meta: &Value, corte: Corte,
     if !bloqueios.is_empty() {
         return Err(format!("sessão bloqueada: {}", bloqueios.join("; ")));
     }
+    Ok((negocios, ativo, linhas, ultima_hora))
+}
+
+/// r59: uma aba da fita (Ordem Original, Compradores, Vendedores, Saldo,
+/// Evolução) de uma sessão gravada, até o corte.
+pub fn fita_abas_pasta(pasta: &std::path::Path, corte: Corte, aba: &str,
+                       filtro: &crate::fita_abas::FiltroAbas, max: usize, passo_ms: i64) -> Result<Value, String> {
+    let (fita, meta) = ler_pasta(pasta)?;
+    let (negocios, ativo, linhas, ultima_hora) = negocios_no_corte(&fita, &meta, corte)?;
+    let agora = ultima_hora.unwrap_or(0);
+    let faixas = crate::fita_abas::Faixas::padrao(&ativo.mercado, &ativo.cotacao);
+    let mut out = crate::fita_abas::aba_json(&negocios, aba, filtro, agora, &faixas, max, passo_ms)?;
+    out["fonte"] = json!({
+        "simbolo": ativo.simbolo,
+        "origem": meta.get("fonte_dados").and_then(|x| x.as_str()).unwrap_or("origem não registrada"),
+        "linhas_lidas": linhas,
+        "linhas_na_fita": fita.len(),
+        "ate_recepcao_ms": ultima_hora,
+    });
+    Ok(out)
+}
+
+/// Igual a [`indicadores_fluxo_pasta`], com a fita já em memória.
+pub fn indicadores_fluxo_fita(fita: &[Value], meta: &Value, corte: Corte,
+                              mut op: crate::indicadores_fluxo::OpcoesIndicadores,
+                              fuso_explicito: bool) -> Result<Value, String> {
+    let (negocios, ativo, linhas, ultima_hora) = negocios_no_corte(fita, meta, corte)?;
     if !fuso_explicito {
         op.fuso_ms = if ativo.eh_b3() { -3 * 3_600_000 } else { 0 };
     }
@@ -563,6 +601,32 @@ mod testes_alertas {
         assert_eq!(r["fonte"]["fuso_ms"], 999);
         assert_eq!(r["velas"].as_array().unwrap().last().unwrap()["saldo_acumulado"], "0", "{r}");
         assert!(indicadores_fluxo_fita(&[], &Value::Null, Corte::default(), op, false).is_err());
+    }
+
+    #[test]
+    fn abas_da_fita_pela_gravacao() {
+        use crate::fita_abas::{aba_json, Faixas, FiltroAbas};
+        let (f, linha, _) = fita();
+        let (negs, ativo, _, ultima) = negocios_no_corte(&f, &meta(&f), Corte::default()).unwrap();
+        assert!(negs.iter().all(|n| n.compradora.is_none() && n.vendedora.is_none()), "Binance não traz corretora");
+        let fx = Faixas::padrao(&ativo.mercado, &ativo.cotacao);
+        let r = aba_json(&negs, "ordem_original", &FiltroAbas { lado: Some("buy"), ..Default::default() },
+                         ultima.unwrap(), &fx, 5, 60_000).unwrap();
+        let g = r["linhas"].as_array().unwrap();
+        assert_eq!(g.last().unwrap()["qtd_sats"], 150_000_000);
+        let s = aba_json(&negs, "saldo", &FiltroAbas::default(), ultima.unwrap(), &fx, 10, 60_000).unwrap();
+        assert_eq!(s["agrupado"]["por"], "faixa");
+        // a compra grande (135 mil USDT) cai na última faixa
+        assert_eq!(s["linhas"].as_array().unwrap().last().unwrap()["saldo_sats"], 150_000_000);
+        // corte antes da grande
+        let (negs2, ..) = negocios_no_corte(&f, &meta(&f), Corte { ate_linha: Some(linha), ..Default::default() }).unwrap();
+        assert_eq!(negs2.len(), 300);
+        // corretoras gravadas na linha (formato da B3 pela ProfitDLL)
+        let mut acc = AcumuladorNegocios::novo();
+        let mut v = trade(9, 5, "90000.00", "1.00000000", false);
+        v["compradora"] = json!(3); v["vendedora"] = json!(72);
+        let n = acc.acumular(&v, 1, &mut Vec::new()).unwrap();
+        assert_eq!((n.compradora, n.vendedora), (Some(3), Some(72)));
     }
 
     #[test]
