@@ -144,6 +144,10 @@ struct Pedido {
     motivo_entrada: String,
     saida_ms: Option<i64>,
     motivo_saida: Option<String>,
+    /// r53: maior avanço a favor e maior recuo contra, em passos, medidos
+    /// pelo último negócio contra o preço médio enquanto a posição esteve aberta.
+    melhor_ticks: i64,
+    pior_ticks: i64,
 }
 
 /// Operação fechada, reconstruída das execuções (preços reais da
@@ -161,6 +165,9 @@ pub struct Operacao {
     pub liquido_micros: i64,
     pub motivo_entrada: String,
     pub motivo_saida: String,
+    /// r53: até onde o preço foi a favor e contra antes da saída (passos).
+    pub maior_avanco_ticks: i64,
+    pub maior_recuo_ticks: i64,
 }
 
 fn lado_txt(s: Side) -> &'static str {
@@ -398,6 +405,10 @@ async fn decidir(bt: &mut Backtest, motor: &mut Motor, leitura: &LeituraSessao, 
         let tick = motor.tick;
         let ticks = if longo { (px - avg) / tick } else { (avg - px) / tick };
         let desde = motor.pedidos.last().map(|x| x.entrada_ms).unwrap_or(agora);
+        if let Some(ult) = motor.pedidos.last_mut().filter(|x| x.saida_ms.is_none()) {
+            ult.melhor_ticks = ult.melhor_ticks.max(ticks);
+            ult.pior_ticks = ult.pior_ticks.min(ticks);
+        }
         let motivo = if ticks >= motor.alvo {
             Some("alvo")
         } else if -ticks >= motor.stop {
@@ -437,7 +448,8 @@ async fn decidir(bt: &mut Backtest, motor: &mut Motor, leitura: &LeituraSessao, 
     if let Some((lado, motivo)) = sinal {
         motor.pendente = Some((agora, 0));
         motor.pedidos.push(Pedido { entrada_ms: agora, motivo_entrada: motivo.clone(),
-                                    saida_ms: None, motivo_saida: None });
+                                    saida_ms: None, motivo_saida: None,
+                                    melhor_ticks: 0, pior_ticks: 0 });
         bt.act(Action::Propose {
             side: lado,
             quantity: motor.p.quantidade_sats,
@@ -495,6 +507,8 @@ fn operacoes(fills: &[SimFill], pedidos: &[Pedido], custo_por_btc: i64) -> Vec<O
                 liquido_micros: bruto - custo,
                 motivo_entrada: ped.map(|x| x.motivo_entrada.clone()).unwrap_or_default(),
                 motivo_saida: ped.and_then(|x| x.motivo_saida.clone()).unwrap_or_default(),
+                maior_avanco_ticks: ped.map(|x| x.melhor_ticks).unwrap_or(0),
+                maior_recuo_ticks: ped.map(|x| -x.pior_ticks).unwrap_or(0),
             });
         }
     }
@@ -609,6 +623,18 @@ fn resumo(p: &Params, rel: &super::runner::BacktestReport, ops: Vec<Operacao>, c
     if ef.stop > p.stop_ticks {
         avisos.push(format!("stop subiu de {} para {} passos (piso pelo custo)", p.stop_ticks, ef.stop));
     }
+    // r53: por que as operações terminaram, e até onde o preço foi a favor
+    let conta = |m: &str| ops.iter().filter(|o| o.motivo_saida == m).count();
+    let (por_alvo, por_stop, por_tempo) = (conta("alvo"), conta("stop"), conta("tempo"));
+    let mut avancos: Vec<i64> = ops.iter().map(|o| o.maior_avanco_ticks).collect();
+    avancos.sort_unstable();
+    let avanco_mediano = if avancos.is_empty() { None } else { Some(avancos[avancos.len() / 2]) };
+    if n >= 5 && por_tempo * 100 >= n * 80 {
+        avisos.push(format!("{por_tempo} de {n} operações saíram pelo tempo máximo ({} s) sem chegar ao alvo \
+                             nem ao stop; o avanço a favor mediano foi {} passos, para um alvo de {} passos. \
+                             O resultado mede sobretudo o tempo máximo, não o alvo", p.tempo_max_s,
+                            avanco_mediano.unwrap_or(0), ef.alvo));
+    }
     if let Some(a) = &aberta {
         avisos.push(format!("a gravação terminou com uma {} aberta; ela aparece em separado, \
                              avaliada no último negócio, e não entra em operações nem acertos", a.lado));
@@ -644,6 +670,9 @@ fn resumo(p: &Params, rel: &super::runner::BacktestReport, ops: Vec<Operacao>, c
             "alvo_efetivo_ticks": ef.alvo,
             "stop_efetivo_ticks": ef.stop,
             "resultado_liquido_com_aberta_micros": liq_com_aberta,
+            "saidas_por_motivo": {"alvo": por_alvo, "stop": por_stop, "tempo": por_tempo,
+                                  "outro": n - por_alvo - por_stop - por_tempo},
+            "avanco_mediano_ticks": avanco_mediano,
             "propostas": rel.proposals,
             "recusadas_risco": rel.rejected_by_risk,
             "bloqueios": rel.blocked.len(),
@@ -826,6 +855,34 @@ mod tests {
         assert!(backtest_fita(&[], &Value::Null, None, &Params::default()).is_err());
     }
 
+    /// r53: preço parado com saldo comprador: as saídas são todas por tempo
+    /// e o resumo diz isso, com o avanço a favor que houve.
+    #[test]
+    fn r53_saidas_por_tempo_viram_aviso() {
+        let mut f = vec![snap(1_000_000, "90000.00", "90000.01", 1)];
+        let (mut t, mut h) = (1, 1_000_000);
+        for i in 0..600 {
+            h += 100;
+            f.push(trade(t, h, "90000.01", "0.50000000", false));
+            t += 1;
+            if i % 10 == 9 {
+                f.push(snap(h, "90000.00", "90000.01", 1 + t as u64));
+            }
+        }
+        f.push(json!({"tipo": "fim_coleta", "received_local_ms": h + 1000}));
+        let p = Params { limiar_sats: 5 * SATS, latencia_ms: 0, tempo_max_s: 1, ..antigo() };
+        let r = rodar_t(&f, None, &p).unwrap();
+        let s = &r["resumo"];
+        let n = s["operacoes"].as_u64().unwrap();
+        assert!(n >= 5, "{r}");
+        assert_eq!(s["saidas_por_motivo"]["tempo"].as_u64().unwrap(), n, "{s}");
+        assert_eq!(s["saidas_por_motivo"]["alvo"], 0);
+        assert!(s["avanco_mediano_ticks"].is_i64());
+        let av = r["avisos"].to_string();
+        assert!(av.contains(&format!("{n} de {n} operações saíram pelo tempo máximo (1 s)")), "{av}");
+        assert!(r["operacoes"][0]["maior_avanco_ticks"].is_i64());
+    }
+
     #[test]
     fn operacoes_pelas_execucoes_com_varredura() {
         let f = |ts, side, price, qty| SimFill { ts_ms: ts, broker_id: "S1".into(), side, price_micros: price, qty, taker: true };
@@ -835,9 +892,11 @@ mod tests {
             f(5, Side::Buy, 98 * 1_000_000, 100),
         ];
         let peds = vec![Pedido { entrada_ms: 1, motivo_entrada: "x".into(),
-                                 saida_ms: Some(5), motivo_saida: Some("alvo".into()) }];
+                                 saida_ms: Some(5), motivo_saida: Some("alvo".into()),
+                                 melhor_ticks: 7, pior_ticks: -3 }];
         let ops = operacoes(&fills, &peds, 0);
         assert_eq!(ops.len(), 1);
+        assert_eq!((ops[0].maior_avanco_ticks, ops[0].maior_recuo_ticks), (7, 3));
         assert_eq!(ops[0].lado, "venda");
         assert_eq!(ops[0].preco_entrada_micros, 99_500_000);
         assert_eq!(ops[0].qtd_sats, 100);
