@@ -44,6 +44,7 @@ use wt_core::fita_mesa::{
 
 const PROFUNDIDADE_MESA: usize = 12;
 const FITA_EXIBIDA: usize = 140; // linhas de negócios exibidas na fita
+const MARCAS_EXIBIDAS: usize = 600; // marcas de rajada no gráfico de candles
 /// Níveis por lado gravados no footprint de ordens em repouso (estado por
 /// vela de 1 s): profundidade suficiente para a grade sem explodir a
 /// memória em sessões longas. Limite EXPLÍCITO (exibido no bloco); fora
@@ -893,6 +894,14 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     };
     let saldo_compra = ultimo_neg.map(|n| n.saldo_compra_sats).unwrap_or(0);
     let saldo_venda = ultimo_neg.map(|n| n.saldo_venda_sats).unwrap_or(0);
+    // r24: marcas das rajadas resolvidas na mesma janela das velas, pela
+    // hora de recepção (o eixo do gráfico). Só o que já resolveu: nada do
+    // futuro entra.
+    let marcas_agressao = match (velas_all.first(), velas_all.last()) {
+        (Some(a), Some(b)) => st.metricas.agressao.marcas_json(
+            a.0 * st.periodo_ui, b.0 * st.periodo_ui + st.periodo_ui - 1, MARCAS_EXIBIDAS),
+        _ => json!([]),
+    };
     json!({
         "bloqueado": !st.bloqueios.is_empty(),
         "motivos": st.bloqueios,
@@ -982,6 +991,7 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
             "velas": velas,
             "vwap_serie": serie,
             "volume_preco": vol_preco,
+            "marcas_agressao": marcas_agressao,
         },
     })
 }
@@ -1659,11 +1669,18 @@ fn mesa_carregar(estado: State<'_, Arc<Mutex<EstadoFeed>>>, pasta: String) -> Re
     Ok(estado_json(&st))
 }
 
+/// Períodos aceitos para candles, volume/saldo e footprint (ms).
+macro_rules! PERIODOS_MS {
+    () => {
+        1000 | 5000 | 15000 | 60000 | 300000
+    };
+}
+
 fn validar_periodo(periodo: i64) -> Result<i64, String> {
-    if matches!(periodo, 1000 | 5000 | 15000 | 60000) {
+    if matches!(periodo, PERIODOS_MS!()) {
         Ok(periodo)
     } else {
-        Err(format!("período inválido: {periodo} (1 s, 5 s, 15 s ou 1 min)"))
+        Err(format!("período inválido: {periodo} (1 s, 5 s, 15 s, 1 min ou 5 min)"))
     }
 }
 
@@ -1901,7 +1918,7 @@ fn modo_verificar(args: &[String]) -> ! {
             "--periodo" => {
                 i += 1;
                 if let Some(s) = args.get(i).and_then(|x| x.parse().ok()) {
-                    if matches!(s, 1000 | 5000 | 15000 | 60000) {
+                    if matches!(s, PERIODOS_MS!()) {
                         periodo_ver = s;
                     } else {
                         eprintln!("período inválido: {s}");
@@ -2327,10 +2344,10 @@ fn main() {
     let parar_vivo_apos: Option<f64> = args.iter().position(|a| a == "--parar-ao-vivo-apos")
         .and_then(|i| args.get(i + 1).cloned())
         .and_then(|s| s.parse().ok());
-    // Período exibido na mesa (1 s padrão): 1000/5000/15000/60000.
+    // Período exibido na mesa (1 s padrão): 1000/5000/15000/60000/300000.
     let periodo_gui: i64 = args.iter().position(|a| a == "--periodo")
         .and_then(|i| args.get(i + 1).and_then(|x| x.parse().ok()))
-        .filter(|p| matches!(p, 1000 | 5000 | 15000 | 60000))
+        .filter(|p| matches!(p, PERIODOS_MS!()))
         .unwrap_or(1000);
     let auto_troca: Option<(String, String)> = args
         .iter().position(|a| a == "--auto-troca")
@@ -3078,6 +3095,60 @@ mod testes {
             &dir, wt_core::fita_mesa::Corte { ate_ms: None, ate_linha: Some(3) }, 20).unwrap();
         por_linha.as_object_mut().unwrap().remove("fonte");
         assert_eq!(por_linha, meio);
+    }
+
+    #[test]
+    fn marcas_de_agressao_no_grafico_pela_recepcao() {
+        // 300 rajadas pequenas montam a referência de tamanho; depois uma
+        // compra grande e negócios até passar o horizonte de 5 s
+        let tr = |t: i64, hora: i64, p: &str, q: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora + 30,
+            "raw": {"e": "trade", "E": hora + 2, "t": t, "p": p, "q": q, "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        let (mut t, mut hora) = (1i64, 1_000_000i64);
+        for i in 0..300 {
+            let (p, m) = if i % 2 == 0 { ("90000.00", false) } else { ("89999.99", true) };
+            linhas.push(tr(t, hora, p, "0.00001000", m));
+            t += 1;
+            hora += 50;
+        }
+        let hora_grande = hora;
+        linhas.push(tr(t, hora, "90000.00", "1.50000000", false));
+        t += 1;
+        for _ in 0..120 {
+            hora += 50;
+            linhas.push(tr(t, hora, "89999.99", "0.00001000", true));
+            t += 1;
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": hora + 1000}));
+        let dir = sessao_sintetica("marcas-grafico", &linhas);
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        let marcas = e["metricas"]["marcas_agressao"].as_array().expect("marcas").clone();
+        let grande = marcas.iter()
+            .find(|k| k["lado"] == "compra" && k["grande"] == true)
+            .unwrap_or_else(|| panic!("sem marca da compra grande: {marcas:?}"));
+        // eixo do gráfico = recepção local (30 ms depois do T no teste)
+        assert_eq!(grande["recep_ms"], hora_grande + 30);
+        assert_eq!(grande["hora_ms"], hora_grande);
+        assert_eq!(grande["quantidade_sats"], 150_000_000);
+        // tudo dentro da janela das velas exibidas
+        let vel = e["metricas"]["velas"].as_array().unwrap();
+        let per = e["metricas"]["periodo_ms"].as_i64().unwrap();
+        let ini = vel.first().unwrap()["ini_ms"].as_i64().unwrap();
+        let fim = vel.last().unwrap()["ini_ms"].as_i64().unwrap() + per;
+        assert!(marcas.iter().all(|k| {
+            let r = k["recep_ms"].as_i64().unwrap();
+            r >= ini && r < fim
+        }));
+        // período de 5 min aceito pela mesma rotina do seletor
+        set_periodo_ui(&mut st, 300_000).unwrap();
+        let e5 = estado_json(&st);
+        assert_eq!(e5["metricas"]["periodo_ms"], 300_000);
+        assert_eq!(e5["metricas"]["marcas_agressao"], e["metricas"]["marcas_agressao"]);
+        assert!(set_periodo_ui(&mut st, 120_000).is_err());
     }
 
     #[test]
