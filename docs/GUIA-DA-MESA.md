@@ -95,6 +95,12 @@ Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
     de agressão da vela embaixo.
 - **Detalhe:** `docs/INDICADORES.md`.
 
+### Exportar em CSV
+- **Onde:** botão **exportar CSV** na barra de cima.
+- **Conferir:** a nota ao lado mostra quantos negócios, velas e preços saíram
+  e a pasta `exportacoes` dentro da pasta da sessão.
+- **Detalhe:** `docs/EXPORTAR-CSV.md`.
+
 ### Mapa de calor do livro
 - **Onde:** botão **mapa de calor** sobre os candles.
 - **Conferir:** faixas verdes (compra) e vermelhas (venda) com as ordens em

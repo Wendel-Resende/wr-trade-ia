@@ -29,6 +29,7 @@
 
 mod calor;
 mod dom;
+mod exportar;
 mod ordens;
 
 use std::sync::{Arc, Mutex};
@@ -2169,6 +2170,49 @@ fn mesa_set_range(estado: State<'_, Arc<Mutex<EstadoFeed>>>, passos: i64) -> Res
     Ok(estado_json(&st))
 }
 
+/// r49: arquivos CSV do que a mesa já processou (negócios, velas do
+/// período na tela e volume por preço). Só leitura do estado.
+fn exportar_csv(st: &EstadoFeed, agora_ms: i64) -> Result<Value, String> {
+    let sessao = st.sessao.as_ref().ok_or("nenhuma sessão carregada")?;
+    let negs = &sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())];
+    if negs.is_empty() {
+        return Err("nada processado ainda para exportar".into());
+    }
+    let hora = |ms: i64| utc_hms_millis(ms);
+    let periodo = st.periodo_ui;
+    let velas: Vec<exportar::VelaCsv> = st.metricas.candles_periodo(periodo).into_iter()
+        .map(|(b, c)| exportar::VelaCsv {
+            ini_ms: b * periodo, o: c.o, h: c.h, l: c.l, c: c.c, vol_sats: c.vol_sats,
+            compra_sats: c.vol_buy_sats, venda_sats: c.vol_sell_sats, n: c.n,
+        })
+        .collect();
+    let vp: std::collections::BTreeMap<i64, (u64, u64, u64)> = st.metricas.vol_preco.iter()
+        .map(|(k, v)| (k * 10_000, *v))
+        .collect();
+    let arquivos = [
+        ("negocios.csv", exportar::csv_negocios(negs, &hora)),
+        ("velas.csv", exportar::csv_velas(&velas, periodo, &hora)),
+        ("volume_preco.csv", exportar::csv_volume_preco(&vp)),
+    ];
+    let carimbo = exportar::nome_pasta(agora_ms, &hora);
+    let destino = exportar::gravar(std::path::Path::new(&sessao.pasta), &carimbo, &arquivos)?;
+    Ok(json!({
+        "pasta": destino.display().to_string(),
+        "arquivos": arquivos.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        "negocios": negs.len(),
+        "velas": velas.len(),
+        "periodo_ms": periodo,
+        "niveis_preco": vp.len(),
+        "ate_utc": negs.last().map(|n| utc_hms_millis(n.recep_ms)),
+    }))
+}
+
+#[tauri::command]
+fn mesa_exportar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Result<Value, String> {
+    let st = estado.lock().unwrap();
+    exportar_csv(&st, wall_ms())
+}
+
 #[derive(serde::Deserialize)]
 struct ArgsFiltroFita {
     qtd_min_sats: u64,
@@ -3334,6 +3378,7 @@ fn main() {
             mesa_set_dom_passo,
             mesa_set_fita_filtro,
             mesa_set_range,
+            mesa_exportar,
             mesa_set_calor,
             mesa_backtest,
             mesa_set_alertas,
@@ -4207,6 +4252,40 @@ mod testes {
         assert!(set_range(&mut st, -1).is_err());
         set_range(&mut st, 0).unwrap();
         assert!(estado_json(&st)["range"].is_null());
+    }
+
+    #[test]
+    fn exportar_so_o_que_foi_processado() {
+        let tr = |t: i64, hora: i64, p: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": p, "q": "0.10000000", "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        for i in 0..10 {
+            linhas.push(tr(i + 1, 1100 + i * 300, "90001.00", i % 2 == 0));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 9000}));
+        let dir = sessao_sintetica("exportar", &linhas);
+        let mut st = estado_com(&dir);
+        assert!(exportar_csv(&st, 0).is_err(), "nada processado não exporta");
+        for _ in 0..5 {
+            processar_proxima(&mut st);
+        }
+        let r = exportar_csv(&st, 1_765_674_123_004).unwrap();
+        let pasta = std::path::PathBuf::from(r["pasta"].as_str().unwrap());
+        assert!(pasta.starts_with(std::path::Path::new(&dir).join("exportacoes")));
+        let neg = std::fs::read_to_string(pasta.join("negocios.csv")).unwrap();
+        // 5 linhas processadas = snapshot + 4 negócios; nada adiante
+        assert_eq!(neg.lines().count(), 1 + st_negocios_ate(&linhas, 5));
+        assert_eq!(r["negocios"], st_negocios_ate(&linhas, 5));
+        let velas = std::fs::read_to_string(pasta.join("velas.csv")).unwrap();
+        let soma: u64 = velas.lines().skip(1)
+            .map(|l| l.split(',').last().unwrap().parse::<u64>().unwrap()).sum();
+        assert_eq!(soma as usize, st_negocios_ate(&linhas, 5));
+        let vp = std::fs::read_to_string(pasta.join("volume_preco.csv")).unwrap();
+        assert!(vp.lines().nth(1).unwrap().starts_with("90001,90001000000,0.4,"), "{vp}");
+        // segunda exportação no mesmo instante vai para outra pasta
+        let r2 = exportar_csv(&st, 1_765_674_123_004).unwrap();
+        assert_ne!(r["pasta"], r2["pasta"]);
     }
 
     fn st_negocios_ate(linhas: &[Value], n: usize) -> usize {
