@@ -408,8 +408,6 @@
   body:not(.tema-classico) header { flex-wrap: nowrap; gap: 8px; height: 24px; padding: 0 6px; }
   body:not(.tema-classico) header .badge { padding: 0 8px; font-size: 11px; line-height: 16px; }
   .toolbar { flex-wrap: nowrap; }
-  .tb-grupo { display: inline-flex; gap: 1px; }
-  .tb-esp { flex: 1; }
   button.ico { width: 28px; height: 24px; padding: 0; display: inline-grid; place-items: center; }
   button.ico svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.3; }
   button.ico svg .f { fill: currentColor; }
@@ -419,12 +417,6 @@
   body:not(.tema-classico) .toolbar button.ico:hover { background: #4a4a4a; border-color: #5a5a5a; color: #fff; }
   body:not(.tema-classico) .toolbar .sep { height: 18px; background: #555; }
   .toolbar .tb-ativo { font-size: 11px; }
-  /* desktops embaixo, como abas na borda de baixo */
-  #barra-telas { align-items: flex-start; padding: 0 6px; border-bottom: none; border-top: 1px solid #2a2a2a; height: 24px; }
-  #barra-telas .aba { border-radius: 0 0 4px 4px; border-top: none; border-bottom: 1px solid transparent; padding: 1px 10px; font-size: 11px; }
-  #barra-telas .aba.ativa { border-bottom-color: var(--blue); }
-  #barra-telas > button, #barra-telas > details { margin: 2px 0 0; padding: 0 8px; height: 18px; font-size: 11px; }
-  #barra-telas .rot { display: none; }
   /* barra de baixo: replay, estado, relógio, alertas, desktop */
   #barra-status { gap: 12px; height: 24px; overflow: visible; }
   #barra-status .chip { font-size: 11px; white-space: nowrap; }
@@ -451,6 +443,50 @@
   body:not(.tema-classico) .jan-corpo.cfg-aberta .cfg { background: #262626; border-bottom: 1px solid #3a3a3a; padding: 3px 4px; }
   body.tema-classico .jan-barra button.cfg-bt { display: none; }
   .jan-barra button.cfg-bt.on { color: var(--ultimo); }
+  /* r65b: barra de atalhos em texto e desktops na mesma linha, como na referência */
+  body:not(.tema-classico) .toolbar { height: 24px; padding: 0 6px; gap: 2px; }
+  body:not(.tema-classico) .toolbar .tb-rapido button { background: transparent; border-color: transparent; padding: 1px 7px; font-size: 12px; color: #dcdcdc; }
+  body:not(.tema-classico) .toolbar .tb-rapido button:hover { background: #4d4d4d; border-color: #5d5d5d; }
+  .toolbar .tb-ativo { color: var(--dim); font-size: 12px; padding: 0 4px; }
+  .toolbar .tb-ativo b { color: var(--txt); font-weight: 400; padding: 0 18px 0 6px; }
+  .toolbar #barra-telas { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: transparent; height: auto; }
+  .toolbar #barra-telas .rot { display: inline; color: var(--dim); margin: 0 2px 0 0; }
+  .toolbar #abas { flex-wrap: nowrap; }
+  .toolbar #barra-telas .aba { border-radius: 0; border: 1px solid transparent; padding: 0 6px; font-size: 12px; background: transparent; height: 18px; line-height: 16px; }
+  .toolbar #barra-telas .aba.ativa { border-color: #8a8a8a; background: #2b2b2b; font-weight: 400; }
+  .toolbar #barra-telas .aba .n { display: none; }
+  .toolbar #barra-telas > button { background: transparent; border-color: transparent; padding: 0 6px; height: 18px; margin: 0; }
+  /* faixa de cotação no topo das janelas de cotação */
+  .faixa-cot { display: none; flex: none; padding: 2px 6px 3px; font: 12px/1.45 var(--fonte); color: var(--dim); background: var(--panel2);
+               border-bottom: 1px solid #2a2a2a; }
+  body:not(.tema-classico) .faixa-cot { display: block; }
+  .faixa-cot b { font-weight: 400; color: var(--txt); margin-right: 8px; }
+  .faixa-cot .pos { color: var(--green); } .faixa-cot .neg { color: var(--red); }
+  .faixa-cot .fc-i { white-space: nowrap; margin-right: 2px; }
+  .faixa-cot .fc-i b { margin: 0 8px 0 3px; }
+  .jan-barra .jan-mais { color: var(--dim); }
+  /* tabelas compactas: grade #191919, cabeçalho discreto, linhas baixas */
+  body:not(.tema-classico) .jan-corpo { padding: 0 2px 2px; }
+  body:not(.tema-classico) .jan-corpo table th { font-weight: 400; font-size: 12px; color: #cfcfcf; padding: 2px 6px; border-bottom: 1px solid #3a3a3a; }
+  body:not(.tema-classico) .jan-corpo table td { font-size: 12px; padding: 1px 6px; line-height: 17px; }
+  #fita .tid { display: none; }
+  body:not(.tema-classico) #sec-fita { display: flex; flex-direction: column; padding: 0 2px; }
+  body:not(.tema-classico) #sec-fita table { flex: none; }
+  body:not(.tema-classico) #sec-fita:not(.cfg-aberta) thead th { top: 0; }
+  body:not(.tema-classico) #sec-fita .fa-abas { order: 99; margin: auto 0 0; position: sticky; bottom: 0; z-index: 3; background: var(--titulo);
+                         border-top: 1px solid #2a2a2a; padding: 0 2px; flex-wrap: nowrap; overflow: hidden; }
+  body:not(.tema-classico) .fa-aba { border-radius: 0 0 4px 4px; background: transparent; border-color: transparent; padding: 2px 10px; }
+  body:not(.tema-classico) .fa-aba.ativa { background: var(--panel2); border-color: #474747; border-top-color: transparent; font-weight: 400; }
+  body:not(.tema-classico) #sec-cotacoes { display: flex; flex-direction: column; }
+  body:not(.tema-classico) #sec-cotacoes .mc-wrap { flex: 1; min-height: 0; max-height: none; }
+  body:not(.tema-classico) #sec-cotacoes .mc-abas { order: 99; margin: 0; background: var(--titulo); border-top: 1px solid #2a2a2a; padding: 0 2px; }
+  body:not(.tema-classico) #sec-cotacoes .mc-aba { border-radius: 0 0 4px 4px; }
+  /* livro de ofertas como na referência: grade escura, lote grande em amarelo */
+  body:not(.tema-classico) #livro td { background: transparent; color: var(--txt); font-weight: 400; }
+  body:not(.tema-classico) #livro td.p { text-align: center; }
+  body:not(.tema-classico) #livro th { text-align: center; }
+  body:not(.tema-classico) #livro td.q.grande { background: #ffff00; color: #000; }
+  body:not(.tema-classico) #livro .spread-row td { color: var(--dim); font-weight: 400; background: transparent; border: 0; font-size: 11px; }
 </style>
 </head>
 <body>
@@ -579,16 +615,19 @@
   <span id="estado" class="badge ressinc">sem sessão</span>
 </header>
 <div class="toolbar">
+  <span class="tb-ativo" title="ativo da sessão aberta">Ativo <b id="tb-ativo">BTCUSDT</b></span>
+  <span class="sep"></span>
   <span class="tb-rapido" title="abre a janela na tela (ou vai para a tela onde ela está)">
-    <span class="tb-grupo" aria-label="Cotações"><button data-mostrar="cotacoes" class="ico" title="Monitor de cotações"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11"/><path d="M1.5 6h13M1.5 9.5h13M6 2.5v11"/></svg></button><button data-mostrar="livro" class="ico" title="Livro de ofertas"><svg viewBox="0 0 16 16"><path d="M2 3h12M2 6.3h9M2 9.6h11M2 13h7"/></svg></button><button data-mostrar="fita" class="ico" title="Times & Trades"><svg viewBox="0 0 16 16"><circle cx="5" cy="5" r="3.2"/><path d="M5 3.3V5l1.2 1M9.5 4h5M9.5 8h5M2 12h12"/></svg></button><button data-mostrar="volpreco" class="ico" title="Volume por preço"><svg viewBox="0 0 16 16"><path d="M2 2v12"/><path d="M2 3.5h6M2 6.5h11M2 9.5h8M2 12.5h4" class="g"/></svg></button></span>
-    <span class="sep"></span>
-    <span class="tb-grupo" aria-label="Gráficos"><button data-mostrar="candles" class="ico" title="Gráfico de candles"><svg viewBox="0 0 16 16"><path d="M4 2v12M12 4v9" /><rect x="2.5" y="5" width="3" height="6" class="f"/><rect x="10.5" y="6" width="3" height="4"/></svg></button><button data-mostrar="foot" class="ico" title="Footprint"><svg viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="12"/><rect x="9" y="4" width="5" height="9"/><path d="M2 6h5M2 10h5M9 7h5M9 10h5"/></svg></button><button data-mostrar="forca" class="ico" title="Força de agressão"><svg viewBox="0 0 16 16"><path d="M2 14V9M5.5 14V5M9 14V7M12.5 14V3" class="g"/></svg></button><button data-mostrar="cvd" class="ico" title="Saldo de agressão acumulado"><svg viewBox="0 0 16 16"><path d="M1.5 12l3-3 3 2 3-5 4-3"/><path d="M1.5 14h13"/></svg></button><button data-mostrar="alertas" class="ico" title="Alertas"><svg viewBox="0 0 16 16"><path d="M8 2a4 4 0 0 0-4 4v3l-1.5 2.5h11L12 9V6a4 4 0 0 0-4-4zM6.5 13.5a1.5 1.5 0 0 0 3 0"/></svg></button></span>
-    <span class="sep"></span>
-    <span class="tb-grupo" aria-label="Negociação"><button data-mostrar="dom" class="ico" title="Super DOM"><svg viewBox="0 0 16 16"><rect x="1.5" y="2" width="5" height="12"/><rect x="9.5" y="2" width="5" height="12" class="f"/><path d="M6.5 8h3"/></svg></button><button data-mostrar="sim" class="ico" title="Simulador de ordens"><svg viewBox="0 0 16 16"><path d="M3 8h10M8 3v10"/><circle cx="8" cy="8" r="6"/></svg></button><button data-mostrar="agente" class="ico" title="Agente de IA"><svg viewBox="0 0 16 16"><rect x="3" y="4.5" width="10" height="8" rx="2"/><path d="M8 2v2.5M1.5 8.5h1.5M13 8.5h1.5"/><circle cx="6" cy="8.5" r=".9" class="f"/><circle cx="10" cy="8.5" r=".9" class="f"/></svg></button></span>
+    <button data-mostrar="candles">Gráfico</button><button data-mostrar="dom">DOM</button><button data-mostrar="livro">Livro</button><button data-mostrar="fita">Times &amp; Trades</button><button data-mostrar="cotacoes">Monitor</button><button data-mostrar="volpreco">Vol. Preço</button><button data-mostrar="foot">Footprint</button><button data-mostrar="agente">Agente IA</button>
   </span>
-  <span class="tb-esp"></span>
-  <span class="chip tb-ativo">Ativo <b id="tb-ativo">BTCUSDT</b></span>
+  <span class="sep"></span>
+  <nav id="barra-telas">
+    <span class="rot">Desktops:</span>
+    <div id="abas" role="tablist" aria-label="telas"></div>
+    <button id="btn-tela-nova" title="cria uma tela vazia; escolha os painéis dela em painéis desta tela">+</button>
+  </nav>
 </div>
+
 
 <div id="bloqueio">
   <h1>SESSÃO BLOQUEADA — cotações não exibidas</h1>
@@ -624,8 +663,8 @@
     </div>
     <table id="fita">
       <thead><tr>
-        <th class="txt">hora recep.</th><th>preço</th><th>qty <span class="u-base">BTC</span></th>
-        <th class="txt">agressor</th><th class="corr">compradora</th><th class="corr">vendedora</th><th>saldo líquido <span class="u-base">BTC</span></th><th>t</th>
+        <th class="txt" title="hora de recepção local">Hora</th><th>Quantidade</th><th>Valor</th>
+        <th class="corr txt">Compradora</th><th class="corr txt">Vendedora</th><th class="txt">Agressor</th><th title="saldo líquido de agressão da sessão, na base do ativo">Saldo</th><th class="tid">t</th>
       </tr></thead>
       <tbody id="fita-corpo"></tbody>
     </table>
@@ -1004,12 +1043,6 @@
   vêm do mesmo motor do replay. Lado desconhecido entra no volume e fica fora
   do saldo. Nenhum sinal de compra/venda nesta fatia.
 </div>
-<nav id="barra-telas">
-  <span class="rot">Desktops:</span>
-  <div id="abas" role="tablist" aria-label="telas"></div>
-  <button id="btn-tela-nova" title="cria uma tela vazia; escolha os painéis dela em painéis desta tela">+ tela</button>
-  <span class="esp"></span>
-</nav>
 <footer id="barra-status">
   <span class="st-replay"><button id="btn-pausar" class="warn" title="pausar o replay (Espaço)">❚❚</button>
 <button id="btn-retomar" title="retomar o replay (Espaço)">▶</button>
@@ -1160,15 +1193,17 @@ function renderLivro(q) {
   const asks = (q.asks || []).slice().reverse(); // pior venda em cima, melhor embaixo
   const bids = q.bids || [];
   const maxQ = Math.max(1, ...(q.bids || []).map(x => x[1]), ...(q.asks || []).map(x => x[1]));
-  let html = `<tr><th class='txt'>compra</th><th>qty ${ATIVO.base}</th><th>venda</th><th>qty ${ATIVO.base}</th></tr>`;
+  let html = `<tr><th title='quantidade na base (${ATIVO.base})'>Qtde</th><th>Compra</th><th>Venda</th><th title='quantidade na base (${ATIVO.base})'>Qtde</th></tr>`;
+  const lote = Number(($("inp-dom-lote") || {}).value) * 1e8 || 0;
+  const q8 = (x) => `<td class='q${lote > 0 && x >= lote ? " grande" : ""}'>${qtdTxt((x / 1e8).toFixed(5))}</td>`;
   const n = Math.max(asks.length, bids.length);
   for (let i = 0; i < n; i++) {
     const a = asks[i], b = bids[i];
     html += "<tr>";
-    html += b ? `<td class='txt${i === 0 ? " topo" : ""} bid'>${px(b[0])}</td><td class='bid'>${(b[1]/1e8).toFixed(5)}</td>`
-              : "<td>—</td><td>—</td>";
-    html += a ? `<td class='ask${i === asks.length - 1 ? " topo" : ""}'>${px(a[0])}</td><td class='ask'>${(a[1]/1e8).toFixed(5)}</td>`
-              : "<td>—</td><td>—</td>";
+    const bi = bids[i], ai = (q.asks || [])[i]; // r65: lado a lado, melhor oferta na primeira linha
+    html += bi ? q8(bi[1]) + `<td class='p bid${i === 0 ? " topo" : ""}'>${px(bi[0])}</td>` : "<td></td><td></td>";
+    html += ai ? `<td class='p ask${i === 0 ? " topo" : ""}'>${px(ai[0])}</td>` + q8(ai[1]) : "<td></td><td></td>";
+    void a; void b;
     html += "</tr>";
   }
   if (q.spread_micros !== null && q.spread_micros !== undefined) {
@@ -1268,19 +1303,20 @@ function renderAgressao(a) {
     "Leitura descritiva do fluxo. Absorção é hipótese (agressão grande sem o preço seguir). Não é previsão nem recomendação.";
 }
 
+// r65: quantidade sem zeros à direita ("0.02500000" vira "0.025")
+const qtdTxt = (s) => typeof s === "string" && s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
 function renderFita(rows) {
   const corpo = $("fita-corpo");
   corpo.innerHTML = rows.map(r => {
-    const ag = r.agressor === "buy" ? "<span class='ag-compra'>COMPRA</span>"
-             : r.agressor === "sell" ? "<span class='ag-venda'>VENDA</span>"
-             : "<span class='ag-desc'>DESC</span>";
+    const ag = r.agressor === "buy" ? "<span class='ag-compra'>Comprador</span>"
+             : r.agressor === "sell" ? "<span class='ag-venda'>Vendedor</span>"
+             : "<span class='ag-desc'>Desconhecido</span>";
     const liq = r.saldo_liquido_btc;
     const cls = liq.startsWith("-") ? "neg" : "pos";
     const lin = r.agressor === "buy" ? "lc" : r.agressor === "sell" ? "lv" : "ld"; // r62: linha na cor do agressor
-    return `<tr class='${lin}${r.grande ? " grande" : ""}'><td class='txt'>${r.hora_recep.slice(11)}</td><td>${r.preco}</td>`
-         + `<td>${r.qtd_btc}</td><td class='txt'>${ag}</td>`
-         + `<td class='corr'>${r.compradora ?? "–"}</td><td class='corr'>${r.vendedora ?? "–"}</td>`
-         + `<td class='${cls}'>${liq}</td><td>${r.t}</td></tr>`;
+    return `<tr class='${lin}${r.grande ? " grande" : ""}'><td class='txt'>${r.hora_recep.slice(11)}</td><td>${qtdTxt(r.qtd_btc)}</td><td>${r.preco}</td>`
+         + `<td class='corr txt'>${r.compradora ?? "–"}</td><td class='corr txt'>${r.vendedora ?? "–"}</td><td class='txt'>${ag}</td>`
+         + `<td class='${cls}'>${qtdTxt(liq)}</td><td class='tid'>${r.t}</td></tr>`;
   }).join("");
   // r59: colunas de corretora só quando a fonte informa (B3); Binance não tem
   $("fita").classList.toggle("com-corretora", rows.some(r => r.compradora != null || r.vendedora != null));
@@ -4223,6 +4259,26 @@ function variacaoSessao(e) {
   if (!r || !r.abertura_micros || r.ultimo_micros == null) return null;
   return (r.ultimo_micros - r.abertura_micros) / r.abertura_micros * 100;
 }
+// r65: faixa de cotação no topo das janelas de cotação, como na referência:
+// ativo, último, variação desde a abertura da sessão, máxima, mínima,
+// abertura, volume, negócios e VWAP. Só o que a sessão já processou.
+const PAINEL_COM_COT = ["livro", "dom", "fita", "volpreco"];
+function qtdCurta(sats) {
+  if (sats == null) return "—";
+  const v = sats / 1e8, a = Math.abs(v);
+  return a >= 1e6 ? (v / 1e6).toFixed(2) + " M" : a >= 1e3 ? (v / 1e3).toFixed(2) + " mil" : a >= 100 ? v.toFixed(1) : a >= 1 ? v.toFixed(3) : String(+v.toFixed(8));
+}
+function faixaCotHtml(e) {
+  const est = e === undefined ? e_ultimo : e;
+  const m = est && est.sessao && est.metricas, r = m && m.resumo_sessao;
+  if (!r || r.ultimo_micros == null) return `<b>${esc(ATIVO.simbolo)}</b> <span class="nd">sem negócios</span>`;
+  const v = variacaoSessao(est), cls = v < 0 ? "neg" : "pos";
+  const it = (k, val) => `<span class="fc-i">${k} <b>${val}</b></span>`;
+  return `<b>${esc(ATIVO.simbolo)}</b> <b class="${cls}">${px(r.ultimo_micros)}</b> <b class="${cls}">${v == null ? "—" : (v > 0 ? "+" : "") + v.toFixed(2).replace(".", ",") + "%"}</b> ` +
+    it("Máx", px(r.maximo_micros)) + it("Mín", px(r.minimo_micros)) + it("Abe", px(r.abertura_micros)) +
+    it("Vol", qtdCurta(r.volume_sats)) + it("Neg", m.n_contados == null ? "—" : String(m.n_contados)) +
+    it("VWAP", m.vwap_micros ? px(m.vwap_micros) : "—");
+}
 function chipAtivoHtml(e) {
   const est = e === undefined ? e_ultimo : e;
   if (!est || !est.sessao) return "";
@@ -4233,6 +4289,8 @@ function chipAtivoHtml(e) {
 function atualizarChipsAtivo(e) {
   const h = chipAtivoHtml(e);
   document.querySelectorAll("#painel .jan-ativo").forEach(el => { if (el.innerHTML !== h) el.innerHTML = h; });
+  const f = faixaCotHtml(e);
+  document.querySelectorAll("#painel .faixa-cot").forEach(el => { if (el.innerHTML !== f) el.innerHTML = f; });
 }
 const fmtDataHora = (ms) => { const d = new Date(ms).toISOString(); return `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)} ${d.slice(11, 19)} UTC`; };
 // barra de status, no rodapé: de onde vêm os dados (nunca corretora),
@@ -4302,13 +4360,13 @@ function desenharTela() {
       // abas de visão ficam embaixo (com uma só aba, não aparece faixa)
       const embaixo = APAR.abas === "embaixo";
       const chip = PAINEL_SEM_ATIVO.includes(j.ativa) ? "" : `<span class="jan-ativo" title="ativo da sessão e variação desde o primeiro negócio da sessão">${chipAtivoHtml()}</span>`;
+      const mais = `<button data-a="mais" class="jan-mais" title="pôr outro painel nesta janela, como aba">+</button>`;
       const cabeca = embaixo
-        ? `<span class="jan-tit" data-p="${j.ativa}">${esc(CATALOGO[j.ativa][1])}</span>${chip}<span class="jan-esp"></span>`
-        : `<div class="jan-abas">${abas}</div>${chip}`;
+        ? `<span class="jan-tit" data-p="${j.ativa}">${esc(CATALOGO[j.ativa][1])}</span>${chip}${mais}<span class="jan-esp"></span>`
+        : `<div class="jan-abas">${abas}</div>${chip}${mais}`;
       const rodape = embaixo && j.abas.length > 1 ? `<div class="jan-rodape" role="tablist"><div class="jan-abas">${abas}</div></div>` : "";
       el.innerHTML = `<div class="jan-barra" title="arraste para mover; duplo clique maximiza">${cabeca}` +
         (PAINEL_COM_CFG.includes(j.ativa) ? `<button data-a="cfg" class="cfg-bt${cfg_ab[j.ativa] ? " on" : ""}" title="propriedades desta janela: filtros e ajustes">⚙</button>` : "") +
-        `<button data-a="mais" title="pôr outro painel nesta janela, como aba">+</button>` +
         (SOLTA ? `<button data-a="prender" title="prender de volta na janela principal">⇲</button></div>` :
         `<button data-a="soltar" title="soltar em janela própria, para levar a outro monitor">⇱</button>` +
         `<button data-a="max" title="${t.max === i ? "voltar ao tamanho" : "maximizar"}">${t.max === i ? "❐" : "□"}</button>` +
@@ -4319,6 +4377,11 @@ function desenharTela() {
       sec.classList.toggle("cfg-aberta", !!cfg_ab[j.ativa]);
       sec.classList.toggle("graf", GRAFICOS.includes(j.ativa));
       el.insertBefore(sec, el.children[1]);
+      if (PAINEL_COM_COT.includes(j.ativa)) {
+        const fx = document.createElement("div");
+        fx.className = "faixa-cot"; fx.innerHTML = faixaCotHtml();
+        el.insertBefore(fx, sec);
+      }
       area.appendChild(el);
     });
   }
