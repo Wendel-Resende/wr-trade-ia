@@ -54,6 +54,53 @@ const PROFUNDIDADE_MESA: usize = 12;
 /// aplicado até essa profundidade; ordem a mercado não come além dele).
 const ORDENS_NIVEIS: usize = 200;
 const FITA_EXIBIDA: usize = 140; // linhas de negócios exibidas na fita
+/// Com filtro, a fita procura para trás no máximo este tanto de negócios
+/// (o que passar disso aparece como "limite de busca" na tela).
+const FITA_BUSCA_MAX: usize = 200_000;
+
+/// Filtro da fita (Times & Trades): só exibição; saldo, métricas e leitura
+/// continuam com todos os negócios.
+#[derive(Debug, Clone, PartialEq)]
+struct FiltroFita {
+    qtd_min_sats: u64,
+    /// "todos" | "buy" | "sell" | "unknown"
+    lado: String,
+    /// Realce de negócio grande (0 = sem realce).
+    realce_sats: u64,
+}
+impl Default for FiltroFita {
+    fn default() -> Self {
+        Self { qtd_min_sats: 0, lado: "todos".into(), realce_sats: 0 }
+    }
+}
+impl FiltroFita {
+    fn ativo(&self) -> bool {
+        self.qtd_min_sats > 0 || self.lado != "todos"
+    }
+    fn passa(&self, n: &LinhaNegocio) -> bool {
+        n.qtd_sats >= self.qtd_min_sats && (self.lado == "todos" || self.lado == n.agressor)
+    }
+}
+
+/// Últimos `FITA_EXIBIDA` negócios vistos que passam no filtro, em ordem de
+/// chegada, e quantos negócios foram percorridos.
+fn fita_filtrada<'a>(negs: &'a [LinhaNegocio], f: &FiltroFita) -> (Vec<&'a LinhaNegocio>, usize, bool) {
+    let busca = if f.ativo() { FITA_BUSCA_MAX } else { FITA_EXIBIDA };
+    let mut out = Vec::new();
+    let mut vistos = 0;
+    for n in negs.iter().rev().take(busca) {
+        vistos += 1;
+        if f.passa(n) {
+            out.push(n);
+            if out.len() == FITA_EXIBIDA {
+                break;
+            }
+        }
+    }
+    let limite = out.len() < FITA_EXIBIDA && vistos == busca && negs.len() > busca;
+    out.reverse();
+    (out, vistos, limite)
+}
 const MARCAS_EXIBIDAS: usize = 600; // marcas de rajada no gráfico de candles
 const CALOR_LINHAS: usize = 60; // r27: linhas de preço do mapa de calor
 const CALOR_COLUNAS: usize = 150; // r27: colunas de tempo do mapa de calor
@@ -389,6 +436,8 @@ struct EstadoFeed {
     periodo_ui: i64,
     /// Agrupamento do Super DOM em ticks (r25).
     dom_passo: i64,
+    /// Filtro da fita de negócios (Times & Trades).
+    fita_filtro: FiltroFita,
     /// r27: mapa de calor ligado na tela (só então entra no estado).
     calor_on: bool,
     velocidade_pct: i64, // 100 = tempo real; 1000 = 10x
@@ -426,6 +475,7 @@ impl EstadoFeed {
             metricas: Metricas::novo(1000),
             periodo_ui: 1000,
             dom_passo: dom::PASSO_PADRAO,
+            fita_filtro: FiltroFita::default(),
             calor_on: false,
             velocidade_pct: 1000,
             parar_em: None,
@@ -879,13 +929,12 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     let relogio_ms = st.instante_ms;
     let ini = sessao.fita.iter().take(st.pos)
         .find_map(hora_linha);
-    let negocio_rows: Vec<Value> = sessao.negocios
-        .iter()
-        .take(st.negocios_vistos)
-        .rev()
-        .take(FITA_EXIBIDA)
-        .rev()
+    let (fita_sel, fita_varridos, fita_limite) =
+        fita_filtrada(&sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())], &st.fita_filtro);
+    let negocio_rows: Vec<Value> = fita_sel
+        .into_iter()
         .map(|n| json!({
+            "grande": st.fita_filtro.realce_sats > 0 && n.qtd_sats >= st.fita_filtro.realce_sats,
             "linha": n.linha,
             "t": n.t,
             "hora_recep": utc_hms_millis(n.recep_ms),
@@ -1107,6 +1156,14 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     out["metricas"]["vwap_desvio_serie"] = json!(desvio_serie);
     // r32: linha do tempo do replay (início e fim da gravação; null ao vivo)
     out["ordens_sim"] = st.ordens.json();
+    out["fita_filtro"] = json!({
+        "qtd_min_sats": st.fita_filtro.qtd_min_sats,
+        "lado": st.fita_filtro.lado,
+        "realce_sats": st.fita_filtro.realce_sats,
+        "ativo": st.fita_filtro.ativo(),
+        "varridos": fita_varridos,
+        "limite_busca": fita_limite,
+    });
     out["ativo"] = json!({
         "simbolo": st.ativo.simbolo,
         "base": st.ativo.base,
@@ -1850,6 +1907,10 @@ fn limpar_estado(st: &mut EstadoFeed) {
 /// (início, volta no tempo, troca de sessão).
 fn aplicar_ativo(st: &mut EstadoFeed) {
     let a = st.ativo.clone();
+    // quantidades do filtro são da base do ativo anterior: voltam ao padrão
+    if st.fita_filtro.qtd_min_sats > 0 || st.fita_filtro.realce_sats > 0 {
+        st.fita_filtro = FiltroFita { lado: st.fita_filtro.lado.clone(), ..FiltroFita::default() };
+    }
     st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA).com_ativo(a.clone());
     st.metricas.agressao = a.leitura("mesa", st.preco_ref.unwrap_or(0));
     st.metricas.calor = calor::HistoricoCalor::com_tick(a.tick_micros);
@@ -2046,6 +2107,31 @@ fn mesa_set_calor(estado: State<'_, Arc<Mutex<EstadoFeed>>>, ligado: bool) -> Va
     let mut st = estado.lock().unwrap();
     st.calor_on = ligado;
     estado_json(&st)
+}
+
+fn set_fita_filtro(st: &mut EstadoFeed, qtd_min_sats: u64, lado: &str, realce_sats: u64) -> Result<(), String> {
+    if !matches!(lado, "todos" | "buy" | "sell" | "unknown") {
+        return Err(format!("lado inválido: {lado}"));
+    }
+    st.fita_filtro = FiltroFita { qtd_min_sats, lado: lado.to_string(), realce_sats };
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct ArgsFiltroFita {
+    qtd_min_sats: u64,
+    lado: String,
+    realce_sats: u64,
+}
+
+#[tauri::command]
+fn mesa_set_fita_filtro(
+    estado: State<'_, Arc<Mutex<EstadoFeed>>>,
+    filtro: ArgsFiltroFita,
+) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    set_fita_filtro(&mut st, filtro.qtd_min_sats, &filtro.lado, filtro.realce_sats)?;
+    Ok(estado_json(&st))
 }
 
 #[tauri::command]
@@ -3194,6 +3280,7 @@ fn main() {
             mesa_ordem_limites,
             mesa_set_periodo,
             mesa_set_dom_passo,
+            mesa_set_fita_filtro,
             mesa_set_calor,
             mesa_backtest,
             mesa_set_alertas,
@@ -3989,6 +4076,46 @@ mod testes {
         assert_eq!(r["resumo"]["conflitos"], 0);
         // sem sessão: erro claro, sem rodar nada
         assert!(backtest_sessao(&EstadoFeed::novo()).is_err());
+    }
+
+    #[test]
+    fn fita_filtra_por_tamanho_e_lado_sem_mexer_no_saldo() {
+        let tr = |t: i64, hora: i64, q: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": "90001.00", "q": q, "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        for i in 0..300 {
+            // a cada 50, um negócio grande de venda (2 BTC); o resto 0,01 de compra
+            let (q, m) = if i % 50 == 0 { ("2.00000000", true) } else { ("0.01000000", false) };
+            linhas.push(tr(i + 1, 1100 + i * 10, q, m));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 9000}));
+        let dir = sessao_sintetica("fita-filtro", &linhas);
+        let mut st = estado_com(&dir);
+        while processar_proxima(&mut st) {}
+        let sem = estado_json(&st);
+        assert_eq!(sem["negocios"].as_array().unwrap().len(), FITA_EXIBIDA);
+        assert_eq!(sem["fita_filtro"]["ativo"], false);
+        // só os grandes: os 6 aparecem, mesmo fora das últimas 140 linhas
+        set_fita_filtro(&mut st, 100_000_000, "todos", 0).unwrap();
+        let e = estado_json(&st);
+        let rows = e["negocios"].as_array().unwrap();
+        assert_eq!(rows.len(), 6);
+        assert!(rows.iter().all(|r| r["agressor"] == "sell"), "{rows:?}");
+        assert_eq!(e["fita_filtro"]["varridos"], 300);
+        assert_eq!(e["fita_filtro"]["limite_busca"], false);
+        // saldo da linha e totais não mudam com o filtro
+        assert_eq!(e["metricas"], sem["metricas"]);
+        // só compra, com realce a partir de 0,01
+        set_fita_filtro(&mut st, 0, "buy", 1_000_000).unwrap();
+        let e = estado_json(&st);
+        let rows = e["negocios"].as_array().unwrap();
+        assert_eq!(rows.len(), FITA_EXIBIDA);
+        assert!(rows.iter().all(|r| r["agressor"] == "buy" && r["grande"] == true));
+        assert!(set_fita_filtro(&mut st, 0, "qualquer", 0).is_err());
+        // ordem de chegada preservada (mais antigo primeiro)
+        let ts: Vec<i64> = rows.iter().map(|r| r["t"].as_i64().unwrap()).collect();
+        assert!(ts.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]
