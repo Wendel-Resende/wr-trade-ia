@@ -35,3 +35,15 @@ e descreve o que já aconteceu: não é previsão nem sinal de entrada.
 As escolhas (ligado, períodos, desvios) entram nos layouts guardados e no
 último layout usado. Valores fora da faixa (períodos 2 a 500, desvios 0,5 a 5)
 são ignorados.
+
+## Níveis de preço no gráfico (r43)
+
+Acima dos candles: digite um preço (vírgula ou ponto) e clique em
+**+ nível**; com o campo vazio, entra o último preço. O nível é arredondado
+ao passo do ativo e desenhado como linha tracejada âmbar. Clique no nível da
+lista para remover. Até 20 níveis por ativo, guardados no armazenamento
+local da mesa (cada símbolo tem os seus).
+
+Quando o último preço passa por um nível entre um quadro e o seguinte da
+mesma sessão, a tela escreve ao lado "preço passou por ..." com a hora. É só
+um aviso visual: não cria ordem, não entra no motor de alertas e não é sinal.

@@ -188,6 +188,10 @@
   .bar { display: inline-block; height: 9px; background: #2c4a33; vertical-align: middle; }
   .ask .bar { background: #4a2c2c; }
   .ag-compra { color: var(--green); font-weight: 700; }
+  .niveis { font-size: 11px; margin: 2px 0 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .niveis input { width: 140px; }
+  .niveis .nv { border: 1px solid #d29922; color: #d29922; padding: 0 4px; border-radius: 3px; cursor: pointer; }
+  .nota-nivel { color: #d29922; }
   .fita-filtro { font-size: 11px; margin: 2px 0 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .fita-filtro input { width: 70px; }
   #fita tr.grande td { background: #2a2208; font-weight: 700; }
@@ -407,6 +411,12 @@
   <div id="linha2-graficos" class="linha2 graficos" style="display:none">
     <section id="sec-candles">
       <h2 id="h2-candles">candles 1 s + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)</h2>
+      <div class="niveis">
+        nível <input id="inp-nivel" type="text" inputmode="decimal" placeholder="preço (vazio = último)" />
+        <button id="btn-nivel">+ nível</button>
+        <span id="niveis-lista"></span>
+        <span id="niveis-nota" class="nota-nivel"></span>
+      </div>
       <div class="chart" id="ch-candles"></div>
     </section>
     <section id="sec-volliq">
@@ -528,6 +538,7 @@ function aplicarAtivo(a) {
   if (!a || !a.simbolo) return;
   const trocou = ATIVO.simbolo !== a.simbolo;
   ATIVO = a;
+  if (trocou && typeof carregarNiveis === "function" && typeof localStorage !== "undefined") carregarNiveis();
   // filtro da fita em quantidade da base: o núcleo zera ao trocar de ativo
   if (trocou && document.getElementById) {
     for (const id of ["inp-fita-min", "inp-fita-realce"]) {
@@ -905,6 +916,7 @@ async function atualizar() {
     renderLivro(q);
     renderFita(e.negocios || []);
     notaFiltroFita(e.fita_filtro);
+    notarNiveis(e);
     renderAgressao(e.agressao);
     renderAlertas(e.alertas);
     const m = e.metricas || {};
@@ -1410,6 +1422,97 @@ function reconciliaTooltip(e) {
   if (!v || !interseca(v, tr, L.per)) esconderTooltip();
 }
 
+// ---- níveis de preço no gráfico (só desenho e aviso na tela; não é ordem,
+// não é sinal). Guardados por ativo no armazenamento local da mesa.
+let NIVEIS = [];          // preços em micros, ordenados
+let nivelUltimo = null;   // último preço visto, para notar cruzamento
+let nivelSessao = null;   // identidade da sessão do último preço
+const chaveNiveis = () => `wt-niveis-${ATIVO.simbolo}`;
+function carregarNiveis() {
+  const v = lerJson(chaveNiveis(), []);
+  NIVEIS = Array.isArray(v) ? v.filter(Number.isSafeInteger).sort((a, b) => a - b) : [];
+  nivelUltimo = null;
+  desenharListaNiveis();
+}
+// texto em reais/dólar → micros no passo do ativo; null se inválido
+function precoParaMicros(txt) {
+  const t = String(txt || "").trim().replace(",", ".");
+  if (!/^\d+(\.\d+)?$/.test(t)) return null;
+  const [i, f = ""] = t.split(".");
+  if (f.length > 6) return null;
+  const micros = Number(i) * 1e6 + Number((f + "000000").slice(0, 6));
+  if (!Number.isSafeInteger(micros) || micros <= 0) return null;
+  const tick = ATIVO.tick_micros || 1;
+  return Math.round(micros / tick) * tick; // no passo do ativo
+}
+function adicionarNivel(micros) {
+  if (micros == null || NIVEIS.includes(micros)) return false;
+  NIVEIS = [...NIVEIS, micros].sort((a, b) => a - b).slice(-20); // até 20 níveis
+  guardarJson(chaveNiveis(), NIVEIS);
+  desenharListaNiveis();
+  return true;
+}
+function removerNivel(micros) {
+  NIVEIS = NIVEIS.filter(n => n !== micros);
+  guardarJson(chaveNiveis(), NIVEIS);
+  desenharListaNiveis();
+}
+function desenharListaNiveis() {
+  const el = document.getElementById("niveis-lista");
+  if (!el) return;
+  el.replaceChildren();
+  for (const n of NIVEIS) {
+    const b = document.createElement("span");
+    b.className = "nv";
+    b.title = "clique para remover";
+    b.textContent = px(n) + " ×";
+    b.onclick = () => removerNivel(n);
+    el.appendChild(b);
+  }
+}
+// Último preço cruzou (ou tocou) algum nível desde o quadro anterior da
+// mesma sessão: devolve os níveis cruzados.
+function niveisCruzados(antes, agora) {
+  if (antes == null || agora == null || antes === agora) return [];
+  const lo = Math.min(antes, agora), hi = Math.max(antes, agora);
+  return NIVEIS.filter(n => (antes < agora ? n > lo && n <= hi : n >= lo && n < hi));
+}
+function notarNiveis(e) {
+  const vel = (e.metricas || {}).velas || [];
+  const agora = vel.length ? vel[vel.length - 1].c_micros : null;
+  const sessao = e.carga_seq ?? null;
+  if (sessao !== nivelSessao) { nivelSessao = sessao; nivelUltimo = null; }
+  const cruz = niveisCruzados(nivelUltimo, agora);
+  nivelUltimo = agora;
+  if (cruz.length) {
+    const el = document.getElementById("niveis-nota");
+    if (el) el.textContent = `preço passou por ${cruz.map(px).join(", ")} às ${fmtH(e.relogio_ms || 0)} (aviso da tela, não é sinal)`;
+  }
+  return cruz;
+}
+function niveisSvg(X0, X1, Y, lo, hi) {
+  let s = "";
+  for (const n of NIVEIS) {
+    if (n < lo || n > hi) continue;
+    const y = Y(n).toFixed(1);
+    s += `<line x1='${X0}' y1='${y}' x2='${X1}' y2='${y}' stroke='#d29922' stroke-dasharray='6 4' stroke-width='1'/>` +
+         `<text x='${X1 - 2}' y='${(+y - 3).toFixed(1)}' fill='#d29922' font-size='11' text-anchor='end'>${px(n)}</text>`;
+  }
+  return s;
+}
+document.addEventListener("DOMContentLoaded", () => {
+  const b = document.getElementById("btn-nivel");
+  if (!b) return;
+  b.addEventListener("click", () => {
+    const inp = document.getElementById("inp-nivel");
+    const m = inp.value.trim() ? precoParaMicros(inp.value) : nivelUltimo;
+    if (m == null) { document.getElementById("niveis-nota").textContent = "preço inválido"; return; }
+    adicionarNivel(m);
+    inp.value = "";
+  });
+  carregarNiveis();
+});
+
 function renderCandles(m, tr) {
   const box = $("ch-candles");
   const vel = m.velas || [];
@@ -1466,6 +1569,7 @@ function renderCandles(m, tr) {
     plot += marcaSvg(k, +X(k.recep_ms).toFixed(1), +Y(k.preco_micros).toFixed(1));
   }
   plot += btExecSvg(X, Y, t0, t1);
+  plot += niveisSvg(PL, W - PR, Y, lo, hi);
   s += plot + `</g>`;
   s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
        `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial` +
