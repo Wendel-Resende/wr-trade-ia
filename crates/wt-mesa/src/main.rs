@@ -29,6 +29,7 @@
 
 mod calor;
 mod dom;
+mod ordens;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -48,6 +49,9 @@ use wt_core::fita_mesa::{
 };
 
 const PROFUNDIDADE_MESA: usize = 12;
+/// r33: níveis por lado que o simulador de ordens enxerga (o livro todo
+/// aplicado até essa profundidade; ordem a mercado não come além dele).
+const ORDENS_NIVEIS: usize = 200;
 const FITA_EXIBIDA: usize = 140; // linhas de negócios exibidas na fita
 const MARCAS_EXIBIDAS: usize = 600; // marcas de rajada no gráfico de candles
 const CALOR_LINHAS: usize = 60; // r27: linhas de preço do mapa de calor
@@ -386,6 +390,8 @@ struct EstadoFeed {
     terminou: bool,
     ultimo_tick: Instant,
     vivo: Option<VivoEstado>, // leitura pública ao vivo (explícita; replay é o padrão)
+    /// r33: ordens SIMULADAS propostas pelo DOM e aprovadas na tela.
+    ordens: ordens::OrdensSim,
 }
 
 impl EstadoFeed {
@@ -416,6 +422,7 @@ impl EstadoFeed {
             terminou: false,
             ultimo_tick: Instant::now(),
             vivo: None,
+            ordens: ordens::OrdensSim::novo("BTCUSDT", dom::TICK),
         }
     }
 }
@@ -1077,6 +1084,7 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     // r27: mapa de calor do livro, junto das velas (null quando desligado)
     out["metricas"]["vwap_desvio_serie"] = json!(desvio_serie);
     // r32: linha do tempo do replay (início e fim da gravação; null ao vivo)
+    out["ordens_sim"] = st.ordens.json();
     out["linha_tempo"] = match (&st.sessao, st.vivo.is_none()) {
         (Some(s), true) => json!({
             "inicio_ms": inicio_sessao_ms(s), "fim_ms": s.max_hora_ms,
@@ -1130,6 +1138,10 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
             // r15: ordens em repouso na vela da atualização EFETIVAMENTE
             // aplicada (mesmo caminho no replay e no ao vivo)
             registrar_repouso(&mut st.metricas, &st.replay.livro, Some(r));
+            // r33: o simulador vê o mesmo livro aplicado que a tela
+            let (b, a) = st.replay.livro.profundidade(ORDENS_NIVEIS);
+            let valido = matches!(st.replay.livro.estado(), EstadoLivro::Valido);
+            st.ordens.livro(r, valido, &b, &a);
         }
     }
     // r21: relógio da bolsa da leitura de agressão anda com o livro também
@@ -1145,6 +1157,10 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
         st.negocios_vistos += 1;
         if let Some(nrow) = sessao.negocios.get(st.negocios_vistos - 1) {
             st.metricas.registrar(nrow, Some(&st.replay.livro)); // só negócios processados, uma vez
+            if nrow.conta {
+                // r33: mesmo negócio, uma vez, para a fila do simulador
+                st.ordens.negocio(nrow.recep_ms, nrow.preco_micros, nrow.qtd_sats, nrow.agressor);
+            }
         }
     }
     st.ultimo_uid = v.get("t")
@@ -1695,6 +1711,8 @@ fn limpar_estado(st: &mut EstadoFeed) {
     st.ultimo_uid = None;
     // sessão nova: bloqueios antigos não atravessam a troca
     st.bloqueios = Vec::new();
+    // r33: ordens simuladas não atravessam sessão nem volta no tempo
+    st.ordens.zerar();
 }
 
 /// Zera a sessão viva mantendo o leitor (truncamento): a fita é relida do
@@ -1717,6 +1735,7 @@ fn reiniciar_sessao_viva(st: &mut EstadoFeed) {
     st.last_neg_ms = None;
     st.last_evt_ms = None;
     st.ultimo_uid = None;
+    st.ordens.zerar();
     if let Some(v) = st.vivo.as_mut() {
         v.acc = AcumuladorNegocios::novo();
         v.obs_pos = 0;
@@ -1976,6 +1995,66 @@ fn cmd_ir_para(st: &mut EstadoFeed, alvo_ms: i64) -> Result<i64, String> {
     st.passo_pendente = false;
     st.ultimo_tick = Instant::now();
     Ok(alvo)
+}
+
+// ---- r33: ordens simuladas (proposta no DOM, aprovação na tela) ----
+
+fn ordens_resp(st: &EstadoFeed, r: Result<Value, String>) -> Result<Value, String> {
+    r.map(|extra| json!({"ok": true, "resultado": extra, "ordens_sim": st.ordens.json()}))
+}
+
+#[tauri::command]
+fn mesa_ordem_propor(estado: State<'_, Arc<Mutex<EstadoFeed>>>, pedido: ordens::Pedido)
+    -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    if st.sessao.is_none() {
+        return Err("carregue uma sessão (replay ou ao vivo) antes de propor".into());
+    }
+    let r = st.ordens.propor(&pedido).map(|id| json!({"proposta": id}));
+    ordens_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_ordem_aprovar(estado: State<'_, Arc<Mutex<EstadoFeed>>>, id: u64) -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = st.ordens.aprovar(id).map(|o| json!({"ordem": o}));
+    ordens_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_ordem_recusar(estado: State<'_, Arc<Mutex<EstadoFeed>>>, id: u64) -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = st.ordens.recusar(id).map(|_| Value::Null);
+    ordens_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_ordem_cancelar(estado: State<'_, Arc<Mutex<EstadoFeed>>>, ordem: Option<String>)
+    -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = match ordem {
+        Some(o) => st.ordens.cancelar(&o).map(|_| json!({"canceladas": 1})),
+        None => Ok(json!({"canceladas": st.ordens.cancelar_todas()})),
+    };
+    ordens_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_ordem_zerar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = st.ordens.propor_zerar().map(|id| json!({"proposta": id}));
+    ordens_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_ordem_limites(estado: State<'_, Arc<Mutex<EstadoFeed>>>, limites: ordens::Limites)
+    -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = ordens::validar_limites(limites).map(|l| {
+        st.ordens.limites = l;
+        Value::Null
+    });
+    ordens_resp(&st, r)
 }
 
 #[tauri::command]
@@ -2886,6 +2965,12 @@ fn main() {
             mesa_passo,
             mesa_velocidade,
             mesa_ir_para,
+            mesa_ordem_propor,
+            mesa_ordem_aprovar,
+            mesa_ordem_recusar,
+            mesa_ordem_cancelar,
+            mesa_ordem_zerar,
+            mesa_ordem_limites,
             mesa_set_periodo,
             mesa_set_dom_passo,
             mesa_set_calor,
@@ -3259,6 +3344,45 @@ mod testes {
         assert_eq!(d[0].1, 0);
         assert_eq!(d[1].1, 866_025);
         assert_eq!(e["metricas"]["vwap_desvio_serie"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn ordem_simulada_so_executa_depois_de_aprovada_e_pela_fita() {
+        let linhas = [
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.60000000", Some(true)),  // venda agressora
+            trade(2, 2000, "90000.00", "0.60000000", Some(true)),
+            trade(3, 2600, "90000.00", "0.30000000", None),        // agressor desconhecido
+            json!({"tipo": "fim_coleta", "received_local_ms": 9000}),
+        ];
+        let dir = sessao_sintetica("ordens-sim", &linhas);
+        let mut st = estado_com(&dir);
+        processar_proxima(&mut st); // snapshot: 1,0 BTC na compra em 90000
+        let pedido = ordens::Pedido { lado: "compra".into(), qtd_sats: 20_000_000,
+                                      tipo: ordens::Tipo::Limite,
+                                      preco_micros: Some(90_000_000_000) };
+        let id = st.ordens.propor(&pedido).unwrap();
+        // sem aprovação: a fita passa e nada executa
+        let mut sem = estado_com(&dir);
+        processar_proxima(&mut sem);
+        sem.ordens.propor(&pedido).unwrap();
+        while processar_proxima(&mut sem) {}
+        assert_eq!(estado_json(&sem)["ordens_sim"]["posicao_sats"], 0);
+        assert_eq!(estado_json(&sem)["ordens_sim"]["aguardando"], 1);
+        // aprovada: entra no fim da fila (1,0 BTC na frente)
+        st.ordens.aprovar(id).unwrap();
+        processar_proxima(&mut st); // 0,6 vendido: só fila
+        assert_eq!(estado_json(&st)["ordens_sim"]["posicao_sats"], 0);
+        processar_proxima(&mut st); // mais 0,6: 0,4 de fila e 0,2 nossos
+        let e = estado_json(&st);
+        assert_eq!(e["ordens_sim"]["posicao_sats"], 20_000_000);
+        assert_eq!(e["ordens_sim"]["simulado"], true);
+        assert_eq!(e["ordens_sim"]["execucoes"][0]["preco_micros"], 90_000_000_000i64);
+        // voltar no tempo zera o simulador (não desfaz execução: recomeça)
+        cmd_ir_para(&mut st, 1000).unwrap();
+        let e = estado_json(&st);
+        assert_eq!(e["ordens_sim"]["posicao_sats"], 0);
+        assert!(e["ordens_sim"]["propostas"].as_array().unwrap().is_empty());
     }
 
     #[test]
