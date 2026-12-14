@@ -30,6 +30,7 @@
 
 mod agente;
 mod calor;
+mod conferir;
 mod dom;
 mod exportar;
 mod ordens;
@@ -691,7 +692,7 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
 /// Mesmo caminho no replay e no ao vivo (única fonte de registro).
 fn registrar_repouso(metricas: &mut Metricas, livro: &Livro, hora: Option<i64>) {
     let Some(h) = hora else { return };
-    if !matches!(livro.estado(), EstadoLivro::Valido) {
+    if !livro.utilizavel() {
         return; // livro inválido/ressincronizando: nenhum estado válido
     }
     let b = h.div_euclid(1000);
@@ -1400,7 +1401,7 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
             registrar_repouso(&mut st.metricas, &st.replay.livro, Some(r));
             // r33: o simulador vê o mesmo livro aplicado que a tela
             let (b, a) = st.replay.livro.profundidade(ORDENS_NIVEIS);
-            let valido = matches!(st.replay.livro.estado(), EstadoLivro::Valido);
+            let valido = st.replay.livro.utilizavel();
             st.ordens.livro(r, valido, &b, &a);
         }
     }
@@ -1543,7 +1544,7 @@ fn agente_queda(st: &EstadoFeed, parede: i64) -> Option<String> {
 }
 
 fn agente_contexto(st: &EstadoFeed, parede: i64) -> (String, Option<String>, bool) {
-    let livro_ok = matches!(st.replay.livro.estado(), wt_core::connectors::binance_livro::EstadoLivro::Valido);
+    let livro_ok = st.replay.livro.utilizavel();
     (st.ativo.simbolo.clone(), agente_queda(st, parede), livro_ok)
 }
 
@@ -3529,6 +3530,9 @@ fn main() {
     }
     if args.first().map(|s| s.as_str()) == Some("backtest") {
         modo_backtest(&args[1..]);
+    }
+    if args.first().map(|s| s.as_str()) == Some("conferir") {
+        conferir::modo_conferir(&args[1..]);
     }
     if args.first().map(|s| s.as_str()) == Some("pausa-passos") {
         modo_pausa_passos(&args[1..]);
@@ -5871,5 +5875,107 @@ mod testes {
         assert!(!e3["sessao"].is_null());
         assert_eq!(e3["progresso"]["processado"], 0);
         assert_eq!(e3["saldo"]["liquido_sats"], 0);
+    }
+
+    #[test]
+    fn r63_livro_cruzado_nao_serve_para_dom_simulador_agente() {
+        let dir = sessao_sintetica("r63-cruzado", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            // compra em 90002 com a venda ainda em 90001: livro cruzado
+            depth(1100, 2, 2, &[("90002.00", "1.0")], &[]),
+            trade(2, 1200, "90001.00", "0.25000000", Some(true)),
+            trade(3, 5000, "90001.00", "0.25000000", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 6000}),
+        ]);
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        while st.pos < 3 { processar_proxima(&mut st); }
+        assert!(st.replay.livro.cruzado());
+        let d = dom_estado(&st);
+        assert_eq!(d["livro_valido"], false, "DOM não mostra profundidade de livro cruzado");
+        assert_eq!(d["melhor_compra_micros"], Value::Null);
+        let (_, _, livro_ok) = agente_contexto(&st, wall_ms());
+        assert!(!livro_ok, "agente não opera com livro cruzado");
+        let id = st.ordens.propor(&ordens::Pedido { lado: "compra".into(), qtd_sats: 1_000_000,
+                                                    tipo: ordens::Tipo::Mercado, preco_micros: None }).unwrap();
+        st.ordens.aprovar(id).unwrap();
+        while processar_proxima(&mut st) {}
+        let o = st.ordens.json();
+        assert_eq!(o["ordens"][0]["executado_sats"], 0, "simulador não executa contra livro cruzado: {o}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Gravação sintética coerente: livro que não cruza, negócios na melhor
+    /// oferta, um reenvio, um agressor desconhecido e um buraco no número.
+    fn sessao_coerente(nome: &str, passos: usize) -> std::path::PathBuf {
+        let mut semente: u64 = 42;
+        let mut rnd = move |n: u64| { semente = semente.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (semente >> 33) % n };
+        let px = |c: i64| format!("{}.{:02}", c / 100, c % 100);
+        let q8 = |x: u64| format!("{}.{:08}", x / 100_000_000, x % 100_000_000);
+        let t0 = 1_765_600_000_000i64;
+        let mut linhas = vec![json!({"tipo": "snapshot", "received_local_ms": t0, "last_update_id": 100,
+            "bids": (1..20).map(|k| json!([px(9_000_000 - k), "1.0"])).collect::<Vec<_>>(),
+            "asks": (1..20).map(|k| json!([px(9_000_000 + k), "1.0"])).collect::<Vec<_>>()})];
+        let (mut bb, mut ba) = (9_000_000 - 1, 9_000_000 + 1);
+        let (mut uid, mut tid, mut t) = (100u64, 5000i64, t0);
+        for passo in 0..passos {
+            t += 100;
+            let drift = rnd(3) as i64 - 1;
+            let (nb, na) = (bb + drift, bb + drift + 1 + rnd(2) as i64);
+            let mut b = Vec::new();
+            let mut a = Vec::new();
+            for p in (nb + 1)..=(bb.max(nb) + 1) { b.push(json!([px(p), "0"])); }
+            for p in (ba.min(na) - 1)..na { a.push(json!([px(p), "0"])); }
+            for k in 0..20 {
+                b.push(json!([px(nb - k), q8(1_000_000 * (1 + rnd(300)))]));
+                a.push(json!([px(na + k), q8(1_000_000 * (1 + rnd(300)))]));
+            }
+            bb = nb; ba = na;
+            uid += 1;
+            linhas.push(json!({"tipo": "depth", "received_local_ms": t + 3, "raw": {"e": "depthUpdate",
+                "E": t, "s": "BTCUSDT", "U": uid, "u": uid, "b": b, "a": a}}));
+            for k in 0..rnd(4) as i64 {
+                tid += if passo == passos / 3 && k == 0 { 2 } else { 1 };
+                let compra = rnd(2) == 0;
+                let mut raw = json!({"e": "trade", "E": t + 5 + k, "s": "BTCUSDT", "t": tid,
+                    "p": px(if compra { ba } else { bb }), "q": q8(1_000 * (1 + rnd(5_000))),
+                    "T": t + 4 + k, "m": !compra});
+                if passo == passos / 2 && k == 0 { raw.as_object_mut().unwrap().remove("m"); }
+                let l = json!({"tipo": "trade", "received_local_ms": t + 8 + k, "raw": raw});
+                linhas.push(l.clone());
+                if passo == passos / 4 && k == 0 { linhas.push(l); }
+            }
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": t + 500}));
+        sessao_sintetica(nome, &linhas)
+    }
+
+    #[test]
+    fn r63_conferencia_passa_numa_gravacao_coerente() {
+        let dir = sessao_coerente("r63-conferir", 1500);
+        let (v, texto) = conferir::conferir_pasta(dir.to_str().unwrap(), 10).unwrap();
+        assert_eq!(v["resultado"], "PASS", "{texto}");
+        let chaves: Vec<&str> = v["conferencias"].as_array().unwrap().iter()
+            .map(|c| c["chave"].as_str().unwrap()).collect();
+        for k in ["saldo", "fita", "desconhecido", "resumo", "vwap", "velas", "volpreco", "footprint",
+                  "fita_abas", "dom", "livro", "agressao", "tendencia", "alertas", "range", "calor",
+                  "ordens_mercado", "ordens_limite", "ordens_cancelar", "agente_aprovacao", "agente_autonomo",
+                  "agente_recusas", "agente_parada", "agente_fim", "leitor", "exportar", "backtest"] {
+            assert!(chaves.contains(&k), "faltou a conferência {k}: {chaves:?}");
+        }
+        assert!(texto.contains("Reenvios (contados uma vez): 1"), "{texto}");
+        assert!(texto.contains("buracos no número do negócio): 1"), "{texto}");
+        // só lê a gravação: nada novo na pasta da sessão
+        let mut arquivos: Vec<String> = std::fs::read_dir(&dir).unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+        arquivos.sort();
+        assert_eq!(arquivos, vec!["captura.json", "fita-raw.jsonl"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r63_conferencia_acusa_gravacao_inexistente() {
+        assert!(conferir::conferir_pasta("/caminho/que/nao/existe", 5).is_err());
     }
 }

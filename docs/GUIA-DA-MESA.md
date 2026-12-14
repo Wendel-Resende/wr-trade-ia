@@ -262,6 +262,14 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
      são canceladas.
 - **Detalhe:** `docs/AGENTE-SIMULADOR.md`.
 
+### Conferência de todas as ferramentas (r63)
+- **Onde:** linha de comando, sobre uma gravação.
+- **Testar:**
+  1. `.\target\release\wt-mesa.exe conferir --pasta <pasta da gravação>`
+  2. O resultado esperado é PASS em todas as ferramentas. Se alguma falhar, a
+     tela mostra qual e a primeira falha.
+- **Detalhe:** `docs/CONFERIR-FERRAMENTAS.md`.
+
 ## 4. Testes automáticos
 
 ```powershell

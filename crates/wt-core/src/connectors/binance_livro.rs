@@ -285,6 +285,18 @@ impl Livro {
         &self.estado
     }
 
+    /// Melhor compra acima da melhor venda (mesma regra do estado exibido).
+    /// O livro técnico pode seguir `Valido`, mas a profundidade não serve.
+    pub fn cruzado(&self) -> bool {
+        matches!((self.melhor_compra(), self.melhor_venda()), (Some((b, _)), Some((a, _))) if b > a)
+    }
+
+    /// r63: válido e sem cruzar. Só assim o livro serve para a escada do
+    /// DOM, o simulador, o agente, o repouso e o mapa de calor.
+    pub fn utilizavel(&self) -> bool {
+        matches!(self.estado, EstadoLivro::Valido) && !self.cruzado()
+    }
+
     pub fn ultimo_update_id(&self) -> Option<u64> {
         self.ultimo_update_id
     }
@@ -374,6 +386,25 @@ mod testes {
             },
         );
         l
+    }
+
+    #[test]
+    fn livro_cruzado_nao_e_utilizavel() {
+        let mut l = livro_base();
+        assert!(l.utilizavel());
+        assert!(!l.cruzado());
+        // compra acima da melhor venda: técnico segue válido, mas cruzou
+        let r = l.aplicar_diff(&DiffDepth { event_ms: 1_100, first_update_id: 101, last_update_id: 101,
+                                            bids: vec![(91_500, 10)], asks: vec![] });
+        assert!(matches!(r, Acao::Aplicado), "{r:?}");
+        assert!(matches!(l.estado(), EstadoLivro::Valido));
+        assert!(l.cruzado());
+        assert!(!l.utilizavel());
+        // a venda que cruzava sai: volta a servir
+        l.aplicar_diff(&DiffDepth { event_ms: 1_200, first_update_id: 102, last_update_id: 102,
+                                    bids: vec![], asks: vec![(91_000, 0)] });
+        assert!(!l.cruzado());
+        assert!(l.utilizavel());
     }
 
     #[test]

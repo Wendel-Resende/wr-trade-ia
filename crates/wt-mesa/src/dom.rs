@@ -170,7 +170,7 @@ impl CentroDom {
 /// Centro natural da escada: meio entre melhor compra e melhor venda; sem
 /// livro válido, o último negócio contado.
 pub fn centro_natural(livro: &Livro, negocios: &[LinhaNegocio]) -> Option<i64> {
-    let (b, a) = if matches!(livro.estado(), EstadoLivro::Valido) {
+    let (b, a) = if livro.utilizavel() {
         let (bids, asks) = livro.profundidade(1);
         (bids.first().map(|x| x.0), asks.first().map(|x| x.0))
     } else {
@@ -217,7 +217,7 @@ fn cobertura(niveis: impl Iterator<Item = i64>) -> Option<(i64, i64)> {
 pub fn dom_json(e: &EntradaDom) -> Value {
     let tick = e.tick.max(1);
     let w = e.passo_ticks * tick;
-    let valido = matches!(e.livro.estado(), EstadoLivro::Valido);
+    let valido = e.livro.utilizavel();
     let (bids, asks) = if valido { e.livro.profundidade(usize::MAX) } else { (vec![], vec![]) };
     let melhor_compra = bids.first().map(|x| x.0);
     let melhor_venda = asks.first().map(|x| x.0);
