@@ -87,6 +87,9 @@ Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
   - **Níveis de preço:** digite um preço e clique em **+ nível**. A linha
     aparece no gráfico, fica guardada por ativo neste computador e avisa
     quando o preço cruza.
+  - **Candles de range:** no painel de baixo, marque **ligar** e escolha
+    os passos. Cada vela fecha quando o preço anda esse tanto, com o saldo
+    de agressão da vela embaixo.
 - **Detalhe:** `docs/INDICADORES.md`.
 
 ### Mapa de calor do livro
@@ -131,6 +134,8 @@ Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
   .\target\release\wt-mesa.exe backtest --pasta data\binance\livro-backtest --estrategia absorcao_reversao
   ```
 - **Conferir:** o resultado sem tela é igual ao da tela na mesma gravação.
+  O alvo e o stop usados ficam acima do custo de ida e volta (dá para
+  desligar), e uma posição que sobra no fim aparece em separado.
   A gravação precisa ter livro; o arquivo diário da Binance só tem
   negócios.
 - **Detalhe:** `docs/BACKTEST-FLUXO.md`.
