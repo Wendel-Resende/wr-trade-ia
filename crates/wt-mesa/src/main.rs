@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use wt_core::connectors::binance_livro::{
     EstadoLivro, Livro,
 };
@@ -2426,6 +2426,145 @@ fn mesa_passo(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
     }
 }
 
+// ---- r55: janelas soltas (outro monitor). Cada uma é uma janela do
+// sistema com a mesma página, que lê o mesmo estado da mesa. A tela
+// principal diz quais devem existir; o resto é fechado. Só arrumação.
+#[derive(serde::Deserialize)]
+struct SoltaPedido {
+    label: String,
+    titulo: String,
+    abas: Vec<String>,
+    ativa: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+struct SoltaGeo {
+    label: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+fn rotulo_solta_ok(l: &str) -> bool {
+    l.len() > 6 && l.len() <= 46 && l.starts_with("solta-")
+        && l[6..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn painel_ok(p: &str) -> bool {
+    !p.is_empty() && p.len() <= 16 && p.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// Confere o pedido de uma janela solta. Devolve (abas, ativa, título,
+/// x, y, w, h) já limpos; None se o pedido não serve.
+fn limpar_solta(p: &SoltaPedido) -> Option<(Vec<String>, String, String, f64, f64, f64, f64)> {
+    if !rotulo_solta_ok(&p.label) || p.abas.is_empty() || p.abas.len() > 16 {
+        return None;
+    }
+    if !p.abas.iter().all(|a| painel_ok(a)) {
+        return None;
+    }
+    let ativa = if p.abas.contains(&p.ativa) { p.ativa.clone() } else { p.abas[0].clone() };
+    let titulo: String = p.titulo.chars().filter(|c| !c.is_control()).take(80).collect();
+    let num = |v: f64, min: f64, max: f64, padrao: f64| {
+        if v.is_finite() { v.clamp(min, max) } else { padrao }
+    };
+    Some((p.abas.clone(), ativa, titulo,
+          num(p.x, -20000.0, 20000.0, 80.0), num(p.y, -20000.0, 20000.0, 80.0),
+          num(p.w, 240.0, 8000.0, 640.0), num(p.h, 160.0, 8000.0, 480.0)))
+}
+
+/// Algum monitor mostra pelo menos um pedaço de 80x40 da barra da janela?
+/// Se não (monitor desligado), a janela volta para o monitor principal.
+fn ponto_visivel(app: &tauri::AppHandle, x: f64, y: f64, w: f64) -> bool {
+    let Ok(mons) = app.available_monitors() else { return true };
+    if mons.is_empty() {
+        return true;
+    }
+    mons.iter().any(|m| {
+        let s = m.scale_factor();
+        let p = m.position().to_logical::<f64>(s);
+        let z = m.size().to_logical::<f64>(s);
+        x + w - 80.0 > p.x && x + 80.0 < p.x + z.width && y + 10.0 > p.y && y + 40.0 < p.y + z.height
+    })
+}
+
+#[tauri::command]
+async fn mesa_soltas(app: tauri::AppHandle, lista: Vec<SoltaPedido>, reposicionar: bool) -> Result<(), String> {
+    let mut pedidos = Vec::new();
+    for p in lista.iter().take(32) {
+        if let Some(l) = limpar_solta(p) {
+            pedidos.push((p.label.clone(), l));
+        }
+    }
+    let querem: Vec<&String> = pedidos.iter().map(|(l, _)| l).collect();
+    for (label, w) in app.webview_windows() {
+        if label.starts_with("solta-") && !querem.contains(&&label) {
+            let _ = w.destroy();
+        }
+    }
+    for (label, (abas, ativa, titulo, mut x, mut y, w, h)) in pedidos {
+        if !ponto_visivel(&app, x, y, w) {
+            x = 80.0;
+            y = 80.0;
+        }
+        if let Some(win) = app.get_webview_window(&label) {
+            if reposicionar {
+                let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+                let _ = win.set_size(tauri::LogicalSize::new(w, h));
+            }
+            continue;
+        }
+        let cfg = json!({ "label": label, "abas": abas, "ativa": ativa });
+        let titulo = if titulo.is_empty() { "WR Trade IA".to_string() } else { format!("{titulo} — WR Trade IA") };
+        tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+            .initialization_script(&format!("window.__SOLTA__ = {cfg};"))
+            .title(titulo)
+            .inner_size(w, h)
+            .position(x, y)
+            .resizable(true)
+            .build()
+            .map_err(|e| format!("abrir janela solta: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Posição e tamanho atuais das janelas soltas (para guardar no layout).
+/// Janela minimizada fica de fora: a posição dela não vale.
+#[tauri::command]
+fn mesa_soltas_geo(app: tauri::AppHandle) -> Vec<SoltaGeo> {
+    let mut v: Vec<SoltaGeo> = app.webview_windows().into_iter()
+        .filter(|(l, _)| l.starts_with("solta-"))
+        .filter_map(|(l, w)| {
+            if w.is_minimized().unwrap_or(false) {
+                return None;
+            }
+            let s = w.scale_factor().ok()?;
+            let p = w.outer_position().ok()?.to_logical::<f64>(s);
+            let z = w.inner_size().ok()?.to_logical::<f64>(s);
+            Some(SoltaGeo { label: l, x: p.x.round(), y: p.y.round(), w: z.width.round(), h: z.height.round() })
+        })
+        .collect();
+    v.sort_by(|a, b| a.label.cmp(&b.label));
+    v
+}
+
+/// Põe a janela solta na frente (menu Janela, lista das soltas).
+#[tauri::command]
+fn mesa_solta_frente(app: tauri::AppHandle, label: String) {
+    if rotulo_solta_ok(&label) {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    }
+}
+
+
 #[tauri::command]
 /// Configuração para a UI: sequência automática de troca de sessão
 /// (--auto-troca INVALIDA,VALIDA) para verificar válida→inválida→válida
@@ -3343,6 +3482,22 @@ fn main() {
         .manage(visao)
         .manage(ao_vivo)
         .on_window_event(|win, ev| {
+            // r55: janela solta fechada pelo usuário: a tela principal põe
+            // os painéis dela de volta. Só a janela principal encerra a
+            // captura e leva as soltas junto.
+            if win.label() != "main" {
+                if matches!(ev, tauri::WindowEvent::Destroyed) && win.label().starts_with("solta-") {
+                    let _ = win.app_handle().emit_to("main", "solta-fechada", win.label().to_string());
+                }
+                return;
+            }
+            if matches!(ev, tauri::WindowEvent::CloseRequested { .. }) {
+                for (label, w) in win.app_handle().webview_windows() {
+                    if label.starts_with("solta-") {
+                        let _ = w.destroy();
+                    }
+                }
+            }
             // fechar a janela encerra a captura com segurança: fita
             // preservada, processo morto e esperado
             if matches!(ev,
@@ -3391,6 +3546,9 @@ fn main() {
             mesa_config,
             mesa_ao_vivo_parar,
             mesa_ao_vivo_iniciar,
+            mesa_soltas,
+            mesa_soltas_geo,
+            mesa_solta_frente,
         ])
         .run(tauri::generate_context!())
         .expect("wt-mesa: executar");
@@ -3399,6 +3557,28 @@ fn main() {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn solta_pedido_confere_rotulo_paineis_e_numeros() {
+        let base = || SoltaPedido { label: "solta-ab12".into(), titulo: "Livro\u{7}".into(),
+            abas: vec!["livro".into(), "fita".into()], ativa: "fita".into(),
+            x: 100.0, y: 50.0, w: 600.0, h: 400.0 };
+        let (abas, ativa, titulo, x, y, w, h) = limpar_solta(&base()).unwrap();
+        assert_eq!(abas, vec!["livro", "fita"]);
+        assert_eq!(ativa, "fita");
+        assert_eq!(titulo, "Livro");
+        assert_eq!((x, y, w, h), (100.0, 50.0, 600.0, 400.0));
+        let mut p = base(); p.label = "main".into(); assert!(limpar_solta(&p).is_none());
+        let mut p = base(); p.label = "solta-a/b".into(); assert!(limpar_solta(&p).is_none());
+        let mut p = base(); p.label = "solta-".into(); assert!(limpar_solta(&p).is_none());
+        let mut p = base(); p.abas = vec![]; assert!(limpar_solta(&p).is_none());
+        let mut p = base(); p.abas = vec!["Livro".into()]; assert!(limpar_solta(&p).is_none());
+        let mut p = base(); p.abas = vec!["x\"});alert(1);//".into()]; assert!(limpar_solta(&p).is_none());
+        let mut p = base(); p.ativa = "dom".into(); assert_eq!(limpar_solta(&p).unwrap().1, "livro");
+        let mut p = base(); p.w = f64::NAN; p.h = 5.0; p.x = 1e9;
+        let l = limpar_solta(&p).unwrap();
+        assert_eq!((l.3, l.5, l.6), (20000.0, 640.0, 160.0));
+    }
 
     #[test]
     fn utc_formata_epoch_ms() {

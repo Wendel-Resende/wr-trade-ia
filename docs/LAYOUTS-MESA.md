@@ -1,6 +1,24 @@
-# Telas, janelas e layouts (r54)
+# Telas, janelas e layouts (r54, r55)
 
 Só arrumação da tela. Nada aqui muda o motor, a leitura ou o que é gravado.
+
+## Barra de menus (r55)
+
+A janela principal segue a organização das plataformas profissionais: menu
+em cima, barra de ferramentas, área de trabalho com janelas presas ou soltas,
+abas de telas e desktops com nome.
+
+| Menu | O que tem |
+|---|---|
+| Arquivo | carregar sessão gravada, ao vivo, exportar CSV |
+| Exibir | painéis desta tela (ligar e desligar) |
+| Desktops | layouts com nome: usar, guardar, renomear, duplicar, favorito, guardar sozinho, telas de fábrica |
+| Janela | arrumar, soltar, fechar em grupo, reabrir fechadas, travar, destacar, duplicar tela |
+| Ferramentas | indicadores e som dos alertas |
+| Ajuda | atalhos e guia |
+
+A barra de ferramentas fica com o replay, período, marcas, mapa de calor,
+zoom e notas.
 
 ## Telas
 
@@ -20,7 +38,7 @@ fábrica:
 - **+ tela** cria uma tela vazia. Duplo clique na aba renomeia; o **×** da
   aba apaga com um segundo clique em até 3 segundos.
 - As teclas **1** a **9** vão para a tela 1, 2… pela ordem das abas.
-- **telas de fábrica** (no menu **layouts**) volta às seis telas acima, com
+- **telas de fábrica** (no menu **Desktops**) volta às seis telas acima, com
   um segundo clique de confirmação.
 
 ## Janelas e abas
@@ -38,8 +56,39 @@ Cada painel fica numa janela solta dentro da tela.
   aba; **❐** maximiza e volta; **×** fecha a janela.
 - **painéis desta tela:** lista com caixas para ligar e desligar cada
   painel. Um painel aparece uma vez por tela, mas pode estar em várias telas.
-- **organizar:** arruma as janelas da tela em grade.
+- **Janela > em grade, lado a lado, empilhar, cascata:** arruma as janelas
+  da tela (lado a lado = colunas; empilhar = linhas).
 - Os gráficos se redesenham no tamanho da janela.
+
+## Janelas soltas em outro monitor (r55)
+
+- **⇱** na barra da janela solta a janela para fora da mesa: ela vira uma
+  janela do sistema, que pode ir para outro monitor. **Janela > soltar a da
+  frente** faz o mesmo com a janela de cima.
+- Na janela solta, **⇲** prende de volta. Fechar a janela solta pelo **×**
+  do sistema também devolve os painéis à tela.
+- A janela solta tem as mesmas abas, o **+** para abrir outro painel nela e
+  o **×** de cada aba. Um painel aberto nela sai da janela presa onde estava.
+- As soltas pertencem à tela: ao trocar de tela, as da tela antiga fecham e
+  as da nova abrem nos lugares guardados. Até 8 por tela.
+- Posição e tamanho de cada solta vão para o layout (lidos do sistema a cada
+  segundo). Ao abrir, se o monitor daquela posição não existir mais, a solta
+  aparece no monitor principal.
+- Fechar a janela principal fecha as soltas. Fechar uma solta não para a
+  captura ao vivo.
+- **Janela > soltas desta tela** lista as soltas com **mostrar** (traz para a
+  frente) e **prender**.
+
+## Menu Janela (r55)
+
+- **fechar as outras** (fica a da frente) e **fechar todas**.
+- **fechadas há pouco:** as 10 últimas janelas fechadas desde que a mesa
+  abriu, com **reabrir**.
+- **travar as janelas desta tela:** não move, não redimensiona, não fecha e
+  não organiza. A aba da tela mostra 🔒.
+- **destacar a janela ativa:** contorno azul na janela da frente (ligado de
+  fábrica; fica guardado).
+- **duplicar esta tela:** cópia com o nome "(cópia)", soltas incluídas.
 
 Os 16 painéis: livro, fita, leitura de agressão, alertas, candles, saldo
 acumulado, volume e liquidez, perfil, candles de range, footprint, Super DOM,
@@ -56,9 +105,17 @@ armazenamento local da janela, só neste computador.
 
 - Dois prontos: telas de fábrica e mesa de operação.
 - **guardar o atual** com um nome; **usar** e **apagar** pelo menu
-  **layouts**. Os prontos não se apagam.
-- A mesa abre como foi deixada (a arrumação é guardada sozinha a cada 2 s).
-  Com `--visao` na linha de comando, abre na tela correspondente.
+  **Desktops**. Os prontos não se apagam.
+- **renomear** troca o nome do layout escolhido pelo nome escrito no campo.
+- **duplicar** guarda uma cópia com "(cópia)" no nome; serve também para
+  partir de um pronto.
+- **★ favorito:** a mesa abre nele. Clique de novo para tirar. Aparece no
+  topo da lista com ★.
+- **guardar sozinho no layout em uso:** cada mudança nas telas vai para o
+  layout que está em uso (o último usado ou guardado). Os prontos nunca mudam.
+- Sem favorito, a mesa abre como foi deixada (a arrumação é guardada sozinha
+  a cada 2 s). Com `--visao` na linha de comando, abre na tela
+  correspondente.
 - O que vier do armazenamento é conferido campo a campo; valor inválido é
   ignorado. Layouts antigos, de antes das telas, ainda abrem pela visão.
 

@@ -34,7 +34,7 @@ Observação: o atalho `scripts\WR Trade IA.bat` abre o painel antigo
 | Abrir já numa tela | acrescente `--visao graficos`, `operacao`, `footprint`, `repouso` ou `bt` |
 | Período da vela | acrescente `--periodo 60000` (1000, 5000, 15000, 60000 ou 300000 ms) |
 
-Sem argumentos, a mesa abre vazia: digite a pasta no campo de cima e clique
+Sem argumentos, a mesa abre vazia: no menu **Arquivo**, digite a pasta e clique
 em **carregar sessão**, ou use **iniciar ao vivo**.
 
 Para gravar uma sessão nova da Binance (livro e negócios):
@@ -179,11 +179,14 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
   evento.
 - **Detalhe:** `docs/REPLAY.md`.
 
-### Layouts
-- **Onde:** menu **layouts**: **usar**, **guardar o atual**, **apagar** e
-  **telas de fábrica**.
+### Layouts (desktops) e janelas soltas
+- **Onde:** menu **Desktops**: **usar**, **guardar o atual**, **renomear**,
+  **duplicar**, **★ favorito**, **guardar sozinho**, **apagar** e **telas de
+  fábrica**. Menu **Janela**: arrumar, soltar, fechar em grupo, reabrir
+  fechadas, travar e destacar.
 - **Conferir:** telas, janelas e abas voltam como estavam ao abrir a mesa de
-  novo.
+  novo. Solte uma janela com **⇱**, leve para o outro monitor, feche a mesa e
+  abra de novo: ela volta no mesmo lugar. **⇲** prende de volta.
 - **Detalhe:** `docs/LAYOUTS-MESA.md`.
 
 ### Vários ativos e B3
