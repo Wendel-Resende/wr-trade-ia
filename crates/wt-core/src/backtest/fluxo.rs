@@ -68,7 +68,24 @@ pub struct Params {
     pub latencia_ms: i64,
     /// Custo por lado em pontos-base do nocional (Binance spot: 10).
     pub taxa_bps: i64,
+    /// r46: o alvo usado é no mínimo esta porcentagem do custo de ida e
+    /// volta (em passos de preço). 200 = alvo de pelo menos 2× o custo;
+    /// 0 desliga e usa `alvo_ticks` como veio.
+    #[serde(default = "padrao_alvo_custo")]
+    pub alvo_min_custo_pct: i64,
+    /// r46: o stop usado é no mínimo esta porcentagem do custo de ida e
+    /// volta. 100 = stop de pelo menos 1× o custo; 0 desliga.
+    #[serde(default = "padrao_stop_custo")]
+    pub stop_min_custo_pct: i64,
+    /// r46: não abre posição nova quando falta menos de `tempo_max_s` para
+    /// o fim da gravação, para não terminar com operação aberta.
+    #[serde(default = "padrao_sim")]
+    pub sem_entrada_no_fim: bool,
 }
+
+fn padrao_alvo_custo() -> i64 { 200 }
+fn padrao_stop_custo() -> i64 { 100 }
+fn padrao_sim() -> bool { true }
 
 impl Default for Params {
     fn default() -> Self {
@@ -85,6 +102,9 @@ impl Default for Params {
             pausa_s: 5,
             latencia_ms: 20,
             taxa_bps: 10,
+            alvo_min_custo_pct: padrao_alvo_custo(),
+            stop_min_custo_pct: padrao_stop_custo(),
+            sem_entrada_no_fim: padrao_sim(),
         }
     }
 }
@@ -103,7 +123,17 @@ impl Params {
         faixa("pausa_s", self.pausa_s, 0, 86_400)?;
         faixa("latencia_ms", self.latencia_ms, 0, 5_000)?;
         faixa("taxa_bps", self.taxa_bps, 0, 100)?;
+        faixa("alvo_min_custo_pct", self.alvo_min_custo_pct, 0, 10_000)?;
+        faixa("stop_min_custo_pct", self.stop_min_custo_pct, 0, 10_000)?;
         Ok(())
+    }
+
+    /// Alvo e stop em passos que valem de fato, dado o custo de ida e volta
+    /// em passos de preço.
+    pub fn efetivos(&self, custo_rt_ticks: i64) -> (i64, i64) {
+        let piso = |pct: i64| if pct > 0 { (custo_rt_ticks * pct + 99) / 100 } else { 0 };
+        (self.alvo_ticks.max(piso(self.alvo_min_custo_pct)),
+         self.stop_ticks.max(piso(self.stop_min_custo_pct)))
     }
 }
 
@@ -158,12 +188,18 @@ struct Motor {
     simbolo: String,
     tick: i64,
     base: String,
+    /// r46: alvo e stop efetivos (com o piso do custo) e fim da gravação.
+    alvo: i64,
+    stop: i64,
+    fim_ms: i64,
 }
 
 impl Motor {
     fn novo(p: Params) -> Self {
+        let (p_alvo, p_stop) = (p.alvo_ticks, p.stop_ticks);
         Self { p, janela: VecDeque::new(), saldo: 0, marcas_vistas: 0, pendente: None,
-               ultima_saida_ms: None, pedidos: Vec::new(), simbolo: SIMBOLO.into(), tick: TICK, base: "BTC".into() }
+               ultima_saida_ms: None, pedidos: Vec::new(), simbolo: SIMBOLO.into(), tick: TICK, base: "BTC".into(),
+               alvo: p_alvo, stop: p_stop, fim_ms: i64::MAX }
     }
 
     fn negocio(&mut self, n: &LinhaNegocio) {
@@ -255,14 +291,16 @@ pub fn backtest_fita(fita: &[Value], meta: &Value, ate: Option<usize>, p: &Param
     // primeiro preço conhecido só para o custo por BTC (taxa sobre nocional)
     let preco_ref = negocios[..ate].iter().flatten().map(|n| n.preco_micros).next();
     let custo_por_btc = preco_ref.map(|x| x / 10_000 * p.taxa_bps).unwrap_or(0);
+    // r46: fim da parte lida (hora de recepção da última linha considerada)
+    let fim_ms = fita[..ate].iter().filter_map(hora_linha).max().unwrap_or(i64::MAX);
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .map_err(|e| format!("backtest: {e}"))?;
-    rt.block_on(rodar(fita, &negocios, ate, p.clone(), custo_por_btc, ativo, preco_ref.unwrap_or(0)))
+    rt.block_on(rodar(fita, &negocios, ate, p.clone(), custo_por_btc, ativo, preco_ref.unwrap_or(0), fim_ms))
 }
 
 async fn rodar(fita: &[Value], negocios: &[Option<LinhaNegocio>], ate: usize, p: Params,
-               custo_por_btc: i64, ativo: Ativo, preco_ref: i64) -> Result<Value, String> {
+               custo_por_btc: i64, ativo: Ativo, preco_ref: i64, fim_ms: i64) -> Result<Value, String> {
     let cfg = SimConfig {
         symbol: ativo.simbolo.clone(),
         latency_ms: p.latencia_ms,
@@ -279,6 +317,13 @@ async fn rodar(fita: &[Value], negocios: &[Option<LinhaNegocio>], ate: usize, p:
     motor.simbolo = ativo.simbolo.clone();
     motor.tick = ativo.tick_micros;
     motor.base = ativo.base.clone();
+    // r46: custo de ida e volta em passos de preço (taxa sobre o nocional nos
+    // dois lados) e piso do alvo e do stop
+    let custo_rt_ticks = (2 * custo_por_btc + ativo.tick_micros - 1) / ativo.tick_micros.max(1);
+    let (alvo, stop) = p.efetivos(custo_rt_ticks);
+    motor.alvo = alvo;
+    motor.stop = stop;
+    motor.fim_ms = fim_ms;
     let mut curva: Vec<[i64; 2]> = Vec::new();
     let mut ultimo_seg: Option<i64> = None;
     let mut agora = 0i64;
@@ -313,11 +358,17 @@ async fn rodar(fita: &[Value], negocios: &[Option<LinhaNegocio>], ate: usize, p:
         }
         decidir(&mut bt, &mut motor, &leitura, agora, ultimo_preco).await?;
     }
+    // r46: posição que sobrou no fim: avaliada a mercado no último negócio,
+    // separada das operações fechadas (não entra em acertos)
+    let pos = bt.broker.position(&motor.simbolo).await.map_err(|e| e.to_string())?;
     let rel = bt.finish().await.map_err(|e| e.to_string())?;
     let eq_final = rel.final_equity_micros;
     curva.push([agora, eq_final]);
     let ops = operacoes(&rel.fills, &motor.pedidos, custo_por_btc);
-    Ok(resumo(&p, &rel, ops, curva, ate, fita.len(), custo_por_btc))
+    let aberta = aberta_no_fim(&rel.fills, pos.net_qty, ultimo_preco, custo_por_btc,
+                               motor.pedidos.last());
+    let ef = Efetivos { alvo, stop, custo_rt_ticks };
+    Ok(resumo(&p, &rel, ops, curva, ate, fita.len(), custo_por_btc, &ef, aberta))
 }
 
 async fn decidir(bt: &mut Backtest, motor: &mut Motor, leitura: &LeituraSessao, agora: i64,
@@ -347,9 +398,9 @@ async fn decidir(bt: &mut Backtest, motor: &mut Motor, leitura: &LeituraSessao, 
         let tick = motor.tick;
         let ticks = if longo { (px - avg) / tick } else { (avg - px) / tick };
         let desde = motor.pedidos.last().map(|x| x.entrada_ms).unwrap_or(agora);
-        let motivo = if ticks >= motor.p.alvo_ticks {
+        let motivo = if ticks >= motor.alvo {
             Some("alvo")
-        } else if -ticks >= motor.p.stop_ticks {
+        } else if -ticks >= motor.stop {
             Some("stop")
         } else if agora - desde >= motor.p.tempo_max_s * 1000 {
             Some("tempo")
@@ -376,6 +427,11 @@ async fn decidir(bt: &mut Backtest, motor: &mut Motor, leitura: &LeituraSessao, 
         return Ok(());
     }
     if motor.ultima_saida_ms.is_some_and(|t| agora - t < motor.p.pausa_s * 1000) {
+        return Ok(());
+    }
+    // r46: perto do fim da gravação não abre posição que não teria como fechar
+    if motor.p.sem_entrada_no_fim && motor.fim_ms - agora < motor.p.tempo_max_s * 1000 {
+        let _ = sinal;
         return Ok(());
     }
     if let Some((lado, motivo)) = sinal {
@@ -445,6 +501,76 @@ fn operacoes(fills: &[SimFill], pedidos: &[Pedido], custo_por_btc: i64) -> Vec<O
     out
 }
 
+/// r46: alvo, stop e custo de ida e volta que valeram, em passos de preço.
+struct Efetivos {
+    alvo: i64,
+    stop: i64,
+    custo_rt_ticks: i64,
+}
+
+/// r46: posição aberta no fim da gravação, avaliada no último negócio.
+#[derive(Debug, Clone, Serialize)]
+pub struct Aberta {
+    pub lado: &'static str,
+    pub entrada_ms: i64,
+    pub qtd_sats: i64,
+    pub preco_entrada_micros: i64,
+    pub ultimo_preco_micros: Option<i64>,
+    /// Resultado a mercado, sem custos (None sem negócio para avaliar).
+    pub bruto_micros: Option<i64>,
+    /// Custo de entrada já pago mais o de saída estimado.
+    pub custo_micros: i64,
+    pub liquido_micros: Option<i64>,
+    pub motivo_entrada: String,
+}
+
+fn aberta_no_fim(fills: &[SimFill], net: i64, ultimo: Option<i64>, custo_por_btc: i64,
+                 pedido: Option<&Pedido>) -> Option<Aberta> {
+    if net == 0 {
+        return None;
+    }
+    // trecho aberto: execuções desde a última vez que a posição zerou
+    let mut pos = 0i64;
+    let mut ini = 0usize;
+    for (i, f) in fills.iter().enumerate() {
+        pos += if f.side == Side::Buy { f.qty } else { -f.qty };
+        if pos == 0 {
+            ini = i + 1;
+        }
+    }
+    let lado = if net > 0 { Side::Buy } else { Side::Sell };
+    let (mut val, mut q, mut t0) = (0i128, 0i64, 0i64);
+    for f in fills[ini..].iter().filter(|f| f.side == lado) {
+        if q == 0 {
+            t0 = f.ts_ms;
+        }
+        val += f.price_micros as i128 * f.qty as i128;
+        q += f.qty;
+    }
+    if q == 0 {
+        return None;
+    }
+    let pe = (val / q as i128) as i64;
+    let qtd = net.abs();
+    let bruto = ultimo.map(|px| {
+        let d = if net > 0 { px - pe } else { pe - px };
+        ((d as i128 * qtd as i128) / SATS as i128) as i64
+    });
+    let custo = ((custo_por_btc as i128 * 2 * qtd as i128) / SATS as i128) as i64;
+    Some(Aberta {
+        lado: lado_txt(lado),
+        entrada_ms: t0,
+        qtd_sats: qtd,
+        preco_entrada_micros: pe,
+        ultimo_preco_micros: ultimo,
+        bruto_micros: bruto,
+        custo_micros: custo,
+        liquido_micros: bruto.map(|b| b - custo),
+        motivo_entrada: pedido.filter(|x| x.saida_ms.is_none())
+            .map(|x| x.motivo_entrada.clone()).unwrap_or_default(),
+    })
+}
+
 fn decimar(c: Vec<[i64; 2]>, max: usize) -> Vec<[i64; 2]> {
     if c.len() <= max {
         return c;
@@ -458,7 +584,8 @@ fn decimar(c: Vec<[i64; 2]>, max: usize) -> Vec<[i64; 2]> {
 }
 
 fn resumo(p: &Params, rel: &super::runner::BacktestReport, ops: Vec<Operacao>, curva: Vec<[i64; 2]>,
-          linhas: usize, total: usize, custo_por_btc: i64) -> Value {
+          linhas: usize, total: usize, custo_por_btc: i64, ef: &Efetivos,
+          aberta: Option<Aberta>) -> Value {
     let ganhos: i64 = ops.iter().filter(|o| o.liquido_micros > 0).map(|o| o.liquido_micros).sum();
     let perdas: i64 = ops.iter().filter(|o| o.liquido_micros < 0).map(|o| -o.liquido_micros).sum();
     let acertos = ops.iter().filter(|o| o.liquido_micros > 0).count();
@@ -470,6 +597,28 @@ fn resumo(p: &Params, rel: &super::runner::BacktestReport, ops: Vec<Operacao>, c
         queda = queda.max(pico - e);
     }
     let n = ops.len();
+    // r46: avisos sobre o que o número não mostra sozinho
+    let mut avisos: Vec<String> = Vec::new();
+    if ef.alvo > p.alvo_ticks {
+        avisos.push(format!("alvo subiu de {} para {} passos para ficar acima do custo de ida e volta \
+                             ({} passos)", p.alvo_ticks, ef.alvo, ef.custo_rt_ticks));
+    } else if ef.custo_rt_ticks > 0 && ef.alvo <= ef.custo_rt_ticks {
+        avisos.push(format!("o alvo ({} passos) não cobre o custo de ida e volta ({} passos): \
+                             cada alvo atingido ainda perde dinheiro", ef.alvo, ef.custo_rt_ticks));
+    }
+    if ef.stop > p.stop_ticks {
+        avisos.push(format!("stop subiu de {} para {} passos (piso pelo custo)", p.stop_ticks, ef.stop));
+    }
+    if let Some(a) = &aberta {
+        avisos.push(format!("a gravação terminou com uma {} aberta; ela aparece em separado, \
+                             avaliada no último negócio, e não entra em operações nem acertos", a.lado));
+    }
+    let liq = rel.realized_micros - rel.fees_micros;
+    let liq_com_aberta = match &aberta {
+        None => Some(liq),
+        // custo de entrada já está em fees; falta o de saída (metade)
+        Some(a) => a.bruto_micros.map(|b| liq + b - a.custo_micros / 2),
+    };
     let marcas: Vec<Value> = rel.fills.iter().rev().take(2_000).rev()
         .map(|f| json!({"ts_ms": f.ts_ms, "lado": lado_txt(f.side), "preco_micros": f.price_micros,
                         "qtd_sats": f.qty, "taker": f.taker}))
@@ -491,11 +640,17 @@ fn resumo(p: &Params, rel: &super::runner::BacktestReport, ops: Vec<Operacao>, c
             "maior_queda_micros": queda,
             "fator_lucro": if perdas > 0 { Some((ganhos as f64 / perdas as f64 * 100.0).round() / 100.0) } else { None },
             "custo_por_btc_micros": custo_por_btc,
+            "custo_ida_volta_ticks": ef.custo_rt_ticks,
+            "alvo_efetivo_ticks": ef.alvo,
+            "stop_efetivo_ticks": ef.stop,
+            "resultado_liquido_com_aberta_micros": liq_com_aberta,
             "propostas": rel.proposals,
             "recusadas_risco": rel.rejected_by_risk,
             "bloqueios": rel.blocked.len(),
             "conflitos": rel.conflicts.len(),
         },
+        "avisos": avisos,
+        "operacao_aberta": aberta,
         "bloqueios": rel.blocked.iter().take(20).collect::<Vec<_>>(),
         "conflitos": rel.conflicts.iter().take(20).collect::<Vec<_>>(),
         "operacoes": ops.iter().rev().take(OPERACOES_EXIBIDAS).rev().collect::<Vec<_>>(),
@@ -523,6 +678,13 @@ mod tests {
         json!({"inicio_ms": ini, "fim_coleta_ms": fim, "duracao_ms": fim - ini,
                "mensagens": conta("depth") + conta("trade") + conta("snapshot"),
                "depths": conta("depth"), "trades": conta("trade"), "snapshots": conta("snapshot")})
+    }
+
+    /// Comportamento de antes do r46 (sem piso de custo nem trava do fim),
+    /// para os testes que medem a mecânica de entrada e saída.
+    fn antigo() -> Params {
+        Params { alvo_min_custo_pct: 0, stop_min_custo_pct: 0, sem_entrada_no_fim: false,
+                 ..Default::default() }
     }
 
     fn rodar_t(f: &[Value], ate: Option<usize>, p: &Params) -> Result<Value, String> {
@@ -561,7 +723,7 @@ mod tests {
 
     #[test]
     fn seguir_saldo_entra_e_sai_no_alvo() {
-        let p = Params { limiar_sats: 5 * SATS, latencia_ms: 0, ..Default::default() };
+        let p = Params { limiar_sats: 5 * SATS, latencia_ms: 0, ..antigo() };
         let r = rodar_t(&fita_alta(), None, &p).unwrap();
         let s = &r["resumo"];
         assert_eq!(s["operacoes"], 1, "{r}");
@@ -585,12 +747,12 @@ mod tests {
 
     #[test]
     fn sem_saldo_suficiente_nao_entra_e_corte_nao_ve_o_futuro() {
-        let p = Params { limiar_sats: 50 * SATS, ..Default::default() };
+        let p = Params { limiar_sats: 50 * SATS, ..antigo() };
         let r = rodar_t(&fita_alta(), None, &p).unwrap();
         assert_eq!(r["resumo"]["operacoes"], 0);
         assert_eq!(r["resumo"]["propostas"], 0);
         // corte antes da alta: entra mas não sai (posição aberta no fim)
-        let p = Params { limiar_sats: 5 * SATS, latencia_ms: 0, ..Default::default() };
+        let p = Params { limiar_sats: 5 * SATS, latencia_ms: 0, ..antigo() };
         let r = rodar_t(&fita_alta(), Some(20), &p).unwrap();
         assert_eq!(r["linhas_lidas"], 20);
         assert_eq!(r["resumo"]["operacoes"], 0);
@@ -609,7 +771,7 @@ mod tests {
                 v["raw"]["p"] = json!("89980.00");
             }
         }
-        let p = Params { limiar_sats: 5 * SATS, latencia_ms: 0, alvo_ticks: 100_000, stop_ticks: 500, ..Default::default() };
+        let p = Params { limiar_sats: 5 * SATS, latencia_ms: 0, alvo_ticks: 100_000, stop_ticks: 500, ..antigo() };
         let r = rodar_t(&f, None, &p).unwrap();
         assert_eq!(r["operacoes"][0]["motivo_saida"], "stop", "{r}");
         assert!(r["resumo"]["resultado_liquido_micros"].as_i64().unwrap() < 0);
@@ -642,7 +804,7 @@ mod tests {
         f.push(json!({"tipo": "fim_coleta", "received_local_ms": h + 1000}));
         let mut entradas = Vec::new();
         for e in [Estrategia::Iniciativa, Estrategia::AbsorcaoReversao] {
-            let p = Params { estrategia: e, latencia_ms: 0, tempo_max_s: 1, ..Default::default() };
+            let p = Params { estrategia: e, latencia_ms: 0, tempo_max_s: 1, ..antigo() };
             let r = rodar_t(&f, None, &p).unwrap();
             for op in r["operacoes"].as_array().unwrap() {
                 assert!(op["entrada_ms"].as_i64().unwrap() > hora_grande, "{op}");
@@ -680,5 +842,61 @@ mod tests {
         assert_eq!(ops[0].preco_entrada_micros, 99_500_000);
         assert_eq!(ops[0].qtd_sats, 100);
         assert_eq!(ops[0].motivo_saida, "alvo");
+    }
+
+    #[test]
+    fn r46_alvo_e_stop_sobem_ate_o_custo() {
+        let p = Params { limiar_sats: 5 * SATS, latencia_ms: 0, sem_entrada_no_fim: false,
+                         ..Default::default() };
+        let r = rodar_t(&fita_alta(), None, &p).unwrap();
+        let s = &r["resumo"];
+        // 10 bps por lado a 90000,01: 90,00001 USDT por BTC por lado
+        assert_eq!(s["custo_ida_volta_ticks"], 18_001);
+        assert_eq!(s["alvo_efetivo_ticks"], 36_002);
+        assert_eq!(s["stop_efetivo_ticks"], 18_001);
+        let av = r["avisos"].to_string();
+        assert!(av.contains("alvo subiu de 1000 para 36002"), "{av}");
+        // a alta de 20 USDT não chega ao alvo: a entrada fica aberta no fim
+        assert_eq!(s["operacoes"], 0);
+        assert_eq!(r["operacao_aberta"]["lado"], "compra");
+        // piso desligado e alvo abaixo do custo: só avisa
+        let p = Params { alvo_min_custo_pct: 0, stop_min_custo_pct: 0, ..p };
+        let r = rodar_t(&fita_alta(), None, &p).unwrap();
+        assert_eq!(r["resumo"]["alvo_efetivo_ticks"], 1_000);
+        assert!(r["avisos"].to_string().contains("não cobre o custo"), "{}", r["avisos"]);
+        assert_eq!(r["operacoes"][0]["motivo_saida"], "alvo");
+    }
+
+    #[test]
+    fn r46_nao_entra_perto_do_fim_da_gravacao() {
+        // a gravação toda dura menos que tempo_max_s: nenhuma entrada
+        let p = Params { limiar_sats: 5 * SATS, latencia_ms: 0, alvo_min_custo_pct: 0,
+                         stop_min_custo_pct: 0, ..Default::default() };
+        let r = rodar_t(&fita_alta(), None, &p).unwrap();
+        assert_eq!(r["resumo"]["propostas"], 0, "{r}");
+        assert!(r["operacao_aberta"].is_null());
+        // com tempo máximo curto, entra e sai normalmente
+        let p = Params { tempo_max_s: 1, ..p };
+        let r = rodar_t(&fita_alta(), None, &p).unwrap();
+        assert_eq!(r["resumo"]["operacoes"], 1, "{r}");
+    }
+
+    #[test]
+    fn r46_posicao_aberta_no_fim_sai_em_separado() {
+        let p = Params { limiar_sats: 5 * SATS, latencia_ms: 0, ..antigo() };
+        let r = rodar_t(&fita_alta(), Some(20), &p).unwrap();
+        let a = &r["operacao_aberta"];
+        assert_eq!(a["lado"], "compra", "{r}");
+        assert_eq!(a["qtd_sats"], 1_000_000);
+        assert_eq!(a["preco_entrada_micros"], 90_000_010_000i64);
+        assert_eq!(a["bruto_micros"], 0);
+        // custo de entrada e de saída de 0,01 BTC a 10 bps
+        assert_eq!(a["custo_micros"], 1_800_000);
+        assert_eq!(a["liquido_micros"], -1_800_000);
+        assert_eq!(r["resumo"]["acertos"], 0);
+        assert!(r["avisos"].to_string().contains("terminou com uma compra aberta"));
+        // líquido com a aberta = líquido fechado − custo de saída estimado
+        let liq = r["resumo"]["resultado_liquido_micros"].as_i64().unwrap();
+        assert_eq!(r["resumo"]["resultado_liquido_com_aberta_micros"], liq - 900_000);
     }
 }
