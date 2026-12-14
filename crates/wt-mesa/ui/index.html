@@ -196,7 +196,7 @@
   .niveis { font-size: 11px; margin: 2px 0 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .niveis input { width: 140px; }
   .niveis .nv { border: 1px solid #d29922; color: #d29922; padding: 0 4px; border-radius: 3px; cursor: pointer; }
-  .niveis .dz { border: 1px solid #c678dd; color: #c678dd; padding: 0 4px; border-radius: 3px; cursor: pointer; }
+  .niveis .dz { border: 1px solid #ff79c6; color: #ff79c6; padding: 0 4px; border-radius: 3px; cursor: pointer; }
   #ch-candles.desenhando svg { cursor: crosshair; }
   .nota-nivel { color: #d29922; }
   .fita-filtro { font-size: 11px; margin: 2px 0 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
@@ -292,6 +292,8 @@
   <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
   <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores">+</button>
   <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações">voltar ao mais recente</button>
+  <button id="btn-exportar" title="grava em CSV os negócios, as velas do período na tela e o volume por preço já processados, numa pasta exportacoes dentro da pasta da sessão">exportar CSV</button>
+  <span id="exportar-nota" class="chip" style="display:none"></span>
   <details id="det-ind" class="chip">
     <summary title="médias, Bollinger e bandas da VWAP sobre os candles; descrevem o que já aconteceu, não são previsão">indicadores</summary>
     <div class="layout-menu">
@@ -1700,14 +1702,14 @@ function desenhosSvg(X, Y, t1) {
   const all = desenhoPonto ? [...DESENHOS, { tipo: "ponto", a: desenhoPonto }] : DESENHOS;
   for (const d of all) {
     if (d.tipo === "ponto") {
-      s += `<circle cx='${X(d.a.t).toFixed(1)}' cy='${Y(d.a.p).toFixed(1)}' r='4' fill='none' stroke='#c678dd'/>`;
+      s += `<circle cx='${X(d.a.t).toFixed(1)}' cy='${Y(d.a.p).toFixed(1)}' r='4' fill='none' stroke='#ff79c6'/>`;
       continue;
     }
     const xa = X(d.a.t), ya = Y(d.a.p), xb = X(d.b.t), yb = Y(d.b.p);
     if (d.tipo === "zona") {
       const x = Math.min(xa, xb), y = Math.min(ya, yb);
       s += `<rect x='${x.toFixed(1)}' y='${y.toFixed(1)}' width='${Math.max(1, Math.abs(xb - xa)).toFixed(1)}' ` +
-           `height='${Math.max(1, Math.abs(yb - ya)).toFixed(1)}' fill='#c678dd' fill-opacity='0.12' stroke='#c678dd' stroke-width='1'/>`;
+           `height='${Math.max(1, Math.abs(yb - ya)).toFixed(1)}' fill='#ff79c6' fill-opacity='0.12' stroke='#ff79c6' stroke-width='1'/>`;
       continue;
     }
     let ex = xb, ey = yb;
@@ -1715,10 +1717,10 @@ function desenhosSvg(X, Y, t1) {
       const [p, q] = d.a.t < d.b.t ? [d.a, d.b] : [d.b, d.a];
       const fim = Math.max(t1, q.t);
       const pf = q.p + (q.p - p.p) * (fim - q.t) / (q.t - p.t);
-      s += `<line x1='${X(p.t).toFixed(1)}' y1='${Y(p.p).toFixed(1)}' x2='${X(fim).toFixed(1)}' y2='${Y(pf).toFixed(1)}' stroke='#c678dd' stroke-width='1.4'/>`;
+      s += `<line x1='${X(p.t).toFixed(1)}' y1='${Y(p.p).toFixed(1)}' x2='${X(fim).toFixed(1)}' y2='${Y(pf).toFixed(1)}' stroke='#ff79c6' stroke-width='1.4'/>`;
       continue;
     }
-    s += `<line x1='${xa.toFixed(1)}' y1='${ya.toFixed(1)}' x2='${ex.toFixed(1)}' y2='${ey.toFixed(1)}' stroke='#c678dd' stroke-width='1.4'/>`;
+    s += `<line x1='${xa.toFixed(1)}' y1='${ya.toFixed(1)}' x2='${ex.toFixed(1)}' y2='${ey.toFixed(1)}' stroke='#ff79c6' stroke-width='1.4'/>`;
   }
   return s;
 }
@@ -1985,6 +1987,20 @@ $("btn-calor").onclick = async () => {
   await atualizar();
 };
 $("btn-bt").onclick = () => setVisao("bt");
+// r49: exportar em CSV o que já foi processado (nada adiante na fita)
+async function exportarCsv() {
+  const el = $("exportar-nota");
+  el.style.display = "";
+  el.textContent = "exportando…";
+  let r;
+  try { r = await invoke("mesa_exportar"); }
+  catch (err) { el.textContent = "não exportou: " + err; return null; }
+  el.textContent = `${r.negocios} negócios, ${r.velas} velas de ${r.periodo_ms / 1000} s e ` +
+    `${r.niveis_preco} preços até ${r.ate_utc} UTC em ${r.pasta}`;
+  el.title = r.arquivos.join(", ");
+  return r;
+}
+$("btn-exportar").onclick = exportarCsv;
 // r28: backtest de estratégia de fluxo na gravação carregada
 let bt_res = null;
 function usdt(micros) {
