@@ -9,6 +9,7 @@
 
 use serde_json::{json, Value};
 
+use crate::agressao::alertas::{Alertas, Regras};
 use crate::agressao::sessao::{LeituraSessao, NegocioSessao};
 use crate::connectors::binance_livro::{parse_preco_micros, parse_qtd_sats};
 use crate::replay_livro::ReplaySessao;
@@ -268,6 +269,46 @@ pub struct Corte {
 /// devolve `Err` com os motivos; nada é exibido a partir de dado inválido.
 pub fn leitura_agressao_pasta(pasta: &std::path::Path, corte: Corte,
                               max_rajadas: usize) -> Result<Value, String> {
+    let (fita, meta) = ler_pasta(pasta)?;
+    leitura_agressao_fita(&fita, &meta, corte, max_rajadas)
+}
+
+/// Igual a [`leitura_agressao_pasta`], com a fita já em memória.
+pub fn leitura_agressao_fita(fita: &[Value], meta: &Value, corte: Corte,
+                             max_rajadas: usize) -> Result<Value, String> {
+    let lida = percorrer(fita, meta, corte, None)?;
+    let mut out = lida.leitura.json(max_rajadas);
+    if let Value::Object(o) = &mut out {
+        o.insert("fonte".into(), lida.fonte);
+    }
+    Ok(out)
+}
+
+/// Alertas de fluxo (r30) de uma sessão gravada pela mesa, até o `corte`:
+/// os mesmos alertas que a mesa mostra, recalculados da fita com `regras`.
+/// Só leitura; alerta não é sinal de entrada.
+pub fn alertas_fluxo_pasta(pasta: &std::path::Path, corte: Corte, regras: Regras,
+                           max_alertas: usize) -> Result<Value, String> {
+    let (fita, meta) = ler_pasta(pasta)?;
+    alertas_fluxo_fita(&fita, &meta, corte, regras, max_alertas)
+}
+
+/// Igual a [`alertas_fluxo_pasta`], com a fita já em memória.
+pub fn alertas_fluxo_fita(fita: &[Value], meta: &Value, corte: Corte, regras: Regras,
+                          max_alertas: usize) -> Result<Value, String> {
+    let lida = percorrer(fita, meta, corte, Some(regras))?;
+    let mut out = lida.alertas.map(|a| a.json(max_alertas)).unwrap_or(Value::Null);
+    if let Value::Object(o) = &mut out {
+        o.insert("fonte".into(), lida.fonte);
+        if let Some((estado, confirmada, rotulo)) = lida.leitura.tendencia() {
+            o.insert("tendencia_no_fim".into(),
+                     json!({ "estado": estado, "confirmada": confirmada, "rotulo": rotulo }));
+        }
+    }
+    Ok(out)
+}
+
+fn ler_pasta(pasta: &std::path::Path) -> Result<(Vec<Value>, Value), String> {
     let arq_fita = pasta.join("fita-raw.jsonl");
     let arq_meta = pasta.join("captura.json");
     let texto = std::fs::read_to_string(&arq_fita)
@@ -279,12 +320,21 @@ pub fn leitura_agressao_pasta(pasta: &std::path::Path, corte: Corte,
         .filter(|l| !l.trim().is_empty())
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect();
-    leitura_agressao_fita(&fita, &meta, corte, max_rajadas)
+    Ok((fita, meta))
 }
 
-/// Igual a [`leitura_agressao_pasta`], com a fita já em memória.
-pub fn leitura_agressao_fita(fita: &[Value], meta: &Value, corte: Corte,
-                             max_rajadas: usize) -> Result<Value, String> {
+struct Lida {
+    leitura: LeituraSessao,
+    alertas: Option<Alertas>,
+    fonte: Value,
+}
+
+/// Percorre a fita com as regras da mesa: valida a gravação, reconstrói o
+/// livro na ordem das linhas, alimenta o relógio da leitura com o `E` do
+/// livro e registra cada negócio uma única vez com o livro do momento. Com
+/// `regras`, avalia os alertas depois de cada negócio, como a mesa faz.
+fn percorrer(fita: &[Value], meta: &Value, corte: Corte,
+             regras: Option<Regras>) -> Result<Lida, String> {
     let mut bloqueios = validar_sessao(fita, meta);
     let mut acc = AcumuladorNegocios::novo();
     let negocios: Vec<Option<LinhaNegocio>> = fita.iter().enumerate()
@@ -295,6 +345,7 @@ pub fn leitura_agressao_fita(fita: &[Value], meta: &Value, corte: Corte,
     }
     let mut replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE);
     let mut leitura = LeituraSessao::btc_spot("mesa");
+    let mut alertas = regras.map(Alertas::novo);
     let mut linhas = 0u64;
     let mut ultima_hora: Option<i64> = None;
     for (n, v) in fita.iter().enumerate() {
@@ -320,22 +371,23 @@ pub fn leitura_agressao_fita(fita: &[Value], meta: &Value, corte: Corte,
         }
         if let Some(neg) = &negocios[n] {
             if neg.conta {
-                leitura.registrar(&neg.para_sessao(), Some(&replay.livro));
+                let ns = neg.para_sessao();
+                leitura.registrar(&ns, Some(&replay.livro));
+                if let Some(a) = alertas.as_mut() {
+                    a.avaliar(&leitura, ns.recep_ms);
+                }
             }
         }
     }
-    let mut out = leitura.json(max_rajadas);
-    if let Value::Object(o) = &mut out {
-        o.insert("fonte".into(), json!({
-            "simbolo": meta.get("simbolo").and_then(|x| x.as_str()).unwrap_or("?"),
-            "origem": meta.get("fonte_dados").and_then(|x| x.as_str())
-                .unwrap_or("origem não registrada"),
-            "linhas_lidas": linhas,
-            "linhas_na_fita": fita.len(),
-            "ate_recepcao_ms": ultima_hora,
-        }));
-    }
-    Ok(out)
+    let fonte = json!({
+        "simbolo": meta.get("simbolo").and_then(|x| x.as_str()).unwrap_or("?"),
+        "origem": meta.get("fonte_dados").and_then(|x| x.as_str())
+            .unwrap_or("origem não registrada"),
+        "linhas_lidas": linhas,
+        "linhas_na_fita": fita.len(),
+        "ate_recepcao_ms": ultima_hora,
+    });
+    Ok(Lida { leitura, alertas, fonte })
 }
 
 impl LinhaNegocio {
@@ -350,5 +402,81 @@ impl LinhaNegocio {
             e_ms: self.e_ms,
             recep_ms: self.recep_ms,
         }
+    }
+}
+
+#[cfg(test)]
+mod testes_alertas {
+    use super::*;
+
+    fn snap(hora: i64, id: u64) -> Value {
+        json!({"tipo": "snapshot", "received_local_ms": hora, "last_update_id": id,
+               "bids": [["89999.99", "50.0"]], "asks": [["90000.00", "50.0"]]})
+    }
+
+    fn trade(t: i64, hora: i64, p: &str, q: &str, m: bool) -> Value {
+        json!({"tipo": "trade", "received_local_ms": hora,
+               "raw": {"e": "trade", "E": hora, "t": t, "p": p, "q": q, "T": hora, "m": m}})
+    }
+
+    fn meta(f: &[Value]) -> Value {
+        let conta = |t: &str| f.iter().filter(|v| v["tipo"] == t).count();
+        let horas: Vec<i64> = f.iter().filter_map(hora_linha).collect();
+        let (ini, fim) = (*horas.iter().min().unwrap(), *horas.iter().max().unwrap());
+        json!({"inicio_ms": ini, "fim_coleta_ms": fim, "duracao_ms": fim - ini,
+               "mensagens": conta("depth") + conta("trade") + conta("snapshot"),
+               "depths": conta("depth"), "trades": conta("trade"), "snapshots": conta("snapshot")})
+    }
+
+    /// Negócios pequenos, uma compra grande de 1,5 BTC e mais negócios
+    /// pequenos até a rajada resolver. Devolve a fita e a linha da grande.
+    fn fita() -> (Vec<Value>, usize, i64) {
+        let mut f = vec![snap(1_000_000, 1)];
+        let (mut t, mut h) = (1i64, 1_000_000i64);
+        for i in 0..300 {
+            h += 50;
+            let (p, m) = if i % 2 == 0 { ("90000.00", false) } else { ("89999.99", true) };
+            f.push(trade(t, h, p, "0.00001000", m));
+            t += 1;
+        }
+        h += 50;
+        let (linha, hora) = (f.len(), h);
+        f.push(trade(t, h, "90000.00", "1.50000000", false));
+        t += 1;
+        for _ in 0..200 {
+            h += 50;
+            f.push(trade(t, h, "89999.99", "0.00001000", true));
+            t += 1;
+        }
+        f.push(json!({"tipo": "fim_coleta", "received_local_ms": h + 1000}));
+        (f, linha, hora)
+    }
+
+    #[test]
+    fn rajada_grande_vira_um_alerta_depois_de_resolver() {
+        let (f, _, hora) = fita();
+        let r = alertas_fluxo_fita(&f, &meta(&f), Corte::default(), Regras::default(), 50).unwrap();
+        let grandes: Vec<&Value> = r["lista"].as_array().unwrap().iter()
+            .filter(|a| a["tipo"] != "tendencia").collect();
+        assert_eq!(grandes.len(), 1, "{r}");
+        let a = grandes[0];
+        assert_eq!(a["lado"], "compra");
+        assert_eq!(a["quantidade_sats"], 150_000_000);
+        assert!(a["recep_ms"].as_i64().unwrap() > hora, "{a}");
+        assert!(r["aviso"].as_str().unwrap().contains("não sinal de entrada"));
+        assert_eq!(r["fonte"]["linhas_lidas"], f.len() as u64);
+    }
+
+    #[test]
+    fn corte_nao_ve_o_futuro_e_regras_desligadas_calam() {
+        let (f, linha, _) = fita();
+        let c = Corte { ate_linha: Some(linha), ..Default::default() };
+        let r = alertas_fluxo_fita(&f, &meta(&f), c, Regras::default(), 50).unwrap();
+        assert!(r["lista"].as_array().unwrap().iter().all(|a| a["tipo"] == "tendencia"), "{r}");
+        let mudo = Regras { iniciativa_grande: false, absorcao_grande: false, absorcao_parede: false,
+                            varredura_grande: false, tendencia: false, intervalo_ms: 10_000 };
+        let r = alertas_fluxo_fita(&f, &meta(&f), Corte::default(), mudo, 50).unwrap();
+        assert_eq!(r["total"], 0, "{r}");
+        assert!(alertas_fluxo_fita(&[], &Value::Null, Corte::default(), Regras::default(), 5).is_err());
     }
 }
