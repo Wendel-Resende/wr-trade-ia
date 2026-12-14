@@ -158,7 +158,7 @@ function renderForca(m, tr) {
   const lin = (pts, cor, larg, tr2) => pts.length > 1
     ? `<polyline points='${pts.join(" ")}' fill='none' stroke='${cor}' stroke-width='${larg}'${tr2 ? ` stroke-dasharray='${tr2}'` : ""}/>` : "";
   if ($("chk-forca-saldo").checked) g += lin(linhas.s, "#d7e0ea", 1.4);
-  g += lin(linhas.mc, "#7ee2a8", 1.2, "5 3") + lin(linhas.mv, "#ff9b8f", 1.2, "5 3") + lin(linhas.ms, "#e5c07b", 1.4, "5 3");
+  g += lin(linhas.mc, COR.compra, 1.2, "5 3") + lin(linhas.mv, COR.venda, 1.2, "5 3") + lin(linhas.ms, "#e5c07b", 1.4, "5 3");
   s += `<g clip-path='url(#clip-fa)'>${g}</g>`;
   const ult = vis[vis.length - 1];
   const [uc, ud] = ladosVela(ult);

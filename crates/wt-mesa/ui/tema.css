@@ -3,23 +3,33 @@
        #313131, menu e barra #3D3D3D, título das janelas #333333 */
     --bg: #0f0f0f; --panel: #262626; --panel2: #191919; --line: #333333;
     --txt: #e8e8e8; --dim: #9c9c9c; --green: #3cc463; --red: #e5484d;
-    --amber: #e0a526; --blue: #4a9eff; --bid: #0c2238; --ask: #2c0f0f;
+    --amber: #e0a526; --blue: #4a9eff;
+    --bid: color-mix(in srgb, var(--compra) 18%, #000); --ask: color-mix(in srgb, var(--venda) 14%, #000);
     --menu: #3d3d3d; --titulo: #333333; --graf: #313131;
-    --buy: #3d8ff0; --sell: #e5484d; --buy-forte: #0063c6; --sell-forte: #c40000;
-    --buy-linha: #074c91; --sell-linha: #890303; --desc-linha: #626262; --ultimo: #ff8c00;
+    /* parte 1: compra, venda e último preço escolhidos pelo usuário em
+       Aparência (o JavaScript grava estas variáveis no :root); as antigas
+       derivam delas, para todas as ferramentas seguirem a escolha */
+    --compra: #4f9dff; --venda: #ff5d5d; --ultimo: #ffb347;
+    --compra-barra: rgba(79,157,255,0.45); --venda-barra: rgba(255,93,93,0.45);
+    --compra-fundo: rgba(79,157,255,0.14); --venda-fundo: rgba(255,93,93,0.14); --ultimo-fundo: rgba(255,179,71,0.18);
+    --buy: var(--compra); --sell: var(--venda);
+    --buy-forte: color-mix(in srgb, var(--compra) 70%, #000); --sell-forte: color-mix(in srgb, var(--venda) 70%, #000);
+    --buy-linha: color-mix(in srgb, var(--compra) 40%, #000); --sell-linha: color-mix(in srgb, var(--venda) 40%, #000);
+    --desc-linha: #626262;
     --fonte: "Segoe UI", Ubuntu, system-ui, sans-serif;
     --fonte-num: Consolas, "Cascadia Mono", "Ubuntu Mono", monospace;
   }
   body.tema-classico {
     --bg: #0a0e14; --panel: #10151d; --panel2: #0d1219; --line: #1d2733;
     --txt: #d7e0ea; --dim: #7a8699; --green: #2ecc71; --red: #e74c3c;
-    --amber: #d29922; --blue: #58a6ff; --bid: #16321f; --ask: #321616;
-    --menu: #10151d; --titulo: #141b25; --graf: #0d1219; --ultimo: #d29922;
+    --amber: #d29922; --blue: #58a6ff;
+    --menu: #10151d; --titulo: #141b25; --graf: #0d1219;
     --fonte: Consolas, "Cascadia Mono", "Segoe UI", monospace;
   }
-  body.agr-verde {
-    --buy: #2ecc71; --sell: #e74c3c; --buy-forte: #1e8449; --sell-forte: #b03a2e;
-    --buy-linha: #145a32; --sell-linha: #7b241c; --bid: #16321f; --ask: #321616;
+  /* tema WR (padrão, mockup aprovado): fundo e janelas mais escuros */
+  body.tema-wr {
+    --bg: #0b0d10; --panel: #101419; --panel2: #101419; --line: #232a32;
+    --txt: #dfe5ec; --dim: #8d97a3; --menu: #12161b; --titulo: #171c22; --graf: #101419;
   }
   * { box-sizing: border-box; margin: 0; }
   html, body { height: 100%; }
@@ -487,25 +497,24 @@
   body:not(.tema-classico) #sec-dom .dom-wrap { flex: 1; min-height: 0; }
   body:not(.tema-classico) table.dom th { position: sticky; top: 0; z-index: 2; background: var(--panel2); font-size: 12px; text-align: center; padding: 1px 4px; }
   body:not(.tema-classico) table.dom td { line-height: 15px; padding: 0 5px; border-bottom: 0; color: #fff; font-size: 12px; }
-  body:not(.tema-classico) table.dom td.bid { background: #0a3d77; }
-  body:not(.tema-classico) table.dom tr.acima td.bid { background: #0063c6; }
-  body:not(.tema-classico) table.dom td.ask { background: #770000; }
-  body:not(.tema-classico) table.dom tr.acima td.ask { background: #b40808; }
-  body:not(.tema-classico) table.dom td.bid span.b { background: #2f86ee; opacity: 1; top: 1px; bottom: 1px; }
-  body:not(.tema-classico) table.dom td.ask span.b { background: #ff2a2a; opacity: 1; top: 1px; bottom: 1px; }
+  body:not(.tema-classico) table.dom td.bid { background: color-mix(in srgb, var(--compra) 45%, #000); }
+  body:not(.tema-classico) table.dom tr.acima td.bid { background: var(--buy-forte); }
+  body:not(.tema-classico) table.dom td.ask { background: color-mix(in srgb, var(--venda) 45%, #000); }
+  body:not(.tema-classico) table.dom tr.acima td.ask { background: var(--sell-forte); }
+  body:not(.tema-classico) table.dom td.bid span.b { background: var(--compra); opacity: 1; top: 1px; bottom: 1px; }
+  body:not(.tema-classico) table.dom td.ask span.b { background: var(--venda); opacity: 1; top: 1px; bottom: 1px; }
   body:not(.tema-classico) table.dom td.ec, body:not(.tema-classico) table.dom td.ev { background: #1d1d1d; }
-  body:not(.tema-classico) table.dom td.ec span.b { background: #1f6fd0; opacity: .9; top: 1px; bottom: 1px; }
-  body:not(.tema-classico) table.dom td.ev span.b { background: #c41f1f; opacity: .9; top: 1px; bottom: 1px; }
+  body:not(.tema-classico) table.dom td.ec span.b { background: var(--buy-forte); opacity: .9; top: 1px; bottom: 1px; }
+  body:not(.tema-classico) table.dom td.ev span.b { background: var(--sell-forte); opacity: .9; top: 1px; bottom: 1px; }
   body:not(.tema-classico) table.dom td.preco { min-width: 76px; font-weight: 400; }
   body:not(.tema-classico) table.dom td.dest { background: var(--dom-dest, #e3c341); color: #111; }
   body:not(.tema-classico) table.dom td.nd { color: #777; }
-  .dom-boleta { display: none; flex: none; flex-wrap: wrap; gap: 3px 4px; align-items: center; padding: 3px 4px; font-size: 11px;
+  .dom-boleta { display: flex; flex: none; flex-wrap: wrap; gap: 3px 4px; align-items: center; padding: 3px 4px; font-size: 11px;
                 background: var(--titulo); border-top: 1px solid #2a2a2a; }
-  body:not(.tema-classico) .dom-boleta { display: flex; }
   .dom-boleta input { flex: none; width: 72px; height: 18px; padding: 0 4px; font-size: 11px; background: #1b1b1b; color: var(--txt); border: 1px solid #4a4a4a; }
   .dom-boleta button { height: 20px; padding: 0 8px; font-size: 11px; }
-  .dom-boleta .db-c { background: #0063c6 !important; border-color: #1a7ae0 !important; color: #fff; }
-  .dom-boleta .db-v { background: #c40000 !important; border-color: #e02020 !important; color: #fff; }
+  .dom-boleta .db-c { background: var(--buy-forte) !important; border-color: var(--compra) !important; color: #fff; }
+  .dom-boleta .db-v { background: var(--sell-forte) !important; border-color: var(--venda) !important; color: #fff; }
   .dom-boleta .db-sim { color: var(--amber); font-weight: 700; font-size: 10px; }
   .dom-boleta .db-pos { color: var(--dim); white-space: nowrap; }
   .dom-boleta .db-pos b { color: var(--txt); font-weight: 400; }
@@ -540,7 +549,7 @@
   .vp-p { width: 76px; text-align: right; color: #cfcfcf; flex: none; }
   .vp-b { flex: 1; display: flex; height: 11px; }
   .vp-b i { display: block; height: 100%; }
-  .vp-b i.c { background: #2f86ee; } .vp-b i.v { background: #d42a2a; } .vp-b i.u { background: #666; }
+  .vp-b i.c { background: var(--compra); } .vp-b i.v { background: var(--venda); } .vp-b i.u { background: #666; }
   .vp-q { width: 56px; text-align: right; color: #9a9a9a; flex: none; }
-  .vp-lin.ult .vp-p { background: #f0a020; color: #000; }
+  .vp-lin.ult .vp-p { background: var(--ultimo); color: #000; }
   .vp-lin.vwap .vp-q { color: #f0d020; }

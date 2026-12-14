@@ -266,10 +266,14 @@ function aplicarAparencia(redesenhar) {
   COR = corDe(APAR);
   const b = document.body;
   b.classList.toggle("tema-classico", APAR.tema === "classico");
-  b.classList.toggle("agr-verde", APAR.cores === "verde");
+  b.classList.toggle("tema-wr", APAR.tema === "wr");
+  // cores escolhidas pelo usuário: todas as ferramentas leem estas variáveis
+  const vars = varsCss(APAR.cores);
+  for (const k in vars) document.documentElement.style.setProperty(k, vars[k]);
   const f = $("fita"); if (f) f.classList.toggle("linha-inteira", APAR.fitaLinha);
   const set = (id, v) => { const el = $(id); if (el) { if (el.type === "checkbox") el.checked = v; else el.value = v; } };
-  set("sel-tema", APAR.tema); set("sel-cores", APAR.cores); set("sel-abas", APAR.abas);
+  set("sel-tema", APAR.tema); set("sel-abas", APAR.abas);
+  set("cor-compra", APAR.cores.compra); set("cor-venda", APAR.cores.venda); set("cor-ultimo", APAR.cores.ultimo);
   set("chk-fita-linha", APAR.fitaLinha); set("chk-agua", APAR.agua);
   if (redesenhar) { desenharTela(); renderVisiveis(); pedirRedesenho(); }
 }
@@ -280,10 +284,15 @@ function mudarAparencia(campo, valor) {
 }
 document.addEventListener("DOMContentLoaded", () => {
   aplicarAparencia(false);
-  for (const [id, campo] of [["sel-tema", "tema"], ["sel-cores", "cores"], ["sel-abas", "abas"]])
+  for (const [id, campo] of [["sel-tema", "tema"], ["sel-abas", "abas"]])
     $(id).addEventListener("change", (ev) => mudarAparencia(campo, ev.target.value));
   for (const [id, campo] of [["chk-fita-linha", "fitaLinha"], ["chk-agua", "agua"]])
     $(id).addEventListener("change", (ev) => mudarAparencia(campo, ev.target.checked));
+  for (const k of ["compra", "venda", "ultimo"])
+    $("cor-" + k).addEventListener("change", (ev) => mudarAparencia("cores", Object.assign({}, APAR.cores, { [k]: ev.target.value })));
+  for (const b of document.querySelectorAll("#mn-aparencia [data-par]"))
+    b.addEventListener("click", () => mudarAparencia("cores", Object.assign({}, PARES_PRONTOS[b.dataset.par], { ultimo: APAR.cores.ultimo })));
+  $("btn-cores-padrao").addEventListener("click", () => mudarAparencia("cores", Object.assign({}, CORES_PADRAO)));
   renderStatus(e_ultimo);
 });
 // janela solta e principal usam o mesmo armazenamento: a troca vale nas duas
