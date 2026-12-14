@@ -8,8 +8,11 @@
 //!   leitura:   market.candles, market.ticks, market.book, account.info,
 //!              killswitch.get, trade.status, orders.list, flow.aggression,
 //!              flow.alerts, flow.indicators, flow.sessions, desk.snapshot,
-//!              market.quotes, flow.tape
+//!              market.quotes, flow.tape, sim.status
 //!   operação:  trade.propose, trade.execute
+//!   simulador: sim.order (r61) — só deixa um pedido na fila da sessão; a
+//!              mesa decide (aprovação na tela ou "sozinho com limites",
+//!              modo e limites escolhidos só na tela). Nada sai da mesa.
 //!
 //! Regra de ouro: leitura irrestrita; execução sempre atrás de
 //! RiskDecision + aprovação humana NA TELA DA WR + kill switch + limites.
@@ -131,6 +134,24 @@ fn tools_list() -> Value {
                "required":["symbols"]})),
         tool("flow.sessions", "Sessões gravadas disponíveis para flow.aggression, flow.alerts, flow.indicators e desk.snapshot (só leitura)",
              json!({"type":"object","properties":{}})),
+        tool("sim.order", "Pedido ao SIMULADOR da mesa (nunca corretora, nunca conta): ordem, cancelamento de uma ordem que o agente pediu, ou zerar. O pedido entra na fila da sessão e a mesa decide: no modo aprovação (padrão) vira proposta e espera o clique do operador; no modo \"sozinho com limites\", ligado só na tela, vai ao simulador se passar nos limites (tamanho, posição, perda do dia, ordens por período, horário, ativos). O agente não liga o modo, não muda limites e não aprova. Informe sempre o motivo e os dados usados; acompanhe com sim.status. No replay, leia o fluxo só até o relógio da mesa (desk.snapshot ou sim.status: relogio_ms) para não olhar o futuro",
+             json!({"type":"object","properties":{
+                 "session":{"type":"string","description":"pasta da sessão aberta na mesa, dentro da raiz --sessoes"},
+                 "action":{"type":"string","enum":["order","cancel","flatten"],"description":"padrão order"},
+                 "symbol":{"type":"string","description":"ativo da sessão, ex.: BTCUSDT"},
+                 "side":{"type":"string","enum":["buy","sell"]},
+                 "qty":{"type":"integer","description":"quantidade × 1e8 (0,01 BTC = 1000000; na B3, contratos × 1e8)"},
+                 "type":{"type":"string","enum":["market","limit","stop"]},
+                 "price_micros":{"type":"integer","description":"preço × 1e6 (limite e stop)"},
+                 "order":{"type":"string","description":"ordem do simulador a cancelar (ex.: S3), só as pedidas pelo agente"},
+                 "reason":{"type":"string","description":"motivo da decisão, em texto (obrigatório, até 1000 caracteres); aparece na tela do operador"},
+                 "data":{"type":"object","description":"dados usados na decisão (até 4000 caracteres em JSON), ex.: saldo de agressão, rajadas, níveis"}},
+               "required":["session","symbol","reason"]})),
+        tool("sim.status", "Respostas da mesa aos pedidos do agente (só leitura): modo (aprovacao ou autonomo), motivo de desligamento, limites, perda do dia, ordens no período, posição e resultado simulados, ordens abertas e o registro de cada pedido com a decisão",
+             json!({"type":"object","properties":{
+                 "session":{"type":"string","description":"pasta da sessão aberta na mesa"},
+                 "request_id":{"type":"string","description":"opcional: só este pedido"}},
+               "required":["session"]})),
         tool("trade.execute", "Enviar intenção já aprovada pelo operador (kill switch, roteamento e limites checados no núcleo)",
              json!({"type":"object","properties":{"intent_id":{"type":"string"}},"required":["intent_id"]})),
     ]})
@@ -140,7 +161,8 @@ struct Server {
     store: GovernanceStore,
     connector: Mt5McpConnector,
     limits: ExecutionLimits,
-    /// Raiz das sessões gravadas da mesa (`--sessoes`). Só leitura.
+    /// Raiz das sessões gravadas da mesa (`--sessoes`). Só leitura, fora a
+    /// fila de pedidos do simulador (`agente-pedidos.jsonl`, r61).
     sessoes: std::path::PathBuf,
 }
 
@@ -328,6 +350,138 @@ fn desk_snapshot(raiz: &std::path::Path, args: &Value) -> Value {
     })
 }
 
+// ---- r61: pedidos ao simulador da mesa (fila da sessão) ----
+
+const FILA_AGENTE: &str = "agente-pedidos.jsonl";
+const RESPOSTA_AGENTE: &str = "agente-ordens.json";
+const FILA_MAX: u64 = 5 * 1024 * 1024;
+static PEDIDO_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn agora_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// Monta a linha do pedido (campos da mesa) a partir dos argumentos.
+fn pedido_sim(args: &Value, id: &str, agora: i64) -> Result<Value, String> {
+    let acao = match args["action"].as_str().unwrap_or("order") {
+        "order" => "ordem",
+        "cancel" => "cancelar",
+        "flatten" => "zerar",
+        a => return Err(format!("action inválida: {a} (order, cancel ou flatten)")),
+    };
+    let simbolo = args["symbol"].as_str().unwrap_or("").trim().to_uppercase();
+    if simbolo.is_empty() || simbolo.len() > 20 || !simbolo.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("symbol inválido".into());
+    }
+    let razao = args["reason"].as_str().unwrap_or("").trim();
+    if razao.is_empty() {
+        return Err("reason é obrigatório: diga o motivo do pedido".into());
+    }
+    if razao.chars().count() > 1000 {
+        return Err("reason passa de 1000 caracteres".into());
+    }
+    let dados = match &args["data"] {
+        Value::Null => json!({}),
+        v @ Value::Object(_) if v.to_string().len() <= 4000 => v.clone(),
+        Value::Object(_) => return Err("data passa de 4000 caracteres".into()),
+        _ => return Err("data deve ser um objeto".into()),
+    };
+    let mut v = json!({"v": 1, "id": id, "acao": acao, "simbolo": simbolo, "razao": razao,
+                       "dados": dados, "enviado_ms": agora});
+    match acao {
+        "ordem" => {
+            v["lado"] = json!(match args["side"].as_str() {
+                Some("buy") => "compra",
+                Some("sell") => "venda",
+                _ => return Err("side deve ser buy ou sell".into()),
+            });
+            let q = args["qty"].as_i64().filter(|q| *q > 0).ok_or("qty deve ser inteiro maior que zero (× 1e8)")?;
+            v["qtd_sats"] = json!(q);
+            let tipo = match args["type"].as_str() {
+                Some("market") => "mercado",
+                Some("limit") => "limite",
+                Some("stop") => "stop",
+                _ => return Err("type deve ser market, limit ou stop".into()),
+            };
+            v["tipo"] = json!(tipo);
+            if tipo != "mercado" {
+                let p = args["price_micros"].as_i64().filter(|p| *p > 0)
+                    .ok_or("price_micros é obrigatório para limit e stop")?;
+                v["preco_micros"] = json!(p);
+            }
+        }
+        "cancelar" => {
+            let o = args["order"].as_str().unwrap_or("");
+            if o.is_empty() || o.len() > 32 || !o.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return Err("order inválida (ex.: S3)".into());
+            }
+            v["ordem"] = json!(o);
+        }
+        _ => {}
+    }
+    Ok(v)
+}
+
+fn sim_order(raiz: &std::path::Path, args: &Value) -> Value {
+    let pasta = match pasta_sessao(raiz, args["session"].as_str().unwrap_or("")) {
+        Ok(p) => p,
+        Err(e) => return json!({ "error": e }),
+    };
+    if !pasta.join(RESPOSTA_AGENTE).is_file() {
+        return json!({ "error": "a mesa não está com esta sessão aberta (abra a sessão na mesa)" });
+    }
+    let agora = agora_ms();
+    let id = format!("ag-{agora}-{}", PEDIDO_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let pedido = match pedido_sim(args, &id, agora) {
+        Ok(v) => v,
+        Err(e) => return json!({ "error": e }),
+    };
+    let arq = pasta.join(FILA_AGENTE);
+    match std::fs::symlink_metadata(&arq) {
+        Ok(m) if !m.is_file() => return json!({ "error": "fila de pedidos inválida" }),
+        Ok(m) if m.len() > FILA_MAX => return json!({ "error": "fila de pedidos cheia (5 MB); a mesa precisa de uma sessão nova" }),
+        _ => {}
+    }
+    let linha = format!("{}\n", pedido);
+    let r = std::fs::OpenOptions::new().create(true).append(true).open(&arq)
+        .and_then(|mut f| f.write_all(linha.as_bytes()));
+    if let Err(e) = r {
+        return json!({ "error": format!("não gravou o pedido: {e}") });
+    }
+    json!({
+        "queued": true,
+        "request_id": id,
+        "nota": "Pedido na fila do SIMULADOR da mesa. A mesa decide em até um segundo: no modo aprovação ele espera o operador; no modo sozinho com limites vai ao simulador se passar nos limites. Acompanhe com sim.status. Nada sai para corretora.",
+    })
+}
+
+fn sim_status(raiz: &std::path::Path, args: &Value) -> Value {
+    let pasta = match pasta_sessao(raiz, args["session"].as_str().unwrap_or("")) {
+        Ok(p) => p,
+        Err(e) => return json!({ "error": e }),
+    };
+    let arq = pasta.join(RESPOSTA_AGENTE);
+    match std::fs::symlink_metadata(&arq) {
+        Err(_) => return json!({ "error": "a mesa não está com esta sessão aberta (abra a sessão na mesa)" }),
+        Ok(m) if !m.is_file() || m.len() > 2 * RETRATO_MAX => return json!({ "error": "resposta da mesa inválida" }),
+        Ok(_) => {}
+    }
+    let mut v: Value = match std::fs::read_to_string(&arq).ok().and_then(|t| serde_json::from_str(&t).ok()) {
+        Some(v @ Value::Object(_)) => v,
+        _ => return json!({ "error": "resposta da mesa ilegível" }),
+    };
+    if let Some(id) = args["request_id"].as_str() {
+        let r: Vec<Value> = v["registro"].as_array().map(|a| a.iter()
+            .filter(|x| x["pedido"] == id).cloned().collect()).unwrap_or_default();
+        if r.is_empty() {
+            v["nota_pedido"] = json!("pedido ainda não lido pela mesa (ou já saiu do registro)");
+        }
+        v["registro"] = json!(r);
+    }
+    v
+}
+
 /// Regras de alerta: padrão da mesa, trocando só os campos informados.
 fn regras_alerta(v: &Value) -> Result<RegrasAlerta, String> {
     let mut r = RegrasAlerta::default();
@@ -466,6 +620,8 @@ impl Server {
             "flow.alerts" => flow_alerts(&self.sessoes, &args),
             "flow.indicators" => flow_indicators(&self.sessoes, &args),
             "desk.snapshot" => desk_snapshot(&self.sessoes, &args),
+            "sim.order" => sim_order(&self.sessoes, &args),
+            "sim.status" => sim_status(&self.sessoes, &args),
             "flow.tape" => flow_tape(&self.sessoes, &args),
             "market.quotes" => market_quotes(wt_core::cotacoes::BINANCE_API, &args).await,
             "flow.sessions" => match listar_sessoes(&self.sessoes) {
@@ -591,6 +747,50 @@ mod testes {
         assert!(nomes.contains(&"desk.snapshot"));
         assert!(nomes.contains(&"market.quotes"));
         assert!(nomes.contains(&"flow.tape"));
+        assert!(nomes.contains(&"sim.order") && nomes.contains(&"sim.status"));
+    }
+
+    #[test]
+    fn pedido_ao_simulador_vai_para_a_fila_da_sessao() {
+        let r = std::env::temp_dir().join(format!("wt-mcp-sim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&r);
+        std::fs::create_dir_all(r.join("s1")).unwrap();
+        let base = json!({"session": "s1", "symbol": "btcusdt", "side": "buy", "qty": 1_000_000,
+                          "type": "limit", "price_micros": 90_000_000_000i64, "reason": "saldo comprador",
+                          "data": {"saldo": 3}});
+        // mesa fechada: nada entra
+        assert!(sim_order(&r, &base)["error"].as_str().unwrap().contains("abra a sessão"));
+        std::fs::write(r.join("s1").join(RESPOSTA_AGENTE),
+                       r#"{"modo":"aprovacao","registro":[{"pedido":"x","decisao":"ok"}]}"#).unwrap();
+        let ok = sim_order(&r, &base);
+        assert_eq!(ok["queued"], true, "{ok}");
+        let id = ok["request_id"].as_str().unwrap().to_string();
+        let fila = std::fs::read_to_string(r.join("s1").join(FILA_AGENTE)).unwrap();
+        let l: Value = serde_json::from_str(fila.lines().next().unwrap()).unwrap();
+        assert_eq!(l["id"], id.as_str());
+        assert_eq!(l["acao"], "ordem");
+        assert_eq!(l["simbolo"], "BTCUSDT");
+        assert_eq!(l["lado"], "compra");
+        assert_eq!(l["tipo"], "limite");
+        assert_eq!(l["razao"], "saldo comprador");
+        // validação: sem motivo, preço faltando, ação desconhecida, fora da raiz
+        let sem = |k: &str| { let mut a = base.clone(); a.as_object_mut().unwrap().remove(k); sim_order(&r, &a) };
+        assert!(sem("reason")["error"].as_str().unwrap().contains("reason"));
+        assert!(sem("price_micros")["error"].as_str().unwrap().contains("price_micros"));
+        let mut a = base.clone(); a["action"] = json!("approve");
+        assert!(sim_order(&r, &a)["error"].as_str().unwrap().contains("action"));
+        let mut a = base.clone(); a["session"] = json!("../s1");
+        assert!(sim_order(&r, &a)["error"].is_string());
+        let mut a = base.clone(); a["action"] = json!("cancel"); a["order"] = json!("S3");
+        let c = sim_order(&r, &a);
+        assert_eq!(c["queued"], true);
+        assert_eq!(std::fs::read_to_string(r.join("s1").join(FILA_AGENTE)).unwrap().lines().count(), 2);
+        // status lê a resposta da mesa e filtra pelo pedido
+        let st = sim_status(&r, &json!({"session": "s1", "request_id": "x"}));
+        assert_eq!(st["registro"].as_array().unwrap().len(), 1);
+        let st = sim_status(&r, &json!({"session": "s1", "request_id": "y"}));
+        assert!(st["nota_pedido"].is_string());
+        let _ = std::fs::remove_dir_all(&r);
     }
 
     #[tokio::test]

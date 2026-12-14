@@ -235,6 +235,20 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
   (níveis, desenhos, pivot, coloração, alertas de preço).
 - **Detalhe:** `docs/CONECTAR-IA-LOCAL.md`.
 
+### Agente de IA no simulador (r61)
+- **Onde:** Ferramentas › **Agente de IA (simulado)**.
+- **Testar:**
+  1. Abra uma sessão no replay e dê play.
+  2. Com a IA ligada pelo MCP, peça uma ordem com `sim.order`: ela aparece
+     nas Ordens simuladas marcada **IA**, esperando sua aprovação.
+  3. Ajuste os limites, clique **aplicar limites** e marque
+     **sozinho com limites** (confirme). Peça de novo: a ordem vai direto ao
+     simulador e aparece no registro com o motivo.
+  4. Peça uma ordem maior que o limite: fica recusada no registro.
+  5. Clique **parada geral**: o modo volta para aprovação e as ordens abertas
+     são canceladas.
+- **Detalhe:** `docs/AGENTE-SIMULADOR.md`.
+
 ## 4. Testes automáticos
 
 ```powershell

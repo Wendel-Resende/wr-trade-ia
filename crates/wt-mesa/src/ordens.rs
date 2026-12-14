@@ -153,6 +153,8 @@ struct Proposta {
     estado: Estado,
     motivo: Option<String>,
     broker_id: Option<String>,
+    /// r61: pedido do agente de IA (id do pedido, motivo informado).
+    agente: Option<(String, String)>,
 }
 
 pub struct OrdensSim {
@@ -373,8 +375,71 @@ impl OrdensSim {
             estado: Estado::Proposta,
             motivo: None,
             broker_id: None,
+            agente: None,
         });
         Ok(self.seq)
+    }
+
+    /// r61: proposta vinda do agente (mesmas regras da tela), marcada com
+    /// o pedido e o motivo que ele informou.
+    pub fn propor_de(&mut self, p: &Pedido, agente: Option<(String, String)>) -> Result<u64, String> {
+        let id = self.propor(p)?;
+        if let Some(x) = self.propostas.iter_mut().find(|x| x.id == id) {
+            x.agente = agente;
+        }
+        Ok(id)
+    }
+
+    pub fn propor_zerar_de(&mut self, agente: Option<(String, String)>) -> Result<u64, String> {
+        let id = self.propor_zerar()?;
+        if let Some(x) = self.propostas.iter_mut().find(|x| x.id == id) {
+            x.agente = agente;
+        }
+        Ok(id)
+    }
+
+    /// r61: a ordem do simulador nasceu de um pedido do agente?
+    pub fn ordem_do_agente(&self, broker_id: &str) -> bool {
+        self.propostas.iter().any(|p| p.agente.is_some() && p.broker_id.as_deref() == Some(broker_id))
+    }
+
+    /// r61: confere um pedido contra limites dados (os do agente), além
+    /// dos limites da mesa (que valem de novo na aprovação).
+    pub fn cabe(&self, p: &Pedido, max_ordem: i64, max_posicao: i64) -> Result<(), String> {
+        let lado = lado_de(&p.lado)?;
+        if p.qtd_sats > max_ordem {
+            return Err(format!("quantidade acima do limite por ordem do agente ({} {})", fmt_qtd(max_ordem), self.base));
+        }
+        let (alta, baixa) = self.exposicao_com(lado, p.qtd_sats);
+        if alta.abs() > max_posicao || baixa.abs() > max_posicao {
+            return Err(format!("passaria da posição máxima do agente ({} {}), contando as ordens abertas",
+                               fmt_qtd(max_posicao), self.base));
+        }
+        Ok(())
+    }
+
+    /// r61: resultado total (realizado + aberto, sem custos) em micros.
+    pub fn resultado_total_micros(&self) -> i64 {
+        agora(self.broker.equity_micros()).unwrap_or(SALDO_INICIAL) - SALDO_INICIAL
+    }
+
+    /// r61: estado de uma proposta e a ordem do simulador, se houver.
+    pub fn estado_proposta(&self, id: u64) -> Option<(String, Option<String>)> {
+        self.propostas.iter().find(|p| p.id == id)
+            .map(|p| (p.estado.nome().to_string(), p.broker_id.clone()))
+    }
+
+    /// r61: parada geral: recusa as propostas do agente que esperam.
+    pub fn recusar_do_agente(&mut self) -> u32 {
+        let mut n = 0;
+        for p in self.propostas.iter_mut() {
+            if p.agente.is_some() && p.estado == Estado::Proposta {
+                p.estado = Estado::Recusada;
+                p.motivo = Some("parada geral".into());
+                n += 1;
+            }
+        }
+        n
     }
 
     fn pendente(&mut self, id: u64) -> Result<&mut Proposta, String> {
@@ -467,6 +532,7 @@ impl OrdensSim {
             "aguardando": p.estado == Estado::Proposta,
             "motivo": p.motivo,
             "ordem": p.broker_id,
+            "agente": p.agente.as_ref().map(|(id, razao)| json!({"pedido": id, "razao": razao})),
         })).collect();
         let mut ordens = self.ordens();
         ordens.sort_by_key(|o| std::cmp::Reverse(o.broker_id.as_deref()
