@@ -41,6 +41,16 @@ gráficos, indicadores, ações e opções, ProfitDLL) vão usar a mesma base.
   ferramenta, sem framework.
 - **Ordem das partes:** 1 base → 2 fluxo → 3 gráficos e desenhos →
   4 indicadores → 5 ações e opções. A ProfitDLL fica para o final.
+- **Cores de compra e venda à escolha do usuário.** Azul e vermelho são só
+  o padrão. Em **Aparência** o usuário escolhe a cor de compra, de venda e
+  do último preço (seletor de cor livre, além dos pares prontos que já
+  existem: azul e vermelho, verde e vermelho). A escolha vale para tudo:
+  texto e barras do DOM, livro, fita, volume por preço, candles, saldo,
+  alertas e janelas soltas, porque todas leem as mesmas variáveis
+  (`--compra`, `--venda`, `--ultimo`). Os tons das barras e fundos são
+  derivados da cor escolhida (transparência), sem segunda escolha. A
+  escolha é global (não por desktop) e fica em `wt-mesa.aparencia`; cor
+  inválida volta ao padrão. Os botões da boleta seguem as mesmas cores.
 - **Desktops guardam sozinhos.** Qualquer mudança (mover ou redimensionar
   janela, juntar abas, trocar período, indicadores, opções da ⚙) fica no
   desktop na hora e volta igual na próxima abertura. "Salvar como…" cria
@@ -199,14 +209,16 @@ salvas em `wt-mesa.<id>.*`) e ao ativo da janela. O cabeçalho (nome, ativo,
 - `cargo test` e os testes Python existentes continuam passando sem
   mudança (nada no Rust muda).
 - `node --test crates/wt-mesa/ui/testes/`: testes das funções puras
-  (formatos; migração de desktops antigos → novos sem perder janela; todo id
+  (formatos; validação das cores escolhidas e derivação dos tons;
+  migração de desktops antigos → novos sem perder janela; todo id
   do catálogo tem módulo; contrato completo em cada módulo). O Node 24 já
   está instalado; nenhum pacote é baixado.
 - **Conferência visual** a cada passo: abrir a mesa no replay
   (`data\binance\livro-backtest`), print do desktop Day Trade e de cada
   ferramenta redesenhada, comparando com o mockup aprovado.
 - **Lista de funções que não podem sumir** (anti-objetivos), conferida à mão
-  no fim: soltar e prender janela, juntar abas, salvar, trocar e voltar
+  no fim: trocar a cor de compra e de venda (ex.: verde e roxo) e ver a
+  mudança em todas as ferramentas e numa janela solta; soltar e prender janela, juntar abas, salvar, trocar e voltar
   desktop, centralizar DOM, filtro da fita, desenhos, alertas de preço,
   exportar CSV, agente, backtest, ao vivo da Binance.
 - Os números mostrados não mudam: os totais da fita, do saldo e do perfil
