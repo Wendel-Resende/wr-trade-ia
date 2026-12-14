@@ -4,6 +4,8 @@
 
 A tela de demonstração mostra os cálculos do Rust em instantes passados do replay. Ela não acessa a bolsa, a DLL, a conta ou o executor. O painel instalado de governança permanece separado, inclusive a estimativa que ele faz a partir das velas.
 
+Tipos de agressão (iniciativa, absorvida, varredura) e sinal de tendência sobre este motor: [Leitura de agressão](LEITURA-AGRESSAO.md).
+
 ## Reproduzir
 
 Na raiz do projeto, com Rust, Python 3 e dependências já disponíveis, execute em PowerShell.

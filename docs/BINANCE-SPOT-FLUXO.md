@@ -61,7 +61,7 @@ Get-Content -Encoding utf8 <fita.jsonl> | .\target\debug\wt_flow.exe
 | Campo | Decisão |
 |---|---|
 | Preço | string decimal lida com exatidão inteira em milionésimos de USDT. A Binance manda 8 casas com zeros à direita; zeros além do tick são tolerados, precisão real além de milionésimos vai para quarentena. Tick do BTCUSDT: 0,01 USDT = 10 000 micros. |
-| Quantidade | satoshi (1 BTC = 100 000 000 satoshi), unidade explícita e exata para até 8 casas. Fração de BTC **não** é contrato. Limite do motor: `u32` satoshi ≈ 42,95 BTC por negócio. |
+| Quantidade | satoshi (1 BTC = 100 000 000 satoshi), unidade explícita e exata para até 8 casas. Fração de BTC **não** é contrato. O motor guarda em `u64` desde a r22b (antes era `u32`, que cortava negócios acima de ≈ 42,95 BTC); acima de 21 milhões de BTC o negócio é inválido. |
 | Agressor | marca `m` ("is the buyer the market maker?"): `m=true` → comprador é maker → agressor `sell`; `m=false` → comprador é taker → agressor `buy`; ausente → `unknown` (entra no volume, fora do saldo). **Nunca** inferido do preço ou da cor da vela. Campo `M` é "Ignore" na documentação da própria Binance e é descartado. |
 | Horários | `time_ms` = `T` (execução, UTC ms), `received_ms` = `E` (evento na Binance), `received_local_ms` (relógio local na recepção) formam a trilha de auditoria; os três ficam distintos no relatório de normalização. `E - T` é a diferença entre hora do evento e hora da execução na Binance, **não** é atraso de rede. `recepção local - E` é referência de recepção: o relógio local não é verificado por NTP e o valor não é, por si, causa comprovada de atraso nem de descalibração. |
 | Identificação e sequência | `trade_id`/`seq` = ID próprio do negócio (`t`). A Binance **não** publica garantia de sequência sem lacunas; saltos de `t` são listados no relatório e travam o replay no ponto exato. Nada é renumerado; duplicata idêntica passa adiante e o motor conta sem somar volume. |
@@ -205,8 +205,9 @@ WIN/WDO anterior revalidado (2 163 negócios e 146 quadros por ativo);
 1. O canal ao vivo não tem histórico: queda de conexão deixa lacuna real na
    gravação, registrada em `captura.json` (`quedas`). A lacuna de IDs trava o
    replay no ponto exato; a recuperação é recapturar, não reconstruir por fora.
-2. Quantidade limitada a `u32` satoshi (≈ 42,95 BTC por negócio); acima disso
-   o negócio vai para quarentena com motivo, em vez de estourar em silêncio.
+2. Quantidade em `u64` satoshi. Só vai para quarentena acima do teto de
+   sanidade (21 milhões de BTC, a oferta total). Até a r22 o limite era `u32`
+   (≈ 42,95 BTC) e cortava a fita nesses negócios; o dia 2026-12-12 teve dois.
 3. O relógio local não é NTP-verificado; `received_local_ms` é referência de
    recepção, nunca hora do negócio.
 4. Sem livro de ofertas, sem vela, sem dashboard nesta etapa. Sem validação
