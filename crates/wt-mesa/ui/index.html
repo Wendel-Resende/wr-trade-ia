@@ -52,6 +52,13 @@
   table.dom td.pos { color: var(--green); } table.dom td.neg { color: var(--red); }
   table.dom td.nd { color: var(--dim); }
   table.dom td.mk { text-align: left; }
+  /* r60: Super DOM — centralização, colunas e destaque por lote */
+  table.dom td.dest { background: var(--dom-dest, #e3c341); }
+  table.dom td.dest span.v, table.dom td.dest { color: #111; font-weight: 700; }
+  .dom-op input[type=number] { width: 56px; }
+  .dom-op input[type=color] { width: 26px; height: 18px; padding: 0; border: 0; background: none; vertical-align: middle; }
+  .dom-fora { color: var(--amber); }
+  .dom-colunas { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; padding: 4px 0; color: var(--dim); }
   /* r33: ordens SIMULADAS no DOM (aprovação na tela; nada sai daqui) */
   table.dom.clicavel td.bid, table.dom.clicavel td.ask { cursor: pointer; }
   table.dom.clicavel td.bid:hover { outline: 1px solid var(--green); }
@@ -747,17 +754,25 @@
         <option value="1">0,01</option><option value="10">0,10</option>
         <option value="100" selected>1,00</option><option value="1000">10,00</option>
       </select> <span class="u-cot">USDT</span> · <span id="dom-resumo">—</span></div>
-    <div class="dom-wrap"><table class="dom">
-      <thead><tr>
-        <th title="repouso de compra agora menos há 10 s; vazio = desconhecido">Δ compra 10 s</th>
-        <th>repouso compra</th>
-        <th title="venda agressora nos últimos 60 s (agride as compras)">venda agrediu 60 s</th>
-        <th class="txt">preço</th>
-        <th title="compra agressora nos últimos 60 s (agride as vendas)">compra agrediu 60 s</th>
-        <th>repouso venda</th>
-        <th title="repouso de venda agora menos há 10 s; vazio = desconhecido">Δ venda 10 s</th>
-        <th class="txt" title="rajadas resolvidas nos últimos 60 s nesta faixa">rajadas 60 s</th>
-      </tr></thead>
+    <div class="chip dom-op">centralizar
+      <select id="sel-dom-centro" title="como a escada acompanha o preço">
+        <option value="sempre">sempre</option><option value="nunca">nunca</option><option value="cada">a cada</option>
+      </select>
+      <span id="dom-seg-box"><input id="inp-dom-seg" type="number" min="1" max="600" step="1" value="5" /> s</span>
+      <button id="btn-dom-centralizar" title="leva a escada ao preço atual (a roda do mouse rola a escada quando não é &quot;sempre&quot;)">centralizar</button>
+      <span id="dom-fora" class="dom-fora"></span>
+      · destaque lote <select id="sel-dom-regra" title="regra do destaque">
+        <option value="maior_igual">maior/igual a</option><option value="maior">maior que</option>
+        <option value="igual">igual a</option><option value="menor_igual">menor/igual a</option><option value="menor">menor que</option>
+        <option value="desligado">desligado</option>
+      </select>
+      <input id="inp-dom-lote" type="number" min="0" step="any" value="10" /> <span class="u-base">BTC</span>
+      <input id="inp-dom-cor" type="color" value="#e3c341" title="cor do destaque" />
+      <label title="destaca também as colunas de agressão (60 s)"><input type="checkbox" id="chk-dom-dest-exec" /> agressão</label>
+      · <button id="btn-dom-colunas" title="escolher as colunas do Super DOM">colunas</button></div>
+    <div id="dom-colunas" class="dom-colunas" hidden></div>
+    <div class="dom-wrap" id="dom-wrap"><table class="dom">
+      <thead><tr id="dom-cab"></tr></thead>
       <tbody id="dom-corpo"></tbody>
     </table></div>
     <div class="ag-nota">Escada do que o livro e a fita já mostraram até o instante exibido. ▲▼ iniciativa, ○ absorvida (◎ com parede no livro), ◆ varredura; verde = compra agressora, vermelho = venda agressora. Absorção é hipótese. Não é previsão nem recomendação.</div>
@@ -1362,10 +1377,105 @@ function domMarcas(m) {
   }
   return s.join(" ");
 }
+// ---- r60: Super DOM — colunas escolhidas, destaque por lote, centralização ----
+const DOM_COLS = [
+  { k: "d_compra", nome: "Δ compra 10 s", tit: "repouso de compra agora menos há 10 s; vazio = desconhecido" },
+  { k: "rep_compra", nome: "repouso compra" },
+  { k: "exec_venda", nome: "venda agrediu 60 s", tit: "venda agressora nos últimos 60 s (agride as compras)" },
+  { k: "preco", nome: "preço", fixa: true },
+  { k: "exec_compra", nome: "compra agrediu 60 s", tit: "compra agressora nos últimos 60 s (agride as vendas)" },
+  { k: "rep_venda", nome: "repouso venda" },
+  { k: "d_venda", nome: "Δ venda 10 s", tit: "repouso de venda agora menos há 10 s; vazio = desconhecido" },
+  { k: "marcas", nome: "rajadas 60 s", tit: "rajadas resolvidas nos últimos 60 s nesta faixa" },
+];
+function domOpPadrao() {
+  return { centro: "sempre", segundos: 5, colunas: Object.fromEntries(DOM_COLS.map(c => [c.k, true])),
+    destaque: { regra: "maior_igual", lote: 10, cor: "#e3c341", agressao: false } };
+}
+function lerDomOp() {
+  const p = domOpPadrao();
+  const o = lerJson("wt-mesa.dom-opcoes", null);
+  if (!o || typeof o !== "object") return p;
+  if (["sempre", "nunca", "cada"].includes(o.centro)) p.centro = o.centro;
+  const sg = Math.round(Number(o.segundos));
+  if (sg >= 1 && sg <= 600) p.segundos = sg;
+  for (const c of DOM_COLS) if (!c.fixa && o.colunas && typeof o.colunas[c.k] === "boolean") p.colunas[c.k] = o.colunas[c.k];
+  const d = o.destaque || {};
+  if (["maior_igual", "maior", "igual", "menor_igual", "menor", "desligado"].includes(d.regra)) p.destaque.regra = d.regra;
+  if (Number.isFinite(Number(d.lote)) && Number(d.lote) >= 0) p.destaque.lote = Number(d.lote);
+  if (/^#[0-9a-fA-F]{6}$/.test(d.cor || "")) p.destaque.cor = d.cor;
+  p.destaque.agressao = d.agressao === true;
+  return p;
+}
+let DOM_OP = lerDomOp();
+const domColsVisiveis = () => DOM_COLS.filter(c => c.fixa || DOM_OP.colunas[c.k]);
+// regra de lote sobre a quantidade em sats; lote em unidades do ativo
+function passaLoteDom(q, dest) {
+  if (q === null || q === undefined || !dest || dest.regra === "desligado") return false;
+  const l = Math.round(Number(dest.lote) * 1e8);
+  if (!Number.isFinite(l)) return false;
+  if (q === 0 && dest.regra !== "igual" && l > 0 && dest.regra.startsWith("menor")) return false;
+  switch (dest.regra) {
+    case "maior_igual": return q > 0 && q >= l;
+    case "maior": return q > l;
+    case "igual": return q === l;
+    case "menor_igual": return q <= l;
+    case "menor": return q < l;
+  }
+  return false;
+}
+function domCabecalho() {
+  const cab = $("dom-cab");
+  if (!cab) return;
+  cab.innerHTML = domColsVisiveis().map(c =>
+    `<th${c.k === "preco" || c.k === "marcas" ? " class='txt'" : ""}${c.tit ? ` title='${esc(c.tit)}'` : ""}>${esc(c.nome)}</th>`).join("");
+}
+function desenharDomColunas() {
+  const box = $("dom-colunas");
+  if (!box) return;
+  box.innerHTML = DOM_COLS.filter(c => !c.fixa).map(c =>
+    `<label><input type="checkbox" data-col="${c.k}"${DOM_OP.colunas[c.k] ? " checked" : ""} /> ${esc(c.nome)}</label>`).join("");
+}
+function guardarDomOp() { guardarJson("wt-mesa.dom-opcoes", DOM_OP); }
+function domOpDaTela() {
+  DOM_OP.centro = $("sel-dom-centro").value;
+  const sg = Math.round(Number($("inp-dom-seg").value));
+  if (sg >= 1 && sg <= 600) DOM_OP.segundos = sg;
+  DOM_OP.destaque.regra = $("sel-dom-regra").value;
+  const l = Number($("inp-dom-lote").value);
+  if (Number.isFinite(l) && l >= 0) DOM_OP.destaque.lote = l;
+  DOM_OP.destaque.cor = $("inp-dom-cor").value;
+  DOM_OP.destaque.agressao = $("chk-dom-dest-exec").checked;
+}
+function domOpParaTela() {
+  $("sel-dom-centro").value = DOM_OP.centro;
+  $("inp-dom-seg").value = String(DOM_OP.segundos);
+  $("dom-seg-box").style.display = DOM_OP.centro === "cada" ? "" : "none";
+  $("sel-dom-regra").value = DOM_OP.destaque.regra;
+  $("inp-dom-lote").value = String(DOM_OP.destaque.lote);
+  $("inp-dom-cor").value = DOM_OP.destaque.cor;
+  $("chk-dom-dest-exec").checked = DOM_OP.destaque.agressao;
+}
+async function aplicarCentroDom(acao, linhas) {
+  const args = { modo: DOM_OP.centro, segundos: DOM_OP.segundos };
+  if (acao) { args.acao = acao; args.linhas = linhas || 0; }
+  try { await invoke("mesa_dom_centro", args); } catch (err) { /* sem mesa ainda */ }
+}
+function retratoSuperDom() {
+  return { centralizar: DOM_OP.centro, segundos: DOM_OP.centro === "cada" ? DOM_OP.segundos : null,
+    colunas: domColsVisiveis().map(c => c.k), destaque: clonar(DOM_OP.destaque) };
+}
 function renderDom(d) {
   const corpo = $("dom-corpo");
+  const cols = domColsVisiveis();
+  const fora = $("dom-fora");
+  if (fora) {
+    const pa = d && d.centralizar ? d.centralizar.preco_atual : "dentro";
+    fora.textContent = pa === "acima" ? "↑ preço acima da escada" : pa === "abaixo" ? "↓ preço abaixo da escada" : "";
+  }
+  corpo.parentNode.style.setProperty("--dom-dest", DOM_OP.destaque.cor);
   if (!d || !d.linhas || !d.linhas.length) {
-    corpo.innerHTML = "<tr><td colspan='8' class='nd'>sem livro nem negócios ainda</td></tr>";
+    corpo.innerHTML = `<tr><td colspan='${cols.length}' class='nd'>sem livro nem negócios ainda</td></tr>`;
     $("dom-resumo").textContent = "—";
     return;
   }
@@ -1375,18 +1485,23 @@ function renderDom(d) {
   const mEx = Math.max(mx("exec_compra"), mx("exec_venda"));
   const minhas = simMarcasPorLinha(d.passo_ticks);
   corpo.parentNode.classList.toggle("clicavel", $("chk-sim-dom").checked);
+  const dest = DOM_OP.destaque;
+  const realca = (html, q, exec) => (exec && !dest.agressao) || !passaLoteDom(q, dest) ? html : html.replace("<td class='", "<td class='dest ");
   corpo.innerHTML = L.map(l => {
     const cls = [l.melhor_compra ? "mc" : "", l.melhor_venda ? "mv" : "", l.ultimo ? "ult" : ""].join(" ");
     const mm = (minhas[l.preco_micros] || []).map(m => `<span class='minha ${m.lado === "compra" ? "c" : "v"}' title='ordem simulada aberta'>${m.lado === "compra" ? "C" : "V"} ${agSats(m.restante_sats)}</span>`).join("");
     const extra = [l.vwap ? "VWAP" : "", l.exec_desconhecido ? `? ${agSats(l.exec_desconhecido)}` : ""].filter(Boolean).join(" ");
-    return `<tr class='${cls}'>` + domDelta(l.d_compra)
-      + domBar("bid", l.rep_compra, mRep, agSats(l.rep_compra), l.preco_micros)
-      + domBar("ev", l.exec_venda, mEx, agSats(l.exec_venda))
-      + `<td class='preco' data-p='${l.preco_micros}'>${px(l.preco_micros)}${mm}</td>`
-      + domBar("ec", l.exec_compra, mEx, agSats(l.exec_compra))
-      + domBar("ask", l.rep_venda, mRep, agSats(l.rep_venda), l.preco_micros)
-      + domDelta(l.d_venda)
-      + `<td class='mk'>${domMarcas(l.marcas)}${extra ? ` <span class='nd'>${extra}</span>` : ""}</td></tr>`;
+    const cel = {
+      d_compra: () => domDelta(l.d_compra),
+      rep_compra: () => realca(domBar("bid", l.rep_compra, mRep, agSats(l.rep_compra), l.preco_micros), l.rep_compra, false),
+      exec_venda: () => realca(domBar("ev", l.exec_venda, mEx, agSats(l.exec_venda)), l.exec_venda, true),
+      preco: () => `<td class='preco' data-p='${l.preco_micros}'>${px(l.preco_micros)}${mm}</td>`,
+      exec_compra: () => realca(domBar("ec", l.exec_compra, mEx, agSats(l.exec_compra)), l.exec_compra, true),
+      rep_venda: () => realca(domBar("ask", l.rep_venda, mRep, agSats(l.rep_venda), l.preco_micros), l.rep_venda, false),
+      d_venda: () => domDelta(l.d_venda),
+      marcas: () => `<td class='mk'>${domMarcas(l.marcas)}${extra ? ` <span class='nd'>${extra}</span>` : ""}</td>`,
+    };
+    return `<tr class='${cls}'>` + cols.map(c => cel[c.k]()).join("") + "</tr>";
   }).join("");
   const ej = d.exec_janela || {};
   const est = d.estado === "ok" ? "" : d.estado === "livro_invalido" ? "livro inválido: repouso desconhecido · " : "";
@@ -1474,6 +1589,30 @@ $("btn-sim-limites").onclick = (ev) => {
   simChamar("mesa_ordem_limites", { limites: { max_ordem_sats: s("inp-sim-lim-ordem"), max_posicao_sats: s("inp-sim-lim-pos") } });
 };
 $("chk-sim-dom").onchange = () => { if (e_ultimo) renderDom(e_ultimo.dom); };
+// r60: opções do Super DOM (ligadas depois que a página inteira carregou)
+document.addEventListener("DOMContentLoaded", () => {
+  domOpParaTela(); domCabecalho(); desenharDomColunas(); aplicarCentroDom();
+  for (const id of ["sel-dom-centro", "inp-dom-seg"]) $(id).onchange = () => {
+    domOpDaTela(); domOpParaTela(); guardarDomOp(); aplicarCentroDom(); publicarTela();
+  };
+  for (const id of ["sel-dom-regra", "inp-dom-lote", "inp-dom-cor", "chk-dom-dest-exec"]) {
+    $(id).onchange = () => { domOpDaTela(); guardarDomOp(); if (e_ultimo) renderDom(e_ultimo.dom); publicarTela(); };
+    if ($(id).tagName === "INPUT" && $(id).type !== "checkbox") $(id).oninput = $(id).onchange;
+  }
+  $("btn-dom-centralizar").onclick = () => aplicarCentroDom("centralizar");
+  $("btn-dom-colunas").onclick = () => { $("dom-colunas").hidden = !$("dom-colunas").hidden; };
+  $("dom-colunas").onchange = (ev) => {
+    const k = ev.target && ev.target.dataset ? ev.target.dataset.col : null;
+    if (!k) return;
+    DOM_OP.colunas[k] = ev.target.checked;
+    guardarDomOp(); domCabecalho(); if (e_ultimo) renderDom(e_ultimo.dom); publicarTela();
+  };
+  $("dom-wrap").addEventListener("wheel", (ev) => {
+    if (DOM_OP.centro === "sempre" || !ev.deltaY) return;
+    ev.preventDefault();
+    aplicarCentroDom("rolar", ev.deltaY < 0 ? 1 : -1);
+  }, { passive: false });
+});
 // Atalhos de teclado do simulador: só propõem (a aprovação continua no
 // clique), só com o DOM na tela, ligados pela caixa e fora de campos de texto.
 function atalhoSim(ev, ligado, domVisivel) {
@@ -2801,6 +2940,7 @@ function retratoTela() {
     fluxo_op: clonar(FLUXO_OP),
     monitor: retratoMonitor(),
     fita: { aba: fita_aba, filtro: filtroAbasArgs() },
+    super_dom: retratoSuperDom(),
   };
 }
 function publicarTela() {

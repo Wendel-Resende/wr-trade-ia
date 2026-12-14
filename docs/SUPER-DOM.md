@@ -43,6 +43,29 @@ venda. Sem livro válido, a escada se centra no último negócio.
 - **Marcas:** rajadas já resolvidas (passado o horizonte de 5 s), com recepção
   nos últimos 60 s, contadas na faixa do preço final. Absorção é hipótese.
 
+## Centralização, colunas e destaque por lote (r60)
+
+- **Centralizar:** `sempre` (a escada segue o meio do livro a cada
+  atualização, como antes), `nunca` (fica parada onde está) ou `a cada N s`
+  (volta ao preço quando passam N segundos do instante exibido; de 1 a 600).
+  No replay, voltar no tempo recentraliza. O botão **centralizar** leva a
+  escada ao preço na hora. Fora do modo `sempre`, a roda do mouse rola a
+  escada uma linha por vez. Quando o preço sai da escada parada, aparece
+  "↑ preço acima da escada" ou "↓ preço abaixo da escada".
+- **Colunas:** o botão **colunas** liga e desliga cada coluna; o preço fica
+  sempre. O clique para propor ordem simulada precisa das colunas de repouso.
+- **Destaque por lote:** regra (maior/igual, maior, igual, menor/igual, menor
+  ou desligado), lote em unidades do ativo (padrão ≥ 10) e cor (padrão
+  amarelo). Vale para o repouso; marque **agressão** para destacar também o
+  agredido em 60 s. Nível vazio não é destacado pelas regras "menor".
+- As opções ficam guardadas neste computador (`wt-mesa.dom-opcoes`). O
+  agente lê as opções da tela em `desk.snapshot` (`super_dom`). O estado do
+  Super DOM traz `centro_micros`, `topo_micros`, `fundo_micros` e
+  `centralizar` (modo, segundos, centro natural e se o preço está dentro,
+  acima ou abaixo da escada).
+- Comando da mesa: `mesa_dom_centro {modo, segundos, acao: "centralizar" |
+  "rolar", linhas}`. Só mexe na visão; não envia nada.
+
 ## Limites
 
 1. Livro e negócios chegam por canais separados da bolsa; a ordem entre eles

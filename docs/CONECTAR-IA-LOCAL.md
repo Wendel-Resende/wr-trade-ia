@@ -89,7 +89,8 @@ Cursor ou cliente próprio:
   `<sessão>/agente-mesa.json` quando algo muda; o MCP só lê. Sem o arquivo, a
   resposta pede para abrir a sessão na mesa. Não é ordem nem sinal. Desde a r58 traz também
   `monitor` (abas do Monitor de cotações, cotações da aba aberta e a linha da
-  sessão).
+  sessão). Desde a r60 traz `super_dom` (modo de centralização, colunas
+  visíveis e regra de destaque por lote).
 - `flow.tape` — fita em abas de uma sessão gravada (r59): `tab` =
   `ordem_original`, `compradores`, `vendedores`, `saldo` ou `evolucao`;
   filtros `side`, `lot_rule` + `lot` (quantidade × 1e8), `window_ms`,

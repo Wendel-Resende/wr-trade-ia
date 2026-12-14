@@ -159,6 +159,10 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
 - **Conferir:**
   - **Leitura do DOM:** repouso por preço, variação em 10 s, agressão em
     60 s e marcas de rajada.
+  - **Centralizar:** sempre, nunca ou a cada N s; botão **centralizar** e
+    roda do mouse para rolar a escada parada.
+  - **Colunas e destaque:** botão **colunas** escolhe o que aparece;
+    destaque por lote (regra, lote e cor, padrão ≥ 10 em amarelo).
   - **Ordens:** **propor compra/venda/zerar**. Toda ordem fica pendente
     até você clicar em **aprovar**.
   - **Limites:** **aplicar limites** trava posição e perda.
