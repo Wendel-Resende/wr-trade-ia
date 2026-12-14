@@ -1,8 +1,10 @@
 # Super DOM com fluxo (r25)
 
 Visão **DOM** da mesa: uma escada de preços com o livro, a agressão recente e as
-rajadas, tudo no instante exibido. É só leitura. Não há botão de ordem nem
-caminho para corretora.
+rajadas, tudo no instante exibido. A leitura não envia nada. Desde a r33 o
+painel abaixo da escada propõe ordens **simuladas**, com aprovação na tela
+(veja [ORDENS-SIMULADAS.md](ORDENS-SIMULADAS.md)); não existe caminho para
+corretora.
 
 ## Colunas
 

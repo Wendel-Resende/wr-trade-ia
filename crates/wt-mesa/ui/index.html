@@ -52,6 +52,25 @@
   table.dom td.pos { color: var(--green); } table.dom td.neg { color: var(--red); }
   table.dom td.nd { color: var(--dim); }
   table.dom td.mk { text-align: left; }
+  /* r33: ordens SIMULADAS no DOM (aprovação na tela; nada sai daqui) */
+  table.dom.clicavel td.bid, table.dom.clicavel td.ask { cursor: pointer; }
+  table.dom.clicavel td.bid:hover { outline: 1px solid var(--green); }
+  table.dom.clicavel td.ask:hover { outline: 1px solid var(--red); }
+  table.dom td.preco .minha { font-size: 10px; padding: 0 3px; border-radius: 3px; margin-left: 4px; }
+  table.dom td.preco .minha.c { background: var(--bid); color: var(--green); }
+  table.dom td.preco .minha.v { background: var(--ask); color: var(--red); }
+  .sim-faixa { background: #2b2208; color: var(--amber); border: 1px solid var(--amber);
+               padding: 3px 8px; border-radius: 4px; font-weight: 700; font-size: 12px; margin: 6px 0; }
+  .sim-boleta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; font-size: 12px; }
+  .sim-boleta input { width: 90px; background: var(--panel); color: var(--txt); border: 1px solid var(--line);
+                      border-radius: 4px; padding: 2px 6px; font: inherit; }
+  .sim-pos { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; margin: 4px 0; }
+  .sim-pos .pos { color: var(--green); } .sim-pos .neg { color: var(--red); }
+  table.sim { border-collapse: collapse; width: 100%; font-size: 12px; margin-top: 4px; }
+  table.sim th, table.sim td { padding: 2px 6px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  table.sim td.txt, table.sim th.txt { text-align: left; }
+  table.sim tr.aguarda td { background: #221c08; }
+  #sim-erro { color: var(--red); font-size: 12px; min-height: 16px; }
   #tooltip-celula { position: fixed; z-index: 40; display: none; pointer-events: none;
     background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
     padding: 6px 10px; font-size: 12px; color: var(--txt); white-space: pre;
@@ -251,7 +270,7 @@
   <button id="btn-graf">gráficos</button>
   <button id="btn-op" title="mesa de operação: candles com marcas e mapa de calor ao lado do Super DOM; só leitura, sem ordens">operação</button>
   <button id="btn-foot" title="volume executado por preço dentro da vela; lado desconhecido separado; com zoom/arrasto, a grade sincroniza com o recorte dos gráficos">footprint</button>
-  <button id="btn-dom" title="Super DOM com fluxo: repouso por preço, variação em 10 s, agressão em 60 s e marcas de rajada; só leitura, sem ordens">DOM</button>
+  <button id="btn-dom" title="Super DOM com fluxo: repouso por preço, variação em 10 s, agressão em 60 s e marcas de rajada; ordens só SIMULADAS, com aprovação na tela">DOM</button>
   <button id="btn-bt" title="testa uma estratégia de fluxo na gravação carregada com a corretora simulada; não envia ordem, não é previsão">backtest</button>
   <button id="btn-repouso" title="ordens em repouso no livro por vela (estado na última atualização aplicada); clique num nível para drill-down da série do tempo">repouso</button>
   <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
@@ -391,7 +410,7 @@
     <div id="foot-grid" class="foot-grid"></div>
   </section>
   <section id="sec-dom" style="display:none">
-    <h2>Super DOM com fluxo — só leitura, sem ordens (horário: recepção local)</h2>
+    <h2>Super DOM com fluxo — ordens só simuladas (horário: recepção local)</h2>
     <div class="chip">agrupar
       <select id="sel-dom-passo" title="tamanho de cada linha de preço">
         <option value="1">0,01</option><option value="10">0,10</option>
@@ -410,7 +429,36 @@
       </tr></thead>
       <tbody id="dom-corpo"></tbody>
     </table></div>
-    <div class="ag-nota">Escada do que o livro e a fita já mostraram até o instante exibido. ▲▼ iniciativa, ○ absorvida (◎ com parede no livro), ◆ varredura; verde = compra agressora, vermelho = venda agressora. Absorção é hipótese. Não é previsão nem recomendação, e não há envio de ordem.</div>
+    <div class="ag-nota">Escada do que o livro e a fita já mostraram até o instante exibido. ▲▼ iniciativa, ○ absorvida (◎ com parede no livro), ◆ varredura; verde = compra agressora, vermelho = venda agressora. Absorção é hipótese. Não é previsão nem recomendação.</div>
+    <div id="sim-painel">
+      <div class="sim-faixa">SIMULADO — nenhuma ordem sai daqui: sem corretora, sem conta, sem envio real. Cada proposta só vai ao simulador depois de você aprovar.</div>
+      <div class="sim-boleta">
+        <label><input type="checkbox" id="chk-sim-dom" /> propor clicando no DOM</label>
+        qtd <input id="inp-sim-qtd" type="number" min="0.00001" step="0.001" value="0.01" /> BTC
+        tipo <select id="sel-sim-tipo" title="clique na coluna de repouso de compra (compra) ou de venda (venda)">
+          <option value="limite" selected>limite</option><option value="stop">stop</option>
+        </select>
+        <button id="btn-sim-compra" title="propõe compra a mercado (precisa de aprovação)">propor compra a mercado</button>
+        <button id="btn-sim-venda" title="propõe venda a mercado (precisa de aprovação)">propor venda a mercado</button>
+        <button id="btn-sim-zerar" class="warn" title="propõe zerar a posição a mercado (precisa de aprovação)">propor zerar</button>
+        <button id="btn-sim-cancelar" title="cancela todas as ordens abertas no simulador">cancelar todas</button>
+        limites: ordem <input id="inp-sim-lim-ordem" type="number" min="0.00001" step="0.1" value="1" />
+        posição <input id="inp-sim-lim-pos" type="number" min="0.00001" step="0.1" value="2" /> BTC
+        <button id="btn-sim-limites">aplicar limites</button>
+      </div>
+      <div id="sim-erro"></div>
+      <div class="sim-pos" id="sim-pos">—</div>
+      <table class="sim"><thead><tr><th class="txt">proposta</th><th class="txt">lado</th><th class="txt">tipo</th>
+        <th>qtd</th><th>preço</th><th class="txt">estado</th><th class="txt"></th></tr></thead>
+        <tbody id="sim-propostas"></tbody></table>
+      <table class="sim"><thead><tr><th class="txt">ordem</th><th class="txt">lado</th><th class="txt">tipo</th>
+        <th>qtd</th><th>executado</th><th>preço</th><th>médio</th><th class="txt">status</th><th class="txt"></th></tr></thead>
+        <tbody id="sim-ordens"></tbody></table>
+      <table class="sim"><thead><tr><th class="txt">hora</th><th class="txt">ordem</th><th class="txt">lado</th>
+        <th>preço</th><th>qtd</th><th class="txt">liquidez</th></tr></thead>
+        <tbody id="sim-execucoes"></tbody></table>
+      <div class="ag-nota">Execução simulada: a ordem entra no fim da fila do preço, a fila só anda com agressão do outro lado (agressor desconhecido não anda a fila), mercado consome só o livro gravado e há 5 ms de latência. Voltar no tempo ou trocar de sessão zera as ordens simuladas. Resultado em USDT, sem custos.</div>
+    </div>
   </section>
   <section id="sec-bt" style="display:none">
     <h2>Backtest de estratégia de fluxo — corretora simulada, nada é enviado</h2>
@@ -801,7 +849,7 @@ async function atualizar() {
     if (vendoGraficos()) renderGraficos(e);
     if (visao === "footprint") renderFoot(e);
     if (visao === "repouso") renderRepouso(e);
-    if (vendoDom()) renderDom(e.dom);
+    if (vendoDom()) { sim_ultimo = e.ordens_sim || null; renderDom(e.dom); renderSim(sim_ultimo); }
     reconciliaTooltip(e);
   } catch (err) { /* janela fechando */ }
 }
@@ -852,10 +900,11 @@ $("btn-som").onclick = () => {
 };
 
 // ---- r25: Super DOM com fluxo (bloco "dom" do estado; só leitura) ----
-function domBar(cls, val, max, txt) {
-  if (val === null || val === undefined) return `<td class='bar ${cls} nd'>·</td>`;
+function domBar(cls, val, max, txt, preco) {
+  const dp = preco !== undefined ? ` data-p='${preco}'` : "";
+  if (val === null || val === undefined) return `<td class='bar ${cls} nd'${dp}>·</td>`;
   const pct = max > 0 ? Math.min(100, val / max * 100) : 0;
-  return `<td class='bar ${cls}'><span class='b' style='width:${pct.toFixed(0)}%'></span><span class='v'>${val ? txt : ""}</span></td>`;
+  return `<td class='bar ${cls}'${dp}><span class='b' style='width:${pct.toFixed(0)}%'></span><span class='v'>${val ? txt : ""}</span></td>`;
 }
 function domDelta(d) {
   if (d === null || d === undefined) return "<td class='nd'>·</td>";
@@ -886,15 +935,18 @@ function renderDom(d) {
   const mx = (k) => Math.max(1, ...L.map(l => l[k] || 0));
   const mRep = Math.max(mx("rep_compra"), mx("rep_venda"));
   const mEx = Math.max(mx("exec_compra"), mx("exec_venda"));
+  const minhas = simMarcasPorLinha(d.passo_ticks);
+  corpo.parentNode.classList.toggle("clicavel", $("chk-sim-dom").checked);
   corpo.innerHTML = L.map(l => {
     const cls = [l.melhor_compra ? "mc" : "", l.melhor_venda ? "mv" : "", l.ultimo ? "ult" : ""].join(" ");
+    const mm = (minhas[l.preco_micros] || []).map(m => `<span class='minha ${m.lado === "compra" ? "c" : "v"}' title='ordem simulada aberta'>${m.lado === "compra" ? "C" : "V"} ${agSats(m.restante_sats)}</span>`).join("");
     const extra = [l.vwap ? "VWAP" : "", l.exec_desconhecido ? `? ${agSats(l.exec_desconhecido)}` : ""].filter(Boolean).join(" ");
     return `<tr class='${cls}'>` + domDelta(l.d_compra)
-      + domBar("bid", l.rep_compra, mRep, agSats(l.rep_compra))
+      + domBar("bid", l.rep_compra, mRep, agSats(l.rep_compra), l.preco_micros)
       + domBar("ev", l.exec_venda, mEx, agSats(l.exec_venda))
-      + `<td class='preco'>${(l.preco_micros / 1e6).toFixed(2)}</td>`
+      + `<td class='preco' data-p='${l.preco_micros}'>${(l.preco_micros / 1e6).toFixed(2)}${mm}</td>`
       + domBar("ec", l.exec_compra, mEx, agSats(l.exec_compra))
-      + domBar("ask", l.rep_venda, mRep, agSats(l.rep_venda))
+      + domBar("ask", l.rep_venda, mRep, agSats(l.rep_venda), l.preco_micros)
       + domDelta(l.d_venda)
       + `<td class='mk'>${domMarcas(l.marcas)}${extra ? ` <span class='nd'>${extra}</span>` : ""}</td></tr>`;
   }).join("");
@@ -904,6 +956,87 @@ function renderDom(d) {
     + (d.ultimo ? ` · último ${(d.ultimo.preco_micros / 1e6).toFixed(2)} (${d.ultimo.lado})` : "");
   if (String($("sel-dom-passo").value) !== String(d.passo_ticks)) $("sel-dom-passo").value = String(d.passo_ticks);
 }
+
+// ---- r33: ordens SIMULADAS (proposta no DOM, aprovação na tela) ----
+// Nada aqui fala com corretora: os comandos só mexem no simulador da mesa.
+let sim_ultimo = null;
+const SIM_TICK = 10000; // 0,01 USDT em micros (igual ao DOM)
+function simMarcasPorLinha(passo) {
+  const w = (passo || 1) * SIM_TICK, out = {};
+  for (const m of (sim_ultimo && sim_ultimo.marcas_dom) || []) {
+    const f = Math.floor(m.preco_micros / w) * w;
+    (out[f] = out[f] || []).push(m);
+  }
+  return out;
+}
+const simUsd = (m) => m === null || m === undefined ? "—" : (m / 1e6).toFixed(2);
+const simSinal = (m) => `<span class='${m > 0 ? "pos" : m < 0 ? "neg" : ""}'>${m > 0 ? "+" : ""}${simUsd(m)}</span>`;
+function simQtd() {
+  const q = Math.round(Number($("inp-sim-qtd").value) * 1e8);
+  return Number.isFinite(q) && q > 0 ? q : 0;
+}
+function renderSim(o) {
+  if (!o) { $("sim-pos").textContent = "—"; return; }
+  $("sim-pos").innerHTML = `<span>posição <b>${o.posicao_sats > 0 ? "+" : ""}${agSats(o.posicao_sats)}</b> BTC</span>`
+    + `<span>preço médio <b>${simUsd(o.preco_medio_micros)}</b></span>`
+    + `<span>aberto ${simSinal(o.resultado_aberto_micros)}</span>`
+    + `<span>realizado ${simSinal(o.resultado_realizado_micros)}</span>`
+    + `<span>total ${simSinal(o.resultado_total_micros)} USDT</span>`
+    + (o.aguardando ? `<span style='color:var(--amber)'><b>${o.aguardando}</b> aguardando aprovação</span>` : "");
+  $("sim-propostas").innerHTML = (o.propostas || []).map(p => `<tr class='${p.aguardando ? "aguarda" : ""}'>`
+    + `<td class='txt'>#${p.id}</td><td class='txt'>${p.lado}</td><td class='txt'>${p.tipo}</td>`
+    + `<td>${agSats(p.qtd_sats)}</td><td>${p.preco_micros ? simUsd(p.preco_micros) : "mercado"}</td>`
+    + `<td class='txt'>${p.estado}${p.motivo ? ": " + p.motivo : ""}</td><td class='txt'>`
+    + (p.aguardando ? `<button class='primary' data-aprovar='${p.id}'>aprovar</button> <button data-recusar='${p.id}'>recusar</button>` : "")
+    + `</td></tr>`).join("") || "<tr><td colspan='7' class='txt nd'>nenhuma proposta</td></tr>";
+  $("sim-ordens").innerHTML = (o.ordens || []).map(r => `<tr><td class='txt'>${r.ordem}</td><td class='txt'>${r.lado}</td>`
+    + `<td class='txt'>${r.tipo}</td><td>${agSats(r.qtd_sats)}</td><td>${agSats(r.executado_sats)}</td>`
+    + `<td>${r.preco_micros ? simUsd(r.preco_micros) : "mercado"}</td><td>${simUsd(r.preco_medio_micros)}</td>`
+    + `<td class='txt'>${r.status}</td><td class='txt'>${r.ativa ? `<button data-cancelar='${r.ordem}'>cancelar</button>` : ""}</td></tr>`).join("")
+    || "<tr><td colspan='9' class='txt nd'>nenhuma ordem no simulador</td></tr>";
+  $("sim-execucoes").innerHTML = (o.execucoes || []).slice(0, 30).map(f => `<tr><td class='txt'>${fmtH(f.ts_ms)}</td>`
+    + `<td class='txt'>${f.ordem}</td><td class='txt'>${f.lado}</td><td>${simUsd(f.preco_micros)}</td><td>${agSats(f.qtd_sats)}</td>`
+    + `<td class='txt'>${f.agrediu ? "agrediu" : "passiva"}</td></tr>`).join("")
+    || "<tr><td colspan='6' class='txt nd'>nenhuma execução</td></tr>";
+}
+async function simChamar(cmd, args) {
+  $("sim-erro").textContent = "";
+  try {
+    const r = await invoke(cmd, args);
+    if (r && r.ordens_sim) { sim_ultimo = r.ordens_sim; renderSim(sim_ultimo); }
+    return r;
+  } catch (err) { $("sim-erro").textContent = String(err); return null; }
+}
+function simPropor(lado, tipo, preco) {
+  const q = simQtd();
+  if (!q) { $("sim-erro").textContent = "quantidade inválida"; return null; }
+  return simChamar("mesa_ordem_propor", { pedido: { lado, qtd_sats: q, tipo, preco_micros: preco ?? null } });
+}
+$("dom-corpo").onclick = (ev) => {
+  if (!$("chk-sim-dom").checked) return;
+  const td = ev.target.closest ? ev.target.closest("td") : null;
+  if (!td || !td.dataset || !td.dataset.p) return;
+  const lado = td.classList.contains("bid") ? "compra" : td.classList.contains("ask") ? "venda" : null;
+  if (!lado) return;
+  simPropor(lado, $("sel-sim-tipo").value, Number(td.dataset.p));
+};
+$("sim-painel").onclick = (ev) => {
+  const b = ev.target;
+  if (!b || !b.dataset) return;
+  if (b.dataset.aprovar) simChamar("mesa_ordem_aprovar", { id: Number(b.dataset.aprovar) });
+  else if (b.dataset.recusar) simChamar("mesa_ordem_recusar", { id: Number(b.dataset.recusar) });
+  else if (b.dataset.cancelar) simChamar("mesa_ordem_cancelar", { ordem: b.dataset.cancelar });
+};
+$("btn-sim-compra").onclick = (ev) => { ev.stopPropagation(); simPropor("compra", "mercado"); };
+$("btn-sim-venda").onclick = (ev) => { ev.stopPropagation(); simPropor("venda", "mercado"); };
+$("btn-sim-zerar").onclick = (ev) => { ev.stopPropagation(); simChamar("mesa_ordem_zerar"); };
+$("btn-sim-cancelar").onclick = (ev) => { ev.stopPropagation(); simChamar("mesa_ordem_cancelar", { ordem: null }); };
+$("btn-sim-limites").onclick = (ev) => {
+  ev.stopPropagation();
+  const s = (id) => Math.round(Number($(id).value) * 1e8);
+  simChamar("mesa_ordem_limites", { limites: { max_ordem_sats: s("inp-sim-lim-ordem"), max_posicao_sats: s("inp-sim-lim-pos") } });
+};
+$("chk-sim-dom").onchange = () => { if (e_ultimo) renderDom(e_ultimo.dom); };
 
 // ---- gráficos (SVG inline; mesmo motor, só dados já processados) ----
 let visao = "tabelas";
