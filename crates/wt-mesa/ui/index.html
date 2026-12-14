@@ -516,6 +516,17 @@
   .dom-boleta .db-pos { color: var(--dim); white-space: nowrap; }
   .dom-boleta .db-pos b { color: var(--txt); font-weight: 400; }
   .dom-boleta .db-aguarda { color: var(--amber); }
+  /* r65d: gráfico — períodos em botões, eixo à direita com o último preço */
+  .graf-periodos { display: none; gap: 0; }
+  body:not(.tema-classico) .graf-periodos { display: inline-flex; }
+  body:not(.tema-classico) .graf-topo #sel-periodo { display: none; }
+  .graf-periodos button { border-radius: 0; margin-right: -1px; background: #2d2d2d; }
+  .graf-periodos button.on { border-color: #9a9a9a; background: #3a3a3a; position: relative; z-index: 1; }
+  body:not(.tema-classico) .graf-linha { gap: 0; }
+  body:not(.tema-classico) .ferramentas { gap: 1px; padding: 2px 1px 0; background: var(--panel2); border-right: 1px solid #2a2a2a; }
+  body:not(.tema-classico) .ferramentas button { width: 26px; height: 24px; background: transparent; border-color: transparent; color: #d0d0d0; }
+  body:not(.tema-classico) .ferramentas button:hover { background: #3a3a3a; }
+  body:not(.tema-classico) .ferramentas button.on { color: #fff; background: #2b4a6e; border-color: #4a7ab0; }
 </style>
 </head>
 <body>
@@ -793,6 +804,7 @@
         </select>
       </div>
       <div class="graf-topo">
+        <span id="graf-periodos" class="graf-periodos" role="group" aria-label="período"></span>
         <select id="sel-periodo" title="período dos candles, volume, saldo por intervalo e footprint, pela recepção dos executados; VWAP e totais da sessão não mudam">
     <option value="1000" selected>1 s</option>
     <option value="5000">5 s</option>
@@ -1555,6 +1567,7 @@ async function atualizar() {
     if (e.periodo_exibido_ms && sp.value !== String(e.periodo_exibido_ms)) {
       sp.value = String(e.periodo_exibido_ms);
     }
+    desenharPeriodos();
     // ao vivo ativo: controles de replay fora da barra (não se sobrepõe
     // fitas); o botão vivo vira iniciar/parar/reiniciar
     // estados terminais (encerrado/falha/interrompido) liberam reiniciar
@@ -2344,6 +2357,7 @@ function renderRange(r) {
 // Puro: não toca relógio, pausa, acumulados nem consome eventos futuros;
 // o limite direito para no ponto processado (sem período futuro executado).
 let view = null;
+const VELAS_NA_TELA = 120;
 // identidade da última carga vista (r14 C4): troca de sessão/reinício
 let ultima_carga_seq = null;
 // critério ÚNICO de interseção com o recorte (bordas incluídas): a vela
@@ -2371,7 +2385,7 @@ function clampView(L) {
 function trechoAtual(e) {
   const L = limitesGraficos(e);
   if (!L) return null;
-  if (view == null) return [L.t0, L.t1];
+  if (view == null) return [Math.max(L.t0, L.t1 - VELAS_NA_TELA * L.per), L.t1]; // r65: acompanha o fim com as últimas velas
   clampView(L);
   return view;
 }
@@ -2967,6 +2981,18 @@ function simGraficoSvg(o, X, Y, t0, t1, lo, hi, X0, X1) {
   return s;
 }
 
+// r65: eixo de preço à direita nos gráficos de candles e de fluxo
+const EIXO_E = 6, EIXO_D = 78;
+function passoRedondo(bruto, minimo) {
+  const b = Math.max(bruto, minimo || 1), e = Math.pow(10, Math.floor(Math.log10(b)));
+  for (const k of [1, 2, 2.5, 5, 10]) if (k * e >= b) return Math.max(k * e, minimo || 1);
+  return 10 * e;
+}
+function passoTempo(bruto) {
+  for (const p of [1e3, 2e3, 5e3, 10e3, 15e3, 30e3, 60e3, 120e3, 300e3, 600e3, 900e3, 1800e3, 3600e3, 7200e3, 14400e3])
+    if (p >= bruto) return p;
+  return 86400e3;
+}
 function renderCandles(m, tr) {
   const box = $("ch-candles");
   const vel = m.velas || [];
@@ -2976,7 +3002,7 @@ function renderCandles(m, tr) {
   // real das velas, lacunas de tempo vazias, sem futuro executado
   const per = m.periodo_ms || 1000;
   const [W, H] = dimGrafico(box, 1000, 430);
-  const PL = 74, PR = 12, PT = 14, PB = 30;
+  const PL = EIXO_E, PR = EIXO_D, PT = 16, PB = 22;
   const t0 = tr ? tr[0] : vel[0].ini_ms;
   const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
   let lo = Infinity, hi = -Infinity;
@@ -2987,18 +3013,20 @@ function renderCandles(m, tr) {
   const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
   const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
   let s = "";
-  for (let i = 0; i <= 4; i++) {
-    const p = lo + (hi - lo) * i / 4;
+  // r65: eixo de preço à direita, grade em passos redondos, como na referência
+  const pg = passoRedondo((hi - lo) / Math.max(3, Math.floor((H - PT - PB) / 46)), ATIVO.tick_micros);
+  for (let p = Math.ceil(lo / pg) * pg; p <= hi; p += pg) {
     s += `<line x1='${PL}' y1='${Y(p).toFixed(1)}' x2='${W - PR}' y2='${Y(p).toFixed(1)}' stroke='${COR.grade}'/>`;
-    s += `<text x='${PL - 6}' y='${(Y(p) + 4).toFixed(1)}' fill='${COR.eixo}' font-size='12' text-anchor='end'>${px(p)}</text>`;
+    s += `<text x='${W - PR + 6}' y='${(Y(p) + 4).toFixed(1)}' fill='${COR.eixo}' font-size='11' text-anchor='start'>${px(p)}</text>`;
   }
-  const passo = Math.max(10000, Math.ceil((t1 - t0) / 6 / 10000) * 10000);
+  const passo = passoTempo((t1 - t0) / Math.max(2, Math.floor((W - PL - PR) / 110)));
   for (let t = Math.ceil(t0 / passo) * passo; t <= t1; t += passo) {
-    s += `<text x='${X(t).toFixed(1)}' y='${H - 8}' fill='${COR.eixo}' font-size='11' text-anchor='middle'>${fmtH(t)}</text>`;
+    s += `<line x1='${X(t).toFixed(1)}' y1='${PT}' x2='${X(t).toFixed(1)}' y2='${H - PB}' stroke='${COR.grade}' stroke-opacity='0.6'/>`;
+    s += `<text x='${X(t).toFixed(1)}' y='${H - 6}' fill='${COR.eixo}' font-size='11' text-anchor='middle'>${fmtH(t)}</text>`;
   }
   // Largura pelo DURADOR REAL do eixo: lacunas de tempo ficam vazias.
   // Recorte do desenho na área útil (clip): a barra não invade os eixos.
-  const cw = Math.max(1.5, per / (t1 - t0) * (W - PL - PR) * 0.6);
+  const cw = Math.max(2, per / (t1 - t0) * (W - PL - PR) * 0.72);
   let plot = `<clipPath id='clip-c'><rect x='${PL}' y='${PT - 6}' ` +
     `width='${W - PL - PR}' height='${H - PT - PB + 6}'/></clipPath><g clip-path='url(#clip-c)'>`;
   if (calor_on) plot += calorSvg(m.mapa_calor, X, Y, t0, t1); // por baixo de tudo
@@ -3034,14 +3062,19 @@ function renderCandles(m, tr) {
   s += plot + `</g>`;
   const vis = tr ? vel.filter(v => interseca(v, tr, per)) : vel;
   const ult = vis[vis.length - 1] || vel[vel.length - 1];
-  s += `<text x='${PL}' y='${PT - 2}' fill='${COR.eixo}' font-size='11'>` +
+  s += `<text x='${PL + 4}' y='${PT - 3}' fill='${COR.eixo}' font-size='11'>` +
        `<tspan class='ohlc'>${esc(ATIVO.simbolo)} ${fmtPer(per)} (Abr ${px(ult.o_micros)} Máx ${px(ult.h_micros)} ` +
-       `Mín ${px(ult.l_micros)} Fch ${px(ult.c_micros)})</tspan> · ` +
-       `<tspan fill='${COR.alta}'>■</tspan> alta <tspan fill='${COR.baixa}'>■</tspan> baixa · tracejado âmbar = parcial` +
-       (marcas_on ? ` · ▲▼ iniciativa ○ absorvida (âmbar: parede no livro) ◆ varredura · maior = grande` : "") +
-       (calor_on ? ` · fundo: repouso no livro (verde compra, vermelho venda)` : "") +
+       `Mín ${px(ult.l_micros)} Fch ${px(ult.c_micros)})</tspan>` +
        indLegenda() +
        `</text>`;
+  // r65: etiqueta do último preço no eixo, na cor da vela, e linha pontilhada
+  const uv = vel[vel.length - 1], yu = Y(uv.c_micros);
+  if (yu >= PT && yu <= H - PB) {
+    const cu = uv.c_micros >= uv.o_micros ? COR.alta : COR.baixa;
+    s += `<line class='ult-linha' x1='${PL}' y1='${yu.toFixed(1)}' x2='${W - PR}' y2='${yu.toFixed(1)}' stroke='${cu}' stroke-dasharray='2 3' stroke-opacity='0.8'/>` +
+      `<rect class='ult-preco' x='${W - PR + 1}' y='${(yu - 8).toFixed(1)}' width='${PR - 2}' height='16' fill='${cu}'/>` +
+      `<text x='${W - PR + 6}' y='${(yu + 4).toFixed(1)}' fill='#fff' font-size='11'>${px(uv.c_micros)}</text>`;
+  }
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles de ${per / 1000} s'>${s}</svg>`;
 }
 
@@ -3117,7 +3150,7 @@ function renderCvd(m, tr) {
   if (!vel.length) return vazio(box, "sem velas processadas ainda");
   const per = m.periodo_ms || 1000;
   const [W, H] = dimGrafico(box, 1000, 190);
-  const PL = 74, PR = 12, PT = 16, PB = 24;
+  const PL = EIXO_E, PR = EIXO_D, PT = 16, PB = 22;
   const t0 = tr ? tr[0] : vel[0].ini_ms;
   const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
   const vis = vel.filter(v => !tr || interseca(v, tr, per));
@@ -3134,7 +3167,7 @@ function renderCvd(m, tr) {
   for (const q of [hi - pad, 0, lo + pad]) {
     s += `<line x1='${PL}' y1='${Y(q).toFixed(1)}' x2='${W - PR}' y2='${Y(q).toFixed(1)}' stroke='${q === 0 ? COR.eixo : COR.grade}'` +
          (q === 0 ? ` stroke-dasharray='4 3'` : "") + `/>`;
-    s += `<text x='${PL - 6}' y='${(Y(q) + 4).toFixed(1)}' fill='${COR.eixo}' font-size='11' text-anchor='end'>${fmtQ(q)}</text>`;
+    s += `<text x='${W - PR + 6}' y='${(Y(q) + 4).toFixed(1)}' fill='${COR.eixo}' font-size='11' text-anchor='start'>${fmtQ(q)}</text>`;
   }
   // degraus: o acumulado vale do fim de uma vela até o fim da próxima
   let pts = "";
@@ -3167,7 +3200,7 @@ function renderForca(m, tr) {
   if (!vel.length) return vazio(box, "sem velas processadas ainda");
   const per = m.periodo_ms || 1000;
   const [W, H] = dimGrafico(box, 1000, 220);
-  const PL = 74, PR = 12, PT = 18, PB = 24;
+  const PL = EIXO_E, PR = EIXO_D, PT = 18, PB = 22;
   const t0 = tr ? tr[0] : vel[0].ini_ms;
   const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
   const vis = vel.filter(v => !tr || interseca(v, tr, per));
@@ -3186,7 +3219,7 @@ function renderForca(m, tr) {
   let s = `<clipPath id='clip-fa'><rect x='${PL}' y='${PT - 4}' width='${W - PL - PR}' height='${H - PT - PB + 4}'/></clipPath>`;
   for (const q of [mx / 1.08, 0, -mx / 1.08]) {
     s += `<line x1='${PL}' y1='${Y(q).toFixed(1)}' x2='${W - PR}' y2='${Y(q).toFixed(1)}' stroke='${q === 0 ? COR.eixo : COR.grade}'/>`;
-    s += `<text x='${PL - 6}' y='${(Y(q) + 4).toFixed(1)}' fill='${COR.eixo}' font-size='11' text-anchor='end'>${fmtQ(q)}</text>`;
+    s += `<text x='${W - PR + 6}' y='${(Y(q) + 4).toFixed(1)}' fill='${COR.eixo}' font-size='11' text-anchor='start'>${fmtQ(q)}</text>`;
   }
   const bw = Math.max(1, per / (t1 - t0) * (W - PL - PR) * 0.7);
   let g = "";
@@ -3962,6 +3995,18 @@ function setVisao(v) {
   if (i >= 0) { irTela(i); return; }
   if (PAINEL_DA_VISAO[v]) mostrarPainel(PAINEL_DA_VISAO[v]);
 }
+function desenharPeriodos() {
+  const sp = $("sel-periodo"), box = $("graf-periodos");
+  if (!sp || !box) return;
+  const h = [...sp.options].map(o => `<button data-per="${o.value}"${o.value === sp.value ? " class='on'" : ""}>${esc(o.textContent)}</button>`).join("");
+  if (box.innerHTML !== h) box.innerHTML = h;
+}
+$("graf-periodos").onclick = (ev) => {
+  const b = ev.target.closest && ev.target.closest("button[data-per]");
+  if (!b || b.dataset.per === $("sel-periodo").value) return;
+  $("sel-periodo").value = b.dataset.per; desenharPeriodos();
+  $("sel-periodo").onchange();
+};
 $("sel-periodo").onchange = async () => {
   // trocar período limpa seleção/detalhe (a célula selecionada pode não
   // existir no novo agregado); VWAP, totais, relógio, pausa e posição ficam
@@ -5248,7 +5293,7 @@ function ligarNavegacao(id, W0, PL, PR) {
   });
   box.addEventListener("mouseleave", esconderTooltip);
 }
-ligarNavegacao("ch-candles", 1000, 74, 12);
+ligarNavegacao("ch-candles", 1000, EIXO_E, EIXO_D);
 ligarNavegacao("ch-volliq", 620, 64, 10);
 
 // ---- footprint (executado por preço × vela; sem ordens em repouso) ----
