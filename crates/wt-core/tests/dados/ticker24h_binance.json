@@ -1,0 +1,5 @@
+[
+ {"symbol":"BTCUSDT","priceChange":"-1302.11000000","priceChangePercent":"-1.234","weightedAvgPrice":"103887.34123456","prevClosePrice":"105552.12000000","lastPrice":"104250.01000000","lastQty":"0.00120000","bidPrice":"104250.01000000","bidQty":"3.21000000","askPrice":"104250.02000000","askQty":"0.51000000","openPrice":"105552.12000000","highPrice":"106100.00000000","lowPrice":"102900.50000000","volume":"18234.12345000","quoteVolume":"1894321234.56780000","openTime":1765632000000,"closeTime":1765718399999,"firstId":5000000000,"lastId":5002514772,"count":2514773},
+ {"symbol":"PEPEUSDT","priceChange":"0.00000060","priceChangePercent":"5.120","weightedAvgPrice":"0.00001200","prevClosePrice":"0.00001174","lastPrice":"0.00001234","lastQty":"1000000.00","bidPrice":"0.00001233","bidQty":"5000000.00","askPrice":"0.00001234","askQty":"7000000.00","openPrice":"0.00001174","highPrice":"0.00001250","lowPrice":"0.00001150","volume":"912345678901.00","quoteVolume":"10948148.15","openTime":1765632000000,"closeTime":1765718399998,"firstId":1,"lastId":100,"count":100},
+ {"symbol":"RUIMUSDT","lastPrice":"abc"}
+]

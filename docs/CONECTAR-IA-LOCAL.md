@@ -87,7 +87,15 @@ Cursor ou cliente próprio:
   desenhos do gráfico, Fibonacci, Calculadora Pivot, regras de coloração,
   alertas de preço disparados e as opções da Força de Agressão. A mesa grava
   `<sessão>/agente-mesa.json` quando algo muda; o MCP só lê. Sem o arquivo, a
-  resposta pede para abrir a sessão na mesa. Não é ordem nem sinal.
+  resposta pede para abrir a sessão na mesa. Não é ordem nem sinal. Desde a r58 traz também
+  `monitor` (abas do Monitor de cotações, cotações da aba aberta e a linha da
+  sessão).
+- `market.quotes` — cotações públicas das últimas 24 h na Binance à vista (r58):
+  `symbols` com 1 a 50 símbolos. Devolve último, variação, abertura,
+  fechamento anterior, máxima, mínima, VWAP, melhores ofertas, volume,
+  financeiro (como texto, em unidades × 10⁸) e negócios. Sem conta e sem
+  chave; precisa de internet na máquina do MCP. Não é previsão nem
+  recomendação.
 
 **Operação governada** (o trilho de segurança é fixo):
 - `killswitch.get` — só leitura. Liberar e acionar o kill switch é na tela da WR

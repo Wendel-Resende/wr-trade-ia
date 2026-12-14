@@ -201,6 +201,14 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
   abra de novo: ela volta no mesmo lugar. **⇲** prende de volta.
 - **Detalhe:** `docs/LAYOUTS-MESA.md`.
 
+### Monitor de cotações
+- **Onde:** Ferramentas › abrir na tela › Monitor de cotações.
+- **Conferir:**
+  - a linha de cima é a sessão da mesa; as outras são a Binance em 24 h;
+  - clique no título de uma coluna ordena; botão direito abre gráfico, livro,
+    Super DOM e fita da sessão, ou lê outro ativo ao vivo.
+- **Detalhe:** `docs/MONITOR-COTACOES.md`.
+
 ### Vários ativos e B3
 - **Conferir:**
   - **Binance:** qualquer ativo à vista, como ETHUSDT ou SOLUSDT.

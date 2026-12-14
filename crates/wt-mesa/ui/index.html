@@ -173,6 +173,24 @@
   #sec-pivot .pv-ent input { width: 110px; }
   #sec-pivot table { margin-top: 6px; }
   #sec-pivot td.r { color: #f85149; } #sec-pivot td.s { color: #3fb950; } #sec-pivot td.pp { color: #e5c07b; }
+  #sec-cotacoes .mc-abas { display: flex; gap: 2px; flex-wrap: wrap; margin: 2px 0 4px; }
+  #sec-cotacoes .mc-aba { padding: 1px 8px; font-size: 12px; border-radius: 4px 4px 0 0; color: var(--dim); }
+  #sec-cotacoes .mc-aba.ativa { color: var(--txt); background: var(--panel2); font-weight: 600; }
+  #sec-cotacoes .mc-aba .x { margin-left: 6px; color: var(--dim); } #sec-cotacoes .mc-aba .x:hover { color: var(--red); }
+  #sec-cotacoes .mc-wrap { overflow: auto; max-height: calc(100% - 90px); }
+  #mc-tab { border-collapse: collapse; font-size: 12px; width: 100%; }
+  #mc-tab th { position: sticky; top: 0; background: var(--panel); cursor: pointer; user-select: none; text-align: right; padding: 2px 6px; white-space: nowrap; }
+  #mc-tab th:first-child, #mc-tab td:first-child { text-align: left; }
+  #mc-tab td { text-align: right; padding: 1px 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #mc-tab tr.mc-sessao td { background: #17202b; border-bottom: 1px solid var(--line); }
+  #mc-tab tr:hover td { background: #1b2a3d; }
+  #mc-tab td.sobe { color: #3fb950; } #mc-tab td.desce { color: #f85149; } #mc-tab td.nd, #mc-tab span.nd { color: var(--dim); }
+  #mc-colunas label { display: block; font-size: 12px; }
+  #menu-mc { position: fixed; z-index: 60; display: none; background: var(--panel); border: 1px solid var(--line);
+             border-radius: 6px; padding: 4px; min-width: 250px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
+  #menu-mc button { display: block; width: 100%; text-align: left; border: none; padding: 4px 10px; }
+  #menu-mc button:hover { background: #1b2a3d; }
+  #menu-mc .dica { color: var(--dim); font-size: 11px; padding: 2px 10px; }
   #sec-coloracao .cl-regra { display: flex; gap: 6px; align-items: center; font-size: 12px; margin: 3px 0; }
   #sec-coloracao .cl-regra input[type=number] { width: 80px; }
   #sec-coloracao .cl-regra input[type=color] { width: 34px; height: 20px; padding: 0; border: 0; background: none; }
@@ -365,6 +383,7 @@
         <button data-mostrar="pivot" title="suportes e resistências a partir de máxima, mínima e fechamento">Calculadora Pivot</button>
         <button data-mostrar="coloracao" title="pinta os candles por regra">Regras de coloração</button>
         <button data-mostrar="alertas" title="alertas de fluxo e de preço">Alertas</button>
+        <button data-mostrar="cotacoes" title="abas de ativos com último, variação, volume, VWAP, máxima, mínima e ofertas">Monitor de cotações</button>
       </div>
   <details id="det-fibo" class="menu sub">
     <summary class="sub" title="níveis do Fibonacci de preço e da projeção">Fibonacci</summary>
@@ -665,6 +684,20 @@
       <div id="cl-regras"></div>
       <div class="ag-nota">As regras valem na ordem da lista: a primeira que bater pinta a vela; se nenhuma bater, fica alta e baixa. Saldo e percentuais usam o tipo de volume da Força de Agressão.</div>
     </section>
+    <section id="sec-cotacoes">
+      <h2>Monitor de cotações: abas de ativos com as cotações públicas de 24 h da Binance e a sessão aberta na mesa</h2>
+      <div class="mc-abas" id="mc-abas"></div>
+      <div class="ctl-fluxo">
+        <input id="inp-mc-simbolo" size="10" maxlength="20" placeholder="ex.: ADAUSDT" title="símbolo da Binance à vista">
+        <button id="btn-mc-add" title="põe o ativo na aba aberta">+ ativo</button>
+        <button id="btn-mc-aba" title="nova aba; o nome vem do campo ao lado, se preenchido">+ aba</button>
+        <label title="busca as cotações públicas da Binance, sem conta e sem chave"><input type="checkbox" id="chk-mc-binance"> cotações da Binance</label>
+        <label>a cada <input type="number" id="inp-mc-intervalo" min="2" max="120" step="1" value="5"> s</label>
+        <details class="menu sub" id="mc-colunas-menu"><summary>colunas</summary><div class="layout-menu" id="mc-colunas"></div></details>
+      </div>
+      <div class="mc-wrap"><table id="mc-tab"><thead></thead><tbody></tbody></table></div>
+      <div class="ag-nota" id="mc-nota">Clique no título de uma coluna para ordenar. Botão direito numa linha abre gráfico, livro, Super DOM e fita.</div>
+    </section>
     <section id="sec-range">
       <h2 id="h2-range">candles de range: cada vela fecha quando o preço anda N passos, não pelo relógio</h2>
       <div class="ctl-range">
@@ -779,6 +812,7 @@
 </main>
 <div id="estacionamento" hidden></div>
 <div id="menu-aba" role="menu"></div>
+<div id="menu-mc" role="menu"></div>
 <div id="tooltip-celula"></div>
 <div id="ajuda-atalhos" style="display:none" role="dialog" aria-label="atalhos de teclado">
   <h2>atalhos de teclado</h2>
@@ -2669,12 +2703,11 @@ $("btn-pv-calc").onclick = calcularPivot;
 $("sel-pv-formula").onchange = () => { if (PIVOT) calcularPivot(); };
 $("chk-pv-grafico").onchange = () => { if (PIVOT) calcularPivot(); };
 $("btn-pv-sessao").onclick = () => {
-  const vel = ((e_ultimo || {}).metricas || {}).velas || [];
-  if (!vel.length) { $("pv-nota").textContent = "nada processado ainda"; return; }
-  const h = Math.max(...vel.map(v => v.h_micros)), l = Math.min(...vel.map(v => v.l_micros));
-  const vals = { o: vel[0].o_micros, h, l, c: vel[vel.length - 1].c_micros };
+  const r = ((e_ultimo || {}).metricas || {}).resumo_sessao;
+  if (!r) { $("pv-nota").textContent = "nada processado ainda"; return; }
+  const vals = { o: r.abertura_micros, h: r.maximo_micros, l: r.minimo_micros, c: r.ultimo_micros };
   for (const k in vals) $("inp-pv-" + k).value = px(vals[k]).trim();
-  $("pv-nota").textContent = "preenchido com as velas que a mesa guarda na tela (até as últimas 900); confira antes de calcular";
+  $("pv-nota").textContent = "preenchido com a abertura, máxima, mínima e o último preço de tudo que a mesa já processou nesta sessão; confira antes de calcular";
 };
 function pivotSvg(X0, X1, Y, lo, hi) {
   if (!PIVOT || !PIVOT.mostrar || !PIVOT.niveis) return "";
@@ -2733,6 +2766,7 @@ function retratoTela() {
     coloracao: clonar(COLORACAO),
     alertas_preco: ALERTAS_PRECO.slice(0, 50),
     fluxo_op: clonar(FLUXO_OP),
+    monitor: retratoMonitor(),
   };
 }
 function publicarTela() {
@@ -2748,6 +2782,284 @@ function publicarTela() {
   }, 800);
 }
 setInterval(publicarTela, 3000);
+
+// ---- r58: monitor de cotações em abas. Cada aba é uma lista de ativos da
+// Binance à vista com as cotações públicas das últimas 24 h (sem conta,
+// sem chave). A primeira linha, separada, é a sessão aberta na mesa,
+// calculada do que a mesa processou: as duas fontes nunca se misturam.
+const MC_COLS = [
+  ["ativo", "Ativo"], ["ultimo", "Último"], ["variacao", "Variação"], ["hora", "Hora"],
+  ["volume", "Volume"], ["financeiro", "Financeiro"], ["negocios", "Negócios"],
+  ["maximo", "Máximo"], ["minimo", "Mínimo"], ["abertura", "Abertura"], ["fech_ant", "Fech. ant."],
+  ["of_compra", "Of. compra"], ["of_venda", "Of. venda"], ["vwap", "VWAP"],
+];
+const MC_SIMB = /^[A-Z0-9]{2,20}$/;
+const MC_MAX = 50;
+function monitorPadrao() {
+  return {
+    abas: [{ nome: "Binance", simbolos: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"] }],
+    ativa: 0,
+    colunas: MC_COLS.map(c => c[0]).filter(c => c !== "financeiro"),
+    ordem: { col: null, desc: false },
+    intervalo_s: 5,
+    binance_on: true,
+  };
+}
+function lerMonitor() {
+  const p = monitorPadrao(), v = lerJson("wt-mesa.monitor", null);
+  if (!v || typeof v !== "object" || !Array.isArray(v.abas)) return p;
+  const abas = v.abas.filter(a => a && typeof a.nome === "string" && Array.isArray(a.simbolos)).slice(0, 20)
+    .map(a => ({ nome: a.nome.slice(0, 30) || "Aba", simbolos: [...new Set(a.simbolos.filter(x => typeof x === "string" && MC_SIMB.test(x)))].slice(0, MC_MAX) }));
+  if (!abas.length) return p;
+  const nomes = MC_COLS.map(c => c[0]);
+  const colunas = Array.isArray(v.colunas) ? nomes.filter(c => v.colunas.includes(c)) : p.colunas;
+  if (!colunas.includes("ativo")) colunas.unshift("ativo");
+  const o = v.ordem || {};
+  return {
+    abas, ativa: Number.isInteger(v.ativa) && v.ativa >= 0 && v.ativa < abas.length ? v.ativa : 0,
+    colunas,
+    ordem: { col: nomes.includes(o.col) ? o.col : null, desc: !!o.desc },
+    intervalo_s: Math.min(120, Math.max(2, Math.round(+v.intervalo_s || 5))),
+    binance_on: v.binance_on !== false,
+  };
+}
+let MC = lerMonitor();
+let MC_DADOS = {};          // símbolo -> linha da Binance (números)
+let mc_busca = { ms: 0, ok_ms: null, erro: null, avisos: [], andando: false };
+function guardarMonitor() { guardarJson("wt-mesa.monitor", MC); publicarTela(); }
+function mcAba() { return MC.abas[MC.ativa] || MC.abas[0]; }
+const e8n = (v) => v == null ? null : Number(v) / 1e8;
+function mcDeBinance(c) {
+  return {
+    ativo: c.simbolo, ultimo: e8n(c.ultimo_e8), variacao: e8n(c.variacao_pct_e8), hora: c.hora_ms,
+    volume: e8n(c.volume_e8), financeiro: e8n(c.financeiro_e8), negocios: c.negocios,
+    maximo: e8n(c.maximo_e8), minimo: e8n(c.minimo_e8), abertura: e8n(c.abertura_e8),
+    fech_ant: e8n(c.fech_anterior_e8), of_compra: e8n(c.oferta_compra_e8), of_venda: e8n(c.oferta_venda_e8),
+    vwap: e8n(c.vwap_e8),
+  };
+}
+// linha da sessão aberta na mesa (replay ou ao vivo), só do que já foi processado
+function mcLinhaSessao(e) {
+  if (!e || !e.metricas || !e.metricas.resumo_sessao) return null;
+  const r = e.metricas.resumo_sessao, m = e.metricas, q = e.quadro || {};
+  const u = (x) => x == null ? null : x / 1e6;
+  const abe = u(r.abertura_micros), ult = u(r.ultimo_micros);
+  return {
+    ativo: (e.ativo && e.ativo.simbolo) || ATIVO.simbolo, ultimo: ult,
+    variacao: abe ? (ult - abe) / abe * 100 : null, hora: e.relogio_ms ?? null,
+    volume: r.volume_sats / 1e8, financeiro: u(r.financeiro_agressor_micros), negocios: m.n_contados ?? null,
+    maximo: u(r.maximo_micros), minimo: u(r.minimo_micros), abertura: abe, fech_ant: null,
+    of_compra: Array.isArray(q.melhor_compra) ? u(q.melhor_compra[0]) : null,
+    of_venda: Array.isArray(q.melhor_venda) ? u(q.melhor_venda[0]) : null,
+    vwap: u(m.vwap_micros),
+  };
+}
+function mcPreco(v) {
+  if (v == null || !isFinite(v)) return "–";
+  const a = Math.abs(v), d = a >= 1000 ? 2 : a >= 1 ? 4 : a >= 0.01 ? 6 : 8;
+  return v.toLocaleString("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+function mcGrande(v) {
+  if (v == null || !isFinite(v)) return "–";
+  const a = Math.abs(v);
+  if (a >= 1e9) return (v / 1e9).toLocaleString("pt-BR", { maximumFractionDigits: 2 }) + " bi";
+  if (a >= 1e6) return (v / 1e6).toLocaleString("pt-BR", { maximumFractionDigits: 2 }) + " mi";
+  if (a >= 1e4) return (v / 1e3).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + " mil";
+  return v.toLocaleString("pt-BR", { maximumFractionDigits: 4 });
+}
+function mcCelula(col, l) {
+  const v = l[col];
+  switch (col) {
+    case "ativo": return [esc(v), ""];
+    case "variacao": return v == null ? ["–", "nd"] : [(v > 0 ? "+" : "") + v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + "%", v > 0 ? "sobe" : v < 0 ? "desce" : ""];
+    case "hora": return v == null ? ["–", "nd"] : [fmtH(v), ""];
+    case "volume": case "financeiro": return v == null ? ["–", "nd"] : [mcGrande(v), ""];
+    case "negocios": return v == null ? ["–", "nd"] : [Number(v).toLocaleString("pt-BR"), ""];
+    default: return v == null ? ["–", "nd"] : [mcPreco(v), ""];
+  }
+}
+function mcOrdenar(linhas) {
+  const { col, desc } = MC.ordem;
+  if (!col) return linhas;
+  const k = desc ? -1 : 1;
+  return linhas.slice().sort((a, b) => {
+    const x = a[col], y = b[col];
+    if (x == null && y == null) return 0;
+    if (x == null) return 1;
+    if (y == null) return -1;
+    return (typeof x === "string" ? x.localeCompare(y) : x - y) * k;
+  });
+}
+function mcLinhasAba() {
+  return mcAba().simbolos.map(s => MC_DADOS[s] || { ativo: s });
+}
+function renderMonitor() {
+  const abas = $("mc-abas");
+  if (!abas) return;
+  abas.innerHTML = MC.abas.map((a, i) =>
+    `<button class="mc-aba${i === MC.ativa ? " ativa" : ""}" data-i="${i}" title="clique duplo para renomear">${esc(a.nome)}` +
+    (MC.abas.length > 1 ? `<span class="x" data-fechar="${i}" title="fechar a aba">×</span>` : "") + `</button>`).join("");
+  const cols = MC_COLS.filter(c => MC.colunas.includes(c[0]));
+  $("mc-tab").tHead.innerHTML = "<tr>" + cols.map(([k, n]) =>
+    `<th data-col="${k}">${n}${MC.ordem.col === k ? (MC.ordem.desc ? " ▼" : " ▲") : ""}</th>`).join("") + "</tr>";
+  const linha = (l, cls, rotulo) => `<tr class="${cls}" data-simbolo="${esc(l.ativo)}">` + cols.map(([k]) => {
+    const [t, c] = mcCelula(k, l);
+    return `<td class="${c}">${k === "ativo" && rotulo ? t + " <span class='nd'>" + rotulo + "</span>" : t}</td>`;
+  }).join("") + "</tr>";
+  const ses = mcLinhaSessao(e_ultimo);
+  let html = ses ? linha(ses, "mc-sessao", e_ultimo.ao_vivo ? "(sessão da mesa, ao vivo)" : "(sessão da mesa, gravada)") : "";
+  html += mcOrdenar(mcLinhasAba()).map(l => linha(l, "", "")).join("");
+  if (!mcAba().simbolos.length) html += `<tr><td class="nd" colspan="${cols.length}">aba vazia: escreva um símbolo e clique em + ativo</td></tr>`;
+  $("mc-tab").tBodies[0].innerHTML = html;
+  let nota;
+  if (!MC.binance_on) nota = "Cotações da Binance desligadas: só a linha da sessão da mesa.";
+  else if (mc_busca.erro) nota = "Binance: " + mc_busca.erro + (mc_busca.ok_ms ? ". Valores da última busca boa, às " + fmtH(mc_busca.ok_ms) : "") + ".";
+  else if (mc_busca.ok_ms) nota = "Binance à vista, janela das últimas 24 h, atualizado às " + fmtH(mc_busca.ok_ms) + " (hora UTC).";
+  else nota = "Buscando as cotações da Binance...";
+  if (mc_busca.avisos.length) nota += " Não encontrados: " + mc_busca.avisos.length + ".";
+  $("mc-nota").textContent = nota + " A linha de cima é a sessão aberta na mesa, com a variação desde a abertura da sessão. Não é previsão nem recomendação.";
+}
+async function buscarMonitor() {
+  const simbolos = mcAba().simbolos.slice();
+  if (!simbolos.length || mc_busca.andando) return;
+  mc_busca.andando = true; mc_busca.ms = Date.now();
+  try {
+    const r = await invoke("mesa_cotacoes", { simbolos });
+    for (const c of r.cotacoes || []) MC_DADOS[c.simbolo] = mcDeBinance(c);
+    mc_busca.avisos = r.avisos || []; mc_busca.erro = null; mc_busca.ok_ms = Date.now();
+  } catch (err) {
+    mc_busca.erro = String(err && err.message || err);
+  } finally {
+    mc_busca.andando = false;
+  }
+  if (visivel("cotacoes")) renderMonitor();
+}
+function tickMonitor() {
+  if (!$("sec-cotacoes") || !visivel("cotacoes")) return;
+  if (MC.binance_on && Date.now() - mc_busca.ms >= MC.intervalo_s * 1000) buscarMonitor();
+  renderMonitor();
+}
+setInterval(tickMonitor, 1000);
+function retratoMonitor() {
+  return {
+    abas: clonar(MC.abas), ativa: MC.ativa, binance_ligada: MC.binance_on,
+    atualizado_ms: mc_busca.ok_ms, erro: mc_busca.erro,
+    cotacoes_binance: mcAba().simbolos.filter(s => MC_DADOS[s]).map(s => MC_DADOS[s]),
+    sessao_da_mesa: mcLinhaSessao(e_ultimo),
+  };
+}
+function mcAdicionar(txt) {
+  const a = mcAba(), novos = String(txt || "").toUpperCase().split(/[\s,;]+/).filter(Boolean);
+  const ruins = novos.filter(s => !MC_SIMB.test(s));
+  for (const s of novos) if (MC_SIMB.test(s) && !a.simbolos.includes(s) && a.simbolos.length < MC_MAX) a.simbolos.push(s);
+  guardarMonitor(); mc_busca.ms = 0; renderMonitor();
+  return ruins;
+}
+function mcTirar(s) {
+  const a = mcAba(); a.simbolos = a.simbolos.filter(x => x !== s);
+  guardarMonitor(); renderMonitor();
+}
+function mcNovaAba(nome) {
+  if (MC.abas.length >= 20) return;
+  MC.abas.push({ nome: (String(nome || "").trim().slice(0, 30)) || "Aba " + (MC.abas.length + 1), simbolos: [] });
+  MC.ativa = MC.abas.length - 1; guardarMonitor(); renderMonitor();
+}
+function mcFecharAba(i) {
+  if (MC.abas.length <= 1) return;
+  MC.abas.splice(i, 1);
+  if (MC.ativa >= MC.abas.length) MC.ativa = MC.abas.length - 1;
+  guardarMonitor(); mc_busca.ms = 0; renderMonitor();
+}
+function mcColunas() {
+  $("mc-colunas").innerHTML = MC_COLS.filter(c => c[0] !== "ativo").map(([k, n]) =>
+    `<label><input type="checkbox" data-mc-col="${k}"${MC.colunas.includes(k) ? " checked" : ""}> ${n}</label>`).join("");
+}
+// menu do botão direito numa linha
+function fecharMenuMc() { const m = $("menu-mc"); if (m) m.style.display = "none"; }
+function abrirMenuMc(simbolo, x, y) {
+  const m = $("menu-mc"), daSessao = simbolo === ATIVO.simbolo;
+  let h = `<div class="dica">${esc(simbolo)}</div>`;
+  if (daSessao) {
+    for (const [p, n] of [["candles", "abrir o gráfico"], ["livro", "abrir o livro de ofertas"], ["dom", "abrir o Super DOM"], ["fita", "abrir a fita de negócios"]])
+      h += `<button data-mc-acao="painel" data-p="${p}">${n}</button>`;
+  } else {
+    h += `<div class="dica">a mesa está com ${esc(ATIVO.simbolo)} aberto; gráfico, livro, DOM e fita mostram a sessão da mesa</div>`;
+    h += `<button data-mc-acao="vivo">ler ${esc(simbolo)} ao vivo na mesa (troca a sessão aberta)</button>`;
+  }
+  if (mcAba().simbolos.includes(simbolo)) h += `<button data-mc-acao="tirar">tirar ${esc(simbolo)} desta aba</button>`;
+  m.innerHTML = h; m.dataset.simbolo = simbolo;
+  m.style.display = "block";
+  m.style.left = Math.min(x, innerWidth - 260) + "px"; m.style.top = Math.min(y, innerHeight - 180) + "px";
+}
+async function lerAoVivo(simbolo) {
+  if (!MC_SIMB.test(simbolo)) return;
+  const e = e_ultimo || {};
+  if (e.ao_vivo && !e.vivo_parado && !e.vivo_terminal) {
+    try { await invoke("mesa_ao_vivo_parar"); } catch (err) { /* já parou */ }
+  }
+  const inp = $("inp-simbolo"); if (inp) inp.value = simbolo;
+  try { await invoke("mesa_ao_vivo_iniciar", { duracao: 90, simbolo }); }
+  catch (err) { $("mc-nota").textContent = "não deu para iniciar a leitura ao vivo: " + String(err && err.message || err); }
+}
+if ($("sec-cotacoes")) {
+  $("chk-mc-binance").checked = MC.binance_on;
+  $("inp-mc-intervalo").value = MC.intervalo_s;
+  mcColunas();
+  $("chk-mc-binance").onchange = (ev) => { MC.binance_on = ev.target.checked; mc_busca.ms = 0; guardarMonitor(); renderMonitor(); };
+  $("inp-mc-intervalo").onchange = (ev) => {
+    MC.intervalo_s = Math.min(120, Math.max(2, Math.round(+ev.target.value || 5)));
+    ev.target.value = MC.intervalo_s; guardarMonitor();
+  };
+  $("btn-mc-add").onclick = () => {
+    const ruins = mcAdicionar($("inp-mc-simbolo").value);
+    $("inp-mc-simbolo").value = "";
+    if (ruins.length) $("mc-nota").textContent = "símbolo inválido: " + ruins.join(", ") + " (use letras e números, ex.: ADAUSDT)";
+  };
+  $("inp-mc-simbolo").onkeydown = (ev) => { if (ev.key === "Enter") $("btn-mc-add").click(); };
+  $("btn-mc-aba").onclick = () => { mcNovaAba($("inp-mc-simbolo").value); $("inp-mc-simbolo").value = ""; };
+  $("mc-colunas").onchange = (ev) => {
+    const k = ev.target.dataset.mcCol; if (!k) return;
+    MC.colunas = MC_COLS.map(c => c[0]).filter(c => c === "ativo" || (c === k ? ev.target.checked : MC.colunas.includes(c)));
+    guardarMonitor(); renderMonitor();
+  };
+  $("mc-abas").onclick = (ev) => {
+    const f = ev.target.closest("[data-fechar]");
+    if (f) { mcFecharAba(+f.dataset.fechar); return; }
+    const b = ev.target.closest(".mc-aba"); if (!b) return;
+    MC.ativa = +b.dataset.i; mc_busca.ms = 0; guardarMonitor(); renderMonitor();
+  };
+  $("mc-abas").ondblclick = (ev) => {
+    const b = ev.target.closest(".mc-aba"); if (!b) return;
+    const i = +b.dataset.i, inp = document.createElement("input");
+    inp.value = MC.abas[i].nome; inp.size = 12; inp.maxLength = 30;
+    b.replaceWith(inp); inp.focus(); inp.select();
+    const fim = () => { const n = inp.value.trim(); if (n) MC.abas[i].nome = n; guardarMonitor(); renderMonitor(); };
+    inp.onblur = fim; inp.onkeydown = (e2) => { if (e2.key === "Enter") inp.blur(); if (e2.key === "Escape") { inp.value = ""; inp.blur(); } };
+  };
+  $("mc-tab").tHead.onclick = (ev) => {
+    const th = ev.target.closest("th[data-col]"); if (!th) return;
+    const k = th.dataset.col;
+    MC.ordem = MC.ordem.col === k ? (MC.ordem.desc ? { col: null, desc: false } : { col: k, desc: true }) : { col: k, desc: false };
+    guardarMonitor(); renderMonitor();
+  };
+  $("mc-tab").tBodies[0].oncontextmenu = (ev) => {
+    const tr = ev.target.closest("tr[data-simbolo]"); if (!tr) return;
+    ev.preventDefault(); abrirMenuMc(tr.dataset.simbolo, ev.clientX, ev.clientY);
+  };
+  $("mc-tab").tBodies[0].ondblclick = (ev) => {
+    const tr = ev.target.closest("tr[data-simbolo]");
+    if (tr && tr.dataset.simbolo === ATIVO.simbolo) mostrarPainel("candles");
+  };
+  $("menu-mc").onclick = (ev) => {
+    const b = ev.target.closest("[data-mc-acao]"); if (!b) return;
+    const s = $("menu-mc").dataset.simbolo; fecharMenuMc();
+    if (b.dataset.mcAcao === "painel") mostrarPainel(b.dataset.p);
+    else if (b.dataset.mcAcao === "vivo") lerAoVivo(s);
+    else if (b.dataset.mcAcao === "tirar") mcTirar(s);
+  };
+  document.addEventListener("mousedown", (ev) => { if (!ev.target.closest("#menu-mc")) fecharMenuMc(); });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") fecharMenuMc(); });
+}
 
 function renderVolLiq(m, tr) {
   const box = $("ch-volliq");
@@ -3040,6 +3352,7 @@ const CATALOGO = {
   forca:    ["sec-forca", "Força de Agressão"],
   pivot:    ["sec-pivot", "Calculadora Pivot"],
   coloracao: ["sec-coloracao", "Regras de coloração"],
+  cotacoes: ["sec-cotacoes", "Monitor de cotações"],
   volliq:   ["sec-volliq", "Volume e saldo"],
   perfil:   ["sec-perfil", "Perfil de volume"],
   range:    ["sec-range", "Candles de range"],
@@ -3273,6 +3586,7 @@ function irTela(i) {
   tela_i = i; mudouTela();
 }
 function mostrarPainel(p) {
+  if (!Object.hasOwn(CATALOGO, p)) return;
   let ti = naTela(telaAtual(), p) ? tela_i : telas.findIndex(t => naTela(t, p));
   if (ti < 0) { abrirPainel(p); return; }
   tela_i = ti;
@@ -3606,14 +3920,8 @@ $("lista-paineis").onchange = (ev) => {
   if (c.checked) abrirPainel(c.dataset.painel);
   else { tirarPainel(telaAtual(), c.dataset.painel); mudouTela(); }
 };
-// r57: Ferramentas › abrir na tela: traz para a frente se já estiver na
-// tela, senão abre numa janela nova
-function mostrarPainel(p) {
-  if (!Object.hasOwn(CATALOGO, p)) return;
-  const t = telaAtual(), i = ondeEsta(t, p);
-  if (i >= 0) { t.jan[i].ativa = p; mudouTela(); }
-  else abrirPainel(p);
-}
+// r57: Ferramentas › abrir na tela usa mostrarPainel (em "ações"): traz
+// para a frente onde estiver, até numa janela solta, senão abre
 document.querySelectorAll("[data-mostrar]").forEach(b => b.addEventListener("click", () => {
   mostrarPainel(b.dataset.mostrar);
   const m = b.closest("details.mn"); if (m) m.open = false;

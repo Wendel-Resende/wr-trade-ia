@@ -1071,6 +1071,18 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
         wt_core::indicadores_fluxo::media_movel(&f_c, t, n),
         wt_core::indicadores_fluxo::media_movel(&f_v, t, n),
         wt_core::indicadores_fluxo::media_movel(&f_s, t, n)));
+    // r58: resumo da sessão inteira para o monitor de cotações (todas as
+    // velas, não só as 900 da janela)
+    let resumo_sessao = match (velas_all_owned.first(), velas_all_owned.last()) {
+        (Some((_, a)), Some((_, z))) => json!({
+            "abertura_micros": a.o, "ultimo_micros": z.c,
+            "maximo_micros": velas_all_owned.iter().map(|(_, c)| c.h).max(),
+            "minimo_micros": velas_all_owned.iter().map(|(_, c)| c.l).min(),
+            "volume_sats": velas_all_owned.iter().map(|(_, c)| c.vol_sats).sum::<u64>(),
+            "financeiro_agressor_micros": velas_all_owned.iter().map(|(_, c)| c.fin_buy + c.fin_sell).sum::<i128>() as i64,
+        }),
+        _ => Value::Null,
+    };
     let fluxo_op_json = json!({
         "tipo": fop.tipo.nome(), "acumulo": fop.acumulo.nome(),
         "acumulo_efetivo": fop.acumulo.efetivo(st.periodo_ui).nome(),
@@ -1280,6 +1292,7 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
             "velas": velas,
             // r57: opções em uso da Força de Agressão / saldo acumulado
             "fluxo_op": fluxo_op_json,
+            "resumo_sessao": resumo_sessao,
             "vwap_serie": serie,
             "volume_preco": vol_preco,
             "marcas_agressao": marcas_agressao,
@@ -2299,6 +2312,13 @@ fn publicar_tela(st: &EstadoFeed, dados: &Value) -> Result<std::path::PathBuf, S
 fn mesa_publicar_tela(estado: State<'_, Arc<Mutex<EstadoFeed>>>, dados: Value) -> Result<(), String> {
     let st = estado.lock().unwrap();
     publicar_tela(&st, &dados).map(|_| ())
+}
+
+/// r58: cotações públicas de 24 h da Binance para o monitor (sem conta).
+#[tauri::command]
+async fn mesa_cotacoes(simbolos: Vec<String>) -> Result<Value, String> {
+    let (c, avisos) = wt_core::cotacoes::buscar_binance(wt_core::cotacoes::BINANCE_API, &simbolos).await?;
+    Ok(wt_core::cotacoes::resposta_json(&c, &avisos))
 }
 
 #[tauri::command]
@@ -3665,6 +3685,7 @@ fn main() {
             mesa_carregar,
             mesa_set_fluxo,
             mesa_publicar_tela,
+            mesa_cotacoes,
             mesa_estado,
             mesa_pausar,
             mesa_retomar,
@@ -4154,6 +4175,11 @@ mod testes {
         assert_eq!(v[1]["fluxo"]["ms"], 0.5);
         assert_eq!(e["metricas"]["fluxo_op"]["media_n"], 2);
         assert_eq!(e["metricas"]["fluxo_op"]["fuso_ms"], 0);
+        let r = &e["metricas"]["resumo_sessao"];
+        assert_eq!(r["abertura_micros"], 90_000_500_000i64);
+        assert_eq!(r["ultimo_micros"], 90_001_000_000i64);
+        assert_eq!(r["maximo_micros"], 90_001_000_000i64);
+        assert_eq!(r["volume_sats"], 185_000_000);
         for (t, a, m, n) in [("x", "total", "", 0), ("quantidade", "semanal", "", 0),
                              ("quantidade", "total", "wilder", 1), ("quantidade", "total", "?", 9)] {
             assert!(fluxo_opcoes(t, a, m, n).is_err(), "{t} {a} {m} {n}");
