@@ -72,12 +72,17 @@ pub fn parse_1e8(texto: &str) -> Option<i128> {
 /// E múltiplo do tick (0,01 USDT = 10.000 micros): fora disso é recusado,
 /// não arredondado.
 pub fn parse_preco_micros(texto: &str) -> Option<PrecoMicros> {
+    parse_preco_micros_tick(texto, TICK_MICROS)
+}
+
+/// Mesmo critério com o passo de preço do ativo da sessão (r34).
+pub fn parse_preco_micros_tick(texto: &str, tick: PrecoMicros) -> Option<PrecoMicros> {
     let v = parse_1e8(texto)?;
     if v % 100 != 0 {
         return None; // precisão além de milionésimos
     }
     let micros = (v / 100) as PrecoMicros;
-    if micros % TICK_MICROS != 0 {
+    if tick <= 0 || micros % tick != 0 {
         return None; // fora da grade do tick
     }
     Some(micros)

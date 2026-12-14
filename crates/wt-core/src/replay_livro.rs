@@ -20,8 +20,10 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
+use crate::ativo::Ativo;
+
 use crate::connectors::binance_livro::{
-    parse_preco_micros, parse_qtd_sats, Acao, DiffDepth, Livro, SnapshotLivro,
+    parse_preco_micros_tick, parse_qtd_sats, Acao, DiffDepth, Livro, SnapshotLivro,
 };
 
 /// Acima deste silêncio de profundidade, o estado exibido vira "defasado"
@@ -41,13 +43,13 @@ pub fn payload_obj(v: &Value) -> Value {
 
 /// Validação atômica de níveis: OU o evento inteiro é aceito OU nenhum
 /// nível é aplicado (livro parcial nunca é aplicado como válido).
-fn parse_lado_atomico(arr_opt: Option<&Vec<Value>>) -> Option<Vec<(i64, u64)>> {
+fn parse_lado_atomico(arr_opt: Option<&Vec<Value>>, tick: i64) -> Option<Vec<(i64, u64)>> {
     let arr = arr_opt?;
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let p = item.get(0).and_then(|x| x.as_str())?;
         let q = item.get(1).and_then(|x| x.as_str())?;
-        out.push((parse_preco_micros(p)?, parse_qtd_sats(q)?));
+        out.push((parse_preco_micros_tick(p, tick)?, parse_qtd_sats(q)?));
     }
     Some(out)
 }
@@ -72,7 +74,7 @@ pub struct Ponte {
 /// aplicado como válido.
 fn bridging(livro: &mut Livro, hold: &mut Vec<Value>,
             luid: u64, snapshot_linha: u64, ponte: &mut Ponte,
-            ultima_depth_valida_recepcao: &mut Option<i64>) {
+            ultima_depth_valida_recepcao: &mut Option<i64>, ativo: &Ativo) {
     ponte.retidos = hold.len();
     ponte.snapshot_linha = snapshot_linha;
     // Passo 3 oficial: se o lastUpdateId do snapshot é estritamente menor que
@@ -143,7 +145,7 @@ fn bridging(livro: &mut Livro, hold: &mut Vec<Value>,
     for v in &remanescentes {
         let recebido = v.get("received_local_ms").and_then(|x| x.as_i64()).unwrap_or(0);
         let linha = v.get("linha").and_then(|x| x.as_u64()).unwrap_or(0);
-        match diff_de(&v["raw_payload"], recebido) {
+        match diff_de(&v["raw_payload"], recebido, ativo) {
             Some(diff) => {
                 if livro.aplicar_diff(&diff) == Acao::Aplicado {
                     if ponte.primeiro.is_none() {
@@ -176,11 +178,11 @@ fn bridging(livro: &mut Livro, hold: &mut Vec<Value>,
     hold.clear();
 }
 
-fn diff_de(payload: &Value, recebido_ms: i64) -> Option<DiffDepth> {
+fn diff_de(payload: &Value, recebido_ms: i64, ativo: &Ativo) -> Option<DiffDepth> {
     if payload.get("e").and_then(|x| x.as_str()) != Some("depthUpdate") {
         return None;
     }
-    if payload.get("s").and_then(|x| x.as_str()) != Some("BTCUSDT") {
+    if payload.get("s").and_then(|x| x.as_str()) != Some(ativo.simbolo.as_str()) {
         return None; // símbolo validado
     }
     let U = payload.get("U").and_then(|x| x.as_u64())?;
@@ -188,16 +190,16 @@ fn diff_de(payload: &Value, recebido_ms: i64) -> Option<DiffDepth> {
     if U > u {
         return None; // intervalo inválido
     }
-    let bids = parse_lado_atomico(payload.get("b").and_then(|x| x.as_array()))?;
-    let asks = parse_lado_atomico(payload.get("a").and_then(|x| x.as_array()))?;
+    let bids = parse_lado_atomico(payload.get("b").and_then(|x| x.as_array()), ativo.tick_micros)?;
+    let asks = parse_lado_atomico(payload.get("a").and_then(|x| x.as_array()), ativo.tick_micros)?;
     let E = payload.get("E").and_then(|x| x.as_i64()).unwrap_or(recebido_ms);
     Some(DiffDepth { event_ms: E, first_update_id: U, last_update_id: u, bids, asks })
 }
 
-fn snapshot_de(v: &Value) -> Option<SnapshotLivro> {
+fn snapshot_de(v: &Value, tick: i64) -> Option<SnapshotLivro> {
     let luid = v.get("last_update_id").and_then(|x| x.as_u64())?;
-    let bids = parse_lado_atomico(v.get("bids").and_then(|x| x.as_array()))?;
-    let asks = parse_lado_atomico(v.get("asks").and_then(|x| x.as_array()))?;
+    let bids = parse_lado_atomico(v.get("bids").and_then(|x| x.as_array()), tick)?;
+    let asks = parse_lado_atomico(v.get("asks").and_then(|x| x.as_array()), tick)?;
     Some(SnapshotLivro { last_update_id: luid, bids, asks })
 }
 
@@ -282,6 +284,9 @@ pub struct ReplaySessao {
     pub ultima_depth_valida_recepcao: Option<i64>,
     pub ultima_trade_recepcao: Option<i64>,
     pub ultimo_E_visto: Option<i64>,
+    /// r34: ativo da sessão (símbolo validado nas atualizações e passo de
+    /// preço da grade). Padrão BTCUSDT.
+    pub ativo: Ativo,
 }
 
 impl ReplaySessao {
@@ -312,7 +317,14 @@ impl ReplaySessao {
             ultima_depth_valida_recepcao: None,
             ultima_trade_recepcao: None,
             ultimo_E_visto: None,
+            ativo: Ativo::btcusdt(),
         }
+    }
+
+    /// Mesma sessão para outro ativo (antes de alimentar).
+    pub fn com_ativo(mut self, ativo: Ativo) -> Self {
+        self.ativo = ativo;
+        self
     }
 
     /// Relógio do replay: hora observada da linha atual.
@@ -374,7 +386,7 @@ impl ReplaySessao {
         let tipo = v.get("tipo").and_then(|t| t.as_str()).unwrap_or("");
         match tipo {
             "snapshot" => {
-                match snapshot_de(v) {
+                match snapshot_de(v, self.ativo.tick_micros) {
                     None => self.linhas_invalidas += 1, // snapshot inválido não define livro
                     Some(snap) => {
                         let recebido = v.get("recebido_ms").and_then(|x| x.as_i64())
@@ -387,7 +399,8 @@ impl ReplaySessao {
                                                 primeiro: None, snapshot_linha: n };
                         let antes = self.livro.resincronizacoes;
                         bridging(&mut self.livro, &mut self.hold, snap.last_update_id,
-                                 n, &mut ponte, &mut self.ultima_depth_valida_recepcao);
+                                 n, &mut ponte, &mut self.ultima_depth_valida_recepcao,
+                                 &self.ativo);
                         let falhou = ponte.status == "falha"
                             || self.livro.resincronizacoes > antes;
                         if self.snapshots_vistos == 1 {
@@ -417,7 +430,7 @@ impl ReplaySessao {
                         "received_local_ms": recebido, "linha": n,
                     }));
                 } else {
-                    match diff_de(&payload, recebido) {
+                    match diff_de(&payload, recebido, &self.ativo) {
                         None => self.eventos_invalidos += 1, // quarentena inteira do evento
                         Some(diff) => {
                             match self.livro.aplicar_diff(&diff) {

@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::sim::Level;
-use crate::connectors::binance_livro::{parse_preco_micros, parse_qtd_sats, EstadoLivro};
+use crate::connectors::binance_livro::{parse_preco_micros_tick, parse_qtd_sats, EstadoLivro};
 use crate::governance::types::Side;
 use crate::replay_livro::{payload_obj, ReplaySessao};
 
@@ -59,6 +59,12 @@ impl ReplayFeed {
         Self { sessao: ReplaySessao::novo(usize::MAX, depth), depth: depth.max(1), was_valid: false, n: 0 }
     }
 
+    /// r34: feed para o ativo da sessão (símbolo e passo de preço).
+    pub fn com_ativo(mut self, ativo: crate::ativo::Ativo) -> Self {
+        self.sessao.ativo = ativo;
+        self
+    }
+
     pub fn push_line(&mut self, v: &Value) -> Vec<SimEvent> {
         self.n += 1;
         self.sessao.alimentar(v, self.n);
@@ -70,7 +76,7 @@ impl ReplayFeed {
             .unwrap_or(0);
         let tipo = v.get("tipo").and_then(Value::as_str).unwrap_or("");
         match tipo {
-            "trade" => trade_of(v, ts).into_iter().collect(),
+            "trade" => trade_of(v, ts, self.sessao.ativo.tick_micros).into_iter().collect(),
             "snapshot" | "depth" | "decisao" => self.book_event(ts),
             _ => Vec::new(),
         }
@@ -114,9 +120,9 @@ impl ReplayFeed {
 
 /// Negócio Binance: `p` preço, `q` quantidade, `m` = comprador é o passivo
 /// (agressor vendeu). Sem `m`, agressor desconhecido (nunca inferido).
-fn trade_of(v: &Value, ts: i64) -> Option<SimEvent> {
+fn trade_of(v: &Value, ts: i64, tick: i64) -> Option<SimEvent> {
     let p = payload_obj(v);
-    let price = parse_preco_micros(p.get("p")?.as_str()?)?;
+    let price = parse_preco_micros_tick(p.get("p")?.as_str()?, tick)?;
     let qty = parse_qtd_sats(p.get("q")?.as_str()?)?;
     let aggressor = match p.get("m").and_then(Value::as_bool) {
         Some(true) => Some(Side::Sell),

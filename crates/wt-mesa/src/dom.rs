@@ -55,6 +55,8 @@ pub struct EntradaDom<'a> {
     pub marcas: &'a Value,
     pub vwap_micros: Option<i64>,
     pub passo_ticks: i64,
+    /// r34: passo de preço do ativo da sessão (micros).
+    pub tick: i64,
 }
 
 #[derive(Default, Clone)]
@@ -88,7 +90,8 @@ fn cobertura(niveis: impl Iterator<Item = i64>) -> Option<(i64, i64)> {
 }
 
 pub fn dom_json(e: &EntradaDom) -> Value {
-    let w = e.passo_ticks * TICK;
+    let tick = e.tick.max(1);
+    let w = e.passo_ticks * tick;
     let valido = matches!(e.livro.estado(), EstadoLivro::Valido);
     let (bids, asks) = if valido { e.livro.profundidade(usize::MAX) } else { (vec![], vec![]) };
     let melhor_compra = bids.first().map(|x| x.0);
@@ -218,10 +221,10 @@ pub fn dom_json(e: &EntradaDom) -> Value {
             // (acima da melhor compra não há compra, zero conhecido); venda
             // de (-∞, pior venda]. Faixa cortando o pior nível é desconhecida.
             let conhece_c = valido && pior_compra.is_some_and(|p| b >= p);
-            let conhece_v = valido && pior_venda.is_some_and(|p| b + w - TICK <= p);
+            let conhece_v = valido && pior_venda.is_some_and(|p| b + w - tick <= p);
             let d = |lado: usize, agora: u64, cob: Option<(i64, i64)>, conhece: bool| -> Value {
                 let Some((lo, hi)) = cob else { return Value::Null };
-                let dentro = if lado == 0 { b >= lo } else { b + w - TICK <= hi };
+                let dentro = if lado == 0 { b >= lo } else { b + w - tick <= hi };
                 if !(conhece && dentro) {
                     return Value::Null;
                 }
@@ -302,7 +305,7 @@ mod tests {
     fn rodar(l: &Livro, negs: &[LinhaNegocio], antes: Option<RepousoAntes>, marcas: &Value, passo: i64) -> Value {
         dom_json(&EntradaDom {
             livro: l, negocios: negs, agora_ms: Some(100_000), repouso_antes: antes,
-            marcas, vwap_micros: Some(P - TICK), passo_ticks: passo,
+            marcas, vwap_micros: Some(P - TICK), passo_ticks: passo, tick: TICK,
         })
     }
 

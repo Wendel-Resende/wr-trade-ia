@@ -42,6 +42,7 @@ use wt_core::connectors::binance_livro::{
 use wt_core::replay_livro::{formatar_preco, ReplaySessao};
 
 use wt_core::agressao::alertas::{Alertas, Regras as RegrasAlerta};
+use wt_core::ativo::Ativo;
 use wt_core::agressao::sessao::LeituraSessao;
 use wt_core::backtest::fluxo::{backtest_fita, Params as ParamsBacktest};
 use wt_core::fita_mesa::{
@@ -88,6 +89,9 @@ struct VivoEstado {
     obs_pos: usize,
     obs_ms: i64,
     obs_ciclo: String, // último ciclo registrado (transições também se gravam)
+    /// r34: ativo da captura ainda não lido (`ativo.json` da captura);
+    /// a fita só é consumida depois, com o passo de preço certo.
+    ativo_pendente: bool,
 }
 
 fn wall_ms() -> i64 {
@@ -105,6 +109,8 @@ struct SessaoCarregada {
     origem: String,
     simbolo: String,
     max_hora_ms: i64, // maior horário da fita (teto do relógio no fim)
+    /// r34: ativo da sessão (símbolo, moedas, passo de preço).
+    ativo: Ativo,
 }
 
 /// Vela temporal agregada (OHLCV + saldo do intervalo), por bucket de tempo.
@@ -392,6 +398,10 @@ struct EstadoFeed {
     vivo: Option<VivoEstado>, // leitura pública ao vivo (explícita; replay é o padrão)
     /// r33: ordens SIMULADAS propostas pelo DOM e aprovadas na tela.
     ordens: ordens::OrdensSim,
+    /// r34: ativo da sessão e preço de referência dos limiares (primeiro
+    /// negócio). Ao vivo, a referência chega com o primeiro negócio.
+    ativo: Ativo,
+    preco_ref: Option<i64>,
 }
 
 impl EstadoFeed {
@@ -422,7 +432,9 @@ impl EstadoFeed {
             terminou: false,
             ultimo_tick: Instant::now(),
             vivo: None,
-            ordens: ordens::OrdensSim::novo("BTCUSDT", dom::TICK),
+            ordens: ordens::OrdensSim::novo(&Ativo::btcusdt()),
+            ativo: Ativo::btcusdt(),
+            preco_ref: None,
         }
     }
 }
@@ -492,10 +504,19 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
         Value::Null
     };
     let mut bloqueios = validar_sessao(&fita, &meta);
+    // r34: ativo da captura; sem passo de preço gravado (fora BTCUSDT) a
+    // sessão é bloqueada com o motivo, nunca lida com passo chutado.
+    let ativo = match Ativo::da_meta(&meta) {
+        Ok(a) => a,
+        Err(e) => {
+            bloqueios.push(e);
+            Ativo::btcusdt()
+        }
+    };
     // Campos numéricos inválidos ou ausentes na gravação bloqueiam a sessão:
     // não se exibe cotação nem saldo a partir de dado malformado.
     let mut negocios = Vec::new();
-    let mut acc = AcumuladorNegocios::novo();
+    let mut acc = AcumuladorNegocios::com_tick(ativo.tick_micros);
     let mut max_hora_ms: i64 = 0;
     for (n, v) in fita.iter().enumerate() {
         if let Some(h) = hora_linha(v) {
@@ -517,6 +538,7 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
         origem,
         simbolo,
         max_hora_ms,
+        ativo,
     }, bloqueios))
 }
 
@@ -981,7 +1003,7 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
                 lo = lo.min(w);
                 hi = hi.max(w);
             }
-            let pad = ((hi - lo) / 12).max(calor::BANDA);
+            let pad = ((hi - lo) / 12).max(st.metricas.calor.banda());
             st.metricas.calor.mapa_json(
                 a.0 * st.periodo_ui, b.0 * st.periodo_ui + st.periodo_ui,
                 lo - pad, hi + pad, CALOR_LINHAS, CALOR_COLUNAS, st.instante_ms)
@@ -1085,6 +1107,13 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     out["metricas"]["vwap_desvio_serie"] = json!(desvio_serie);
     // r32: linha do tempo do replay (início e fim da gravação; null ao vivo)
     out["ordens_sim"] = st.ordens.json();
+    out["ativo"] = json!({
+        "simbolo": st.ativo.simbolo,
+        "base": st.ativo.base,
+        "cotacao": st.ativo.cotacao,
+        "tick_micros": st.ativo.tick_micros,
+        "casas_preco": st.ativo.casas_preco(),
+    });
     out["linha_tempo"] = match (&st.sessao, st.vivo.is_none()) {
         (Some(s), true) => json!({
             "inicio_ms": inicio_sessao_ms(s), "fim_ms": s.max_hora_ms,
@@ -1156,6 +1185,15 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
         }
         st.negocios_vistos += 1;
         if let Some(nrow) = sessao.negocios.get(st.negocios_vistos - 1) {
+            if st.preco_ref.is_none() && nrow.conta {
+                // r34 (ao vivo): o primeiro negócio dá a referência dos
+                // limiares; nenhum negócio foi lido antes dele
+                st.preco_ref = Some(nrow.preco_micros);
+                if !st.ativo.eh_btcusdt() {
+                    st.metricas.agressao = st.ativo.leitura("mesa", nrow.preco_micros);
+                }
+                st.ordens.trocar_ativo(&st.ativo, st.preco_ref);
+            }
             st.metricas.registrar(nrow, Some(&st.replay.livro)); // só negócios processados, uma vez
             if nrow.conta {
                 // r33: mesmo negócio, uma vez, para a fila do simulador
@@ -1342,8 +1380,9 @@ fn vivo_alimentar(st: &mut EstadoFeed, v: Value, linha: usize) {
         negocios: Vec::new(),
         meta: Value::Null,
         origem: "Binance Spot ao vivo (dados públicos; sem conta, sem sinal)".into(),
-        simbolo: "BTCUSDT".into(),
+        simbolo: st.ativo.simbolo.clone(),
         max_hora_ms: 0,
+        ativo: st.ativo.clone(),
     });
     if let Some(h) = hora_linha(&v) {
         if h > sessao.max_hora_ms {
@@ -1472,6 +1511,53 @@ fn vivo_tail(st: &mut EstadoFeed) {
 /// bytes novos, inválidas/truncamento sinalizados e alimentação da
 /// sessão. Separada para o dreno final do terminal usar a mesma rotina.
 fn vivo_ler_fita(st: &mut EstadoFeed) {
+    // r34: a captura de outro ativo grava `ativo.json` antes da fita; sem
+    // ele não se lê nada (o passo de preço decide o que é válido).
+    if st.vivo.as_ref().is_some_and(|v| v.ativo_pendente) {
+        let dir = st.vivo.as_ref().map(|v| v.dir.clone()).unwrap_or_default();
+        let arq = std::path::Path::new(&dir).join("ativo.json");
+        let Some(j) = std::fs::read_to_string(&arq).ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+            // a captura saiu sem gravar o ativo (símbolo inexistente,
+            // rede): motivo visível, nada exibido como atual
+            let saiu = st.vivo.as_mut()
+                .and_then(|v| v.child.as_mut())
+                .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))));
+            if saiu {
+                let msg = "a captura ao vivo terminou sem gravar o ativo \
+                           (símbolo inexistente ou sem rede); veja a saída do \
+                           capturador".to_string();
+                if !st.bloqueios.contains(&msg) {
+                    st.bloqueios.push(msg);
+                }
+                if let Some(v) = st.vivo.as_mut() {
+                    v.ciclo = "falha".into();
+                    v.ativo_pendente = false;
+                    v.parado = true;
+                }
+            }
+            return;
+        };
+        match Ativo::da_meta(&j) {
+            Ok(a) => {
+                st.ativo = a;
+                st.preco_ref = None;
+                aplicar_ativo(st);
+                let tick = st.ativo.tick_micros;
+                if let Some(v) = st.vivo.as_mut() {
+                    v.acc = AcumuladorNegocios::com_tick(tick);
+                    v.ativo_pendente = false;
+                }
+            }
+            Err(e) => {
+                let msg = format!("ativo da captura ao vivo: {e}");
+                if !st.bloqueios.contains(&msg) {
+                    st.bloqueios.push(msg);
+                }
+                return;
+            }
+        }
+    }
     // 2) bytes novos: cursor = EOF da leitura anterior; truncamento relê
     // do zero (segmento novo não se mistura com o anterior).
     let (dir, remn, linha0, byte0) = {
@@ -1624,10 +1710,13 @@ fn captura_completa(dir: &str) -> bool {
 /// Inicia a captura pública (processo filho, sem credencial) e passa a
 /// ler a fita gravada por ela. `--ao-vivo` é explícito: sem a flag, a
 /// mesa segue somente replay.
-fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64) -> Result<(), String> {
+fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64, simbolo: &str)
+    -> Result<(), String> {
     if st.vivo.is_some() {
         return Ok(());
     }
+    // r34: símbolo validado aqui também (vai como argumento do processo)
+    let simbolo = simbolo_valido(simbolo)?;
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent().and_then(|p| p.parent()).map(|p| p.to_path_buf())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
@@ -1642,6 +1731,7 @@ fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64) -> Res
         .arg(script)
         .arg("--outdir").arg(&pasta)
         .arg("--seconds").arg(format!("{duracao_s}"))
+        .arg("--simbolo").arg(&simbolo)
         .spawn()
     {
         Ok(c) => c,
@@ -1654,8 +1744,21 @@ fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64) -> Res
         }
     };
     st.velocidade_pct = 100; // ao vivo: tempo real (1×)
-    st.vivo = Some(vivo_novo(pasta.clone(), Some(child)));
+    let mut v = vivo_novo(pasta.clone(), Some(child));
+    // r34: a fita só é lida depois do `ativo.json` da captura
+    v.ativo_pendente = true;
+    st.vivo = Some(v);
     Ok(())
+}
+
+/// r34: símbolo de mercado à vista da Binance: letras e números, até 20,
+/// em maiúsculas (ex.: BTCUSDT, ETHUSDT, SOLUSDT).
+fn simbolo_valido(s: &str) -> Result<String, String> {
+    let s = s.trim().to_ascii_uppercase();
+    if s.is_empty() || s.len() > 20 || !s.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(format!("símbolo inválido: {s:?} (use letras e números, ex.: ETHUSDT)"));
+    }
+    Ok(s)
 }
 
 /// Sessão viva zero: bloqueios, acúmulo e ciclo não atravessam a troca.
@@ -1680,6 +1783,7 @@ fn vivo_novo(dir: String, child: Option<std::process::Child>) -> VivoEstado {
         obs_pos: 0,
         obs_ms: 0,
         obs_ciclo: String::new(),
+        ativo_pendente: false,
     }
 }
 
@@ -1712,7 +1816,18 @@ fn limpar_estado(st: &mut EstadoFeed) {
     // sessão nova: bloqueios antigos não atravessam a troca
     st.bloqueios = Vec::new();
     // r33: ordens simuladas não atravessam sessão nem volta no tempo
-    st.ordens.zerar();
+    aplicar_ativo(st);
+}
+
+/// r34: livro, leitura de agressão, mapa de calor e ordens simuladas com o
+/// ativo da sessão (`st.ativo`, `st.preco_ref`). Chamar com a sessão vazia
+/// (início, volta no tempo, troca de sessão).
+fn aplicar_ativo(st: &mut EstadoFeed) {
+    let a = st.ativo.clone();
+    st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA).com_ativo(a.clone());
+    st.metricas.agressao = a.leitura("mesa", st.preco_ref.unwrap_or(0));
+    st.metricas.calor = calor::HistoricoCalor::com_tick(a.tick_micros);
+    st.ordens.trocar_ativo(&a, st.preco_ref);
 }
 
 /// Zera a sessão viva mantendo o leitor (truncamento): a fita é relida do
@@ -1725,6 +1840,7 @@ fn reiniciar_sessao_viva(st: &mut EstadoFeed) {
     let regras = st.metricas.alertas.regras(); // regras valem entre sessões
     st.metricas = Metricas::novo(1000);
     st.metricas.alertas.definir_regras(regras);
+    st.preco_ref = None; // a referência volta com o primeiro negócio relido
     st.pos = 0;
     st.negocios_vistos = 0;
     st.tempo_replay_ms = 0;
@@ -1735,9 +1851,10 @@ fn reiniciar_sessao_viva(st: &mut EstadoFeed) {
     st.last_neg_ms = None;
     st.last_evt_ms = None;
     st.ultimo_uid = None;
-    st.ordens.zerar();
+    aplicar_ativo(st);
+    let tick = st.ativo.tick_micros;
     if let Some(v) = st.vivo.as_mut() {
-        v.acc = AcumuladorNegocios::novo();
+        v.acc = AcumuladorNegocios::com_tick(tick);
         v.obs_pos = 0;
         v.obs_ms = 0;
     }
@@ -1750,11 +1867,15 @@ fn carregar_no_estado(st: &mut EstadoFeed, pasta: &str) -> Result<(), String> {
     let (sessao, bloqueios) = match carregar_sessao(pasta) {
         Ok(x) => x,
         Err(e) => {
+            st.ativo = Ativo::btcusdt();
+            st.preco_ref = None;
             limpar_estado(st);
             st.bloqueios = vec![format!("falha na troca de sessão: {e}")];
             return Ok(());
         }
     };
+    st.ativo = sessao.ativo.clone();
+    st.preco_ref = sessao.negocios.iter().find(|n| n.conta).map(|n| n.preco_micros);
     limpar_estado(st);
     st.bloqueios = bloqueios;
     if st.bloqueios.is_empty() {
@@ -1853,6 +1974,7 @@ fn dom_estado(st: &EstadoFeed) -> Value {
         marcas: &marcas,
         vwap_micros: vwap,
         passo_ticks: st.dom_passo,
+        tick: st.ativo.tick_micros,
     })
 }
 
@@ -2050,10 +2172,7 @@ fn mesa_ordem_zerar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Result<Value, 
 fn mesa_ordem_limites(estado: State<'_, Arc<Mutex<EstadoFeed>>>, limites: ordens::Limites)
     -> Result<Value, String> {
     let mut st = estado.lock().map_err(|e| e.to_string())?;
-    let r = ordens::validar_limites(limites).map(|l| {
-        st.ordens.limites = l;
-        Value::Null
-    });
+    let r = st.ordens.definir_limites(limites).map(|_| Value::Null);
     ordens_resp(&st, r)
 }
 
@@ -2138,9 +2257,10 @@ fn mesa_ao_vivo_parar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
 /// Caminho do botão “iniciar/reiniciar ao vivo” (e do gancho CLI): isola
 /// os modos nos DOIS sentidos — a sessão anterior (replay incluído), os
 /// bloqueios e os acumuladores são zerados antes da captura nova.
-fn cmd_ao_vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, dur: f64)
+fn cmd_ao_vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, dur: f64, simbolo: &str)
     -> Result<(), String>
 {
+    let simbolo = simbolo_valido(simbolo)?;
     if let Some(v) = st.vivo.as_ref() {
         if !v.parado
             && !matches!(v.ciclo.as_str(),
@@ -2149,18 +2269,24 @@ fn cmd_ao_vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, dur: f64)
             return Err("leitura ao vivo já ativa; pare antes de reiniciar".into());
         }
     }
+    // r34: o ativo anterior (replay de outro símbolo) não atravessa; o
+    // da captura chega pelo `ativo.json`
+    st.ativo = Ativo::btcusdt();
+    st.preco_ref = None;
     limpar_estado(st);
     st.vivo = None;
     st.carga_requisitada = true;
-    vivo_iniciar(st, pasta, dur)
+    vivo_iniciar(st, pasta, dur, &simbolo)
 }
 
 #[tauri::command]
 fn mesa_ao_vivo_iniciar(estado: State<'_, Arc<Mutex<EstadoFeed>>>,
                         pasta: Option<String>,
-                        duracao: Option<f64>) -> Result<Value, String> {
+                        duracao: Option<f64>,
+                        simbolo: Option<String>) -> Result<Value, String> {
     let mut st = estado.lock().unwrap();
-    cmd_ao_vivo_iniciar(&mut st, pasta.as_deref(), duracao.unwrap_or(90.0))?;
+    cmd_ao_vivo_iniciar(&mut st, pasta.as_deref(), duracao.unwrap_or(90.0),
+                        simbolo.as_deref().unwrap_or("BTCUSDT"))?;
     Ok(estado_json(&st))
 }
 
@@ -2655,6 +2781,10 @@ fn main() {
     // Leitura pública ao vivo: EXPLÍCITA (--ao-vivo). Sem a flag, a mesa
     // segue somente replay. --duracao passa o orçamento ao capturador.
     let ao_vivo = args.iter().any(|a| a == "--ao-vivo");
+    // r34: --simbolo ETHUSDT escolhe o ativo da leitura ao vivo
+    let simbolo_vivo: String = args.iter().position(|a| a == "--simbolo")
+        .and_then(|i| args.get(i + 1).cloned())
+        .unwrap_or_else(|| "BTCUSDT".into());
     let duracao_vivo: f64 = args.iter().position(|a| a == "--duracao")
         .and_then(|i| args.get(i + 1).cloned())
         .and_then(|s| s.parse().ok())
@@ -2702,7 +2832,7 @@ fn main() {
     thread_feed(estado.clone());
     if ao_vivo {
         let mut st = estado.lock().unwrap();
-        if let Err(e) = vivo_iniciar(&mut st, pasta_vivo.as_deref(), duracao_vivo) {
+        if let Err(e) = vivo_iniciar(&mut st, pasta_vivo.as_deref(), duracao_vivo, &simbolo_vivo) {
             eprintln!("wt-mesa: {e}");
         }
     }
@@ -2801,7 +2931,7 @@ fn main() {
                 Gancho::Iniciar(t) => {
                     std::thread::sleep(Duration::from_secs_f64(t));
                     let mut st = estado2.lock().unwrap();
-                    let _ = cmd_ao_vivo_iniciar(&mut st, None, 90.0);
+                    let _ = cmd_ao_vivo_iniciar(&mut st, None, 90.0, "BTCUSDT");
                 }
                 Gancho::Parar(t) => {
                     std::thread::sleep(Duration::from_secs_f64(t));
@@ -3383,6 +3513,80 @@ mod testes {
         let e = estado_json(&st);
         assert_eq!(e["ordens_sim"]["posicao_sats"], 0);
         assert!(e["ordens_sim"]["propostas"].as_array().unwrap().is_empty());
+    }
+
+    fn fita_doge() -> Vec<Value> {
+        vec![
+            json!({"tipo": "snapshot", "received_local_ms": 1000, "last_update_id": 1,
+                   "bids": [["0.12344", "100000.0"]], "asks": [["0.12345", "100000.0"]]}),
+            trade(1, 1500, "0.12345", "5000.0", Some(false)),
+            trade(2, 2000, "0.12344", "3000.0", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 9000}),
+        ]
+    }
+
+    #[test]
+    fn outro_ativo_na_mesa_com_passo_gravado() {
+        let dir = sessao_sintetica("doge", &fita_doge());
+        // sem passo de preço gravado: sessão bloqueada com o motivo
+        let meta_txt = std::fs::read_to_string(dir.join("captura.json")).unwrap();
+        let mut meta: Value = serde_json::from_str(&meta_txt).unwrap();
+        meta["simbolo"] = json!("DOGEUSDT");
+        std::fs::write(dir.join("captura.json"), meta.to_string()).unwrap();
+        let mut st = EstadoFeed::novo();
+        let _ = carregar_no_estado(&mut st, dir.to_str().unwrap());
+        assert!(st.bloqueios.iter().any(|b| b.contains("passo de preço")), "{:?}", st.bloqueios);
+        // com o passo: lê na grade de 0,00001
+        meta["tick"] = json!("0.00001000");
+        std::fs::write(dir.join("captura.json"), meta.to_string()).unwrap();
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        assert_eq!(e["ativo"]["simbolo"], "DOGEUSDT");
+        assert_eq!(e["ativo"]["base"], "DOGE");
+        assert_eq!(e["ativo"]["tick_micros"], 10);
+        assert_eq!(e["ativo"]["casas_preco"], 5);
+        assert_eq!(e["dom"]["passo_micros"], dom::PASSO_PADRAO * 10);
+        assert_eq!(st.metricas.n_contados, 2);
+        // limites padrão: o valor de 1 BTC a 90 mil (~729 mil DOGE → 700 mil)
+        assert_eq!(e["ordens_sim"]["base"], "DOGE");
+        assert_eq!(e["ordens_sim"]["limites"]["max_ordem_sats"], 700_000i64 * 100_000_000);
+        // volta no tempo mantém o ativo
+        cmd_ir_para(&mut st, 1500).unwrap();
+        assert_eq!(estado_json(&st)["ativo"]["simbolo"], "DOGEUSDT");
+        // sessão BTC depois: tudo volta ao BTC
+        let dir_btc = sessao_sintetica("doge-btc", &[
+            snapshot(1000),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        carregar_no_estado(&mut st, dir_btc.to_str().unwrap()).unwrap();
+        let e = estado_json(&st);
+        assert_eq!(e["ativo"]["simbolo"], "BTCUSDT");
+        assert_eq!(e["ordens_sim"]["limites"]["max_ordem_sats"], 100_000_000);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir_btc);
+    }
+
+    #[test]
+    fn ao_vivo_so_le_a_fita_depois_do_ativo() {
+        let dir = sessao_sintetica("vivo-doge", &fita_doge());
+        let mut st = EstadoFeed::novo();
+        let mut v = vivo_novo(dir.to_str().unwrap().to_string(), None);
+        v.ativo_pendente = true;
+        st.vivo = Some(v);
+        vivo_ler_fita(&mut st);
+        assert_eq!(st.vivo.as_ref().unwrap().linha, 0, "sem ativo.json nada é lido");
+        std::fs::write(dir.join("ativo.json"),
+                       json!({"simbolo": "DOGEUSDT", "tick": "0.00001000",
+                              "base": "DOGE", "cotacao": "USDT"}).to_string()).unwrap();
+        vivo_ler_fita(&mut st);
+        assert!(st.vivo.as_ref().unwrap().linha > 0);
+        assert_eq!(st.ativo.simbolo, "DOGEUSDT");
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        assert!(simbolo_valido("eth-usdt").is_err());
+        assert_eq!(simbolo_valido(" ethusdt ").unwrap(), "ETHUSDT");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
