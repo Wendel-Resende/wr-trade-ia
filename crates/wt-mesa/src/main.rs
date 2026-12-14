@@ -37,8 +37,7 @@ use wt_core::connectors::binance_livro::{
 };
 use wt_core::replay_livro::{formatar_preco, ReplaySessao};
 
-mod agressao_mesa;
-use agressao_mesa::{LeituraMesa, NegocioMesa};
+use wt_core::agressao::sessao::{LeituraSessao, NegocioSessao};
 
 const PROFUNDIDADE_MESA: usize = 12;
 const FITA_EXIBIDA: usize = 140; // linhas de negócios exibidas na fita
@@ -173,7 +172,7 @@ struct Metricas {
     vwap_serie: Vec<(i64, i64)>,
     /// r21: leitura de agressão (rajadas, tipos, tendência) pelo mesmo
     /// motor do wt-core; só leitura.
-    agressao: LeituraMesa,
+    agressao: LeituraSessao,
 }
 
 impl Metricas {
@@ -182,7 +181,7 @@ impl Metricas {
                    repouso: Default::default(),
                    vwap_num: 0, vwap_den: 0,
                    vol_preco: Default::default(), n_contados: 0, vwap_serie: Vec::new(),
-                   agressao: LeituraMesa::nova("BTCUSDT", "mesa") }
+                   agressao: LeituraSessao::btc_spot("mesa") }
     }
 
     /// Candles agregados pelo período pedido (1/5/15/60 s): os buckets de
@@ -240,11 +239,13 @@ impl Metricas {
         out
     }
 
-    fn registrar(&mut self, n: &LinhaNegocio) {
+    /// `livro`: o livro da mesa ao processar o negócio (negócio não altera
+    /// o livro); usado só no cruzamento da leitura de agressão (r22).
+    fn registrar(&mut self, n: &LinhaNegocio, livro: Option<&Livro>) {
         if !n.conta {
             return; // reenvio exato: uma única vez
         }
-        self.agressao.registrar(&NegocioMesa {
+        self.agressao.registrar(&NegocioSessao {
             t: n.t,
             preco_micros: n.preco_micros,
             qtd_sats: n.qtd_sats,
@@ -252,7 +253,7 @@ impl Metricas {
             hora_negocio_ms: n.t_ms,
             e_ms: n.e_ms,
             recep_ms: n.recep_ms,
-        });
+        }, livro);
         let b = n.recep_ms.div_euclid(self.periodo_ms);
         let e = self.candles.entry(b).or_insert(CandleAgg {
             o: n.preco_micros, h: n.preco_micros, l: n.preco_micros,
@@ -1267,7 +1268,7 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
         }
         st.negocios_vistos += 1;
         if let Some(nrow) = sessao.negocios.get(st.negocios_vistos - 1) {
-            st.metricas.registrar(nrow); // só negócios processados, uma vez
+            st.metricas.registrar(nrow, Some(&st.replay.livro)); // só negócios processados, uma vez
         }
     }
     st.ultimo_uid = v.get("t")
@@ -2185,7 +2186,7 @@ fn modo_verificar(args: &[String]) -> ! {
         }
         if v.get("tipo").and_then(|t| t.as_str()) == Some("trade") {
             negocio_idx += 1;
-            metricas.registrar(&sessao.negocios[negocio_idx - 1]);
+            metricas.registrar(&sessao.negocios[negocio_idx - 1], Some(&replay.livro));
         }
         let linha = (n + 1) as u64;
         if pontos.contains(&linha) {
@@ -3953,7 +3954,7 @@ mod testes {
                 agressor: if i % 2 == 0 { "buy" } else { "sell" },
                 e_ms: None, t_ms: None, recep_ms: 1000 + i * 1000,
                 saldo_compra_sats: 0, saldo_venda_sats: 0, conta: true,
-            });
+            }, None);
         }
         assert!(m.vwap_serie.len() <= 8192, "série com teto");
         assert!(m.vwap_serie.len() > 2000, "decimação gradual");
@@ -4009,7 +4010,7 @@ mod testes {
         assert!(bloqueios.is_empty(), "{:?}", bloqueios);
         let mut m = Metricas::novo(1000);
         for n in &s.negocios {
-            m.registrar(n);
+            m.registrar(n, None);
         }
         assert_eq!(m.n_contados, 4, "reenvio exato conta uma única vez");
         let c1 = m.candles.get(&1).unwrap();
