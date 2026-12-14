@@ -16,6 +16,7 @@ pub mod orders;
 pub mod backtest;
 pub mod datasource;
 pub mod replay_livro;
+pub mod fita_mesa;
 
 #[path = "connectors/mod.rs"]
 pub mod connectors;

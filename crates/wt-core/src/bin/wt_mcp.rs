@@ -6,7 +6,7 @@
 //!
 //! Ferramentas:
 //!   leitura:   market.candles, market.ticks, market.book, account.info,
-//!              killswitch.get, trade.status, orders.list
+//!              killswitch.get, trade.status, orders.list, flow.aggression
 //!   operação:  trade.propose, trade.execute
 //!
 //! Regra de ouro: leitura irrestrita; execução sempre atrás de
@@ -70,6 +70,15 @@ fn tools_list() -> Value {
              json!({"type":"object","properties":{"intent_id":{"type":"string"}},"required":["intent_id"]})),
         tool("orders.list", "Ordens na corretora como o núcleo as conhece (só leitura): estado, executado, preço médio",
              json!({"type":"object","properties":{"limit":{"type":"integer","description":"padrão 50"}}})),
+        tool("flow.aggression", "Leitura de agressão de uma sessão gravada pela mesa (só leitura): saldo, rajadas por tipo, absorção cruzada com o livro e tendência pelo fluxo. Descritiva: absorção é hipótese; não é previsão nem recomendação",
+             json!({"type":"object","properties":{
+                 "session":{"type":"string","description":"pasta da sessão dentro da raiz --sessoes (ex.: 2026-12-12-btcusdt)"},
+                 "until_ms":{"type":"integer","description":"opcional: para na primeira linha recebida depois desta hora local (epoch ms); padrão é a fita inteira"},
+                 "until_line":{"type":"integer","description":"opcional: lê só as primeiras N linhas da fita (mesma contagem dos pontos do wt-mesa verificar)"},
+                 "max_bursts":{"type":"integer","description":"rajadas devolvidas, padrão 20, máximo 200"}},
+               "required":["session"]})),
+        tool("flow.sessions", "Sessões gravadas disponíveis para flow.aggression (só leitura)",
+             json!({"type":"object","properties":{}})),
         tool("trade.execute", "Enviar intenção já aprovada pelo operador (kill switch, roteamento e limites checados no núcleo)",
              json!({"type":"object","properties":{"intent_id":{"type":"string"}},"required":["intent_id"]})),
     ]})
@@ -79,6 +88,68 @@ struct Server {
     store: GovernanceStore,
     connector: Mt5McpConnector,
     limits: ExecutionLimits,
+    /// Raiz das sessões gravadas da mesa (`--sessoes`). Só leitura.
+    sessoes: std::path::PathBuf,
+}
+
+/// Resolve `nome` dentro da raiz das sessões, recusando qualquer caminho que
+/// saia dela (absoluto, `..`, link para fora). Devolve a pasta canônica.
+fn pasta_sessao(raiz: &std::path::Path, nome: &str) -> Result<std::path::PathBuf, String> {
+    let rel = std::path::Path::new(nome);
+    if nome.trim().is_empty() || rel.is_absolute()
+        || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err("sessão inválida: use o nome da pasta dentro da raiz --sessoes".into());
+    }
+    let raiz_c = raiz.canonicalize()
+        .map_err(|e| format!("raiz de sessões indisponível ({}): {e}", raiz.display()))?;
+    let alvo = raiz_c.join(rel).canonicalize()
+        .map_err(|_| format!("sessão não encontrada: {nome}"))?;
+    if !alvo.starts_with(&raiz_c) || !alvo.is_dir() {
+        return Err(format!("sessão fora da raiz ou não é pasta: {nome}"));
+    }
+    Ok(alvo)
+}
+
+/// Pastas da raiz que têm `fita-raw.jsonl` (uma por sessão gravada).
+fn listar_sessoes(raiz: &std::path::Path) -> Result<Vec<Value>, String> {
+    let mut v = Vec::new();
+    let it = std::fs::read_dir(raiz)
+        .map_err(|e| format!("raiz de sessões indisponível ({}): {e}", raiz.display()))?;
+    for ent in it.flatten() {
+        let p = ent.path();
+        let fita = p.join("fita-raw.jsonl");
+        if p.is_dir() && fita.is_file() {
+            let meta: Value = std::fs::read_to_string(p.join("captura.json")).ok()
+                .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+            v.push(json!({
+                "session": ent.file_name().to_string_lossy(),
+                "simbolo": meta.get("simbolo").cloned().unwrap_or(Value::Null),
+                "inicio_ms": meta.get("inicio_ms").cloned().unwrap_or(Value::Null),
+                "fim_coleta_ms": meta.get("fim_coleta_ms").cloned().unwrap_or(Value::Null),
+                "bytes_fita": std::fs::metadata(&fita).map(|m| m.len()).unwrap_or(0),
+            }));
+        }
+    }
+    v.sort_by(|a, b| a["session"].as_str().cmp(&b["session"].as_str()));
+    Ok(v)
+}
+
+/// `flow.aggression`: lê a fita com as regras da mesa (wt_core::fita_mesa).
+fn flow_aggression(raiz: &std::path::Path, args: &Value) -> Value {
+    let nome = args["session"].as_str().unwrap_or("");
+    let pasta = match pasta_sessao(raiz, nome) {
+        Ok(p) => p,
+        Err(e) => return json!({ "error": e }),
+    };
+    let max = args["max_bursts"].as_u64().unwrap_or(20).clamp(1, 200) as usize;
+    let corte = wt_core::fita_mesa::Corte {
+        ate_ms: args["until_ms"].as_i64(),
+        ate_linha: args["until_line"].as_u64().map(|n| n as usize),
+    };
+    match wt_core::fita_mesa::leitura_agressao_pasta(&pasta, corte, max) {
+        Ok(v) => v,
+        Err(e) => json!({ "error": e }),
+    }
 }
 
 impl Server {
@@ -169,6 +240,11 @@ impl Server {
                     Err(e) => json!({ "error": e.to_string() }),
                 }
             }
+            "flow.aggression" => flow_aggression(&self.sessoes, &args),
+            "flow.sessions" => match listar_sessoes(&self.sessoes) {
+                Ok(v) => json!({ "raiz": self.sessoes.display().to_string(), "sessions": v }),
+                Err(e) => json!({ "error": e }),
+            },
             "killswitch.get" => json!({ "enabled": self.store.kill_switch_enabled().unwrap_or(false) }),
             "trade.propose" => {
                 let id = args["id"]
@@ -244,6 +320,48 @@ impl Server {
     }
 }
 
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn raiz_teste(nome: &str) -> std::path::PathBuf {
+        let r = std::env::temp_dir().join(format!("wt-mcp-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&r);
+        std::fs::create_dir_all(r.join("s1")).unwrap();
+        r
+    }
+
+    #[test]
+    fn sessao_fora_da_raiz_e_recusada() {
+        let r = raiz_teste("raiz");
+        assert!(pasta_sessao(&r, "s1").is_ok());
+        for ruim in ["", "..", "../s1", "s1/../..", "/etc", "s1/../../x"] {
+            assert!(pasta_sessao(&r, ruim).is_err(), "{ruim}");
+        }
+        assert!(pasta_sessao(&r, "nao-existe").is_err());
+    }
+
+    #[test]
+    fn leitura_de_sessao_bloqueada_vira_erro_e_lista_mostra_sessao() {
+        let r = raiz_teste("bloq");
+        std::fs::write(r.join("s1").join("fita-raw.jsonl"),
+            "{\"tipo\":\"trade\",\"received_local_ms\":5,\"raw\":{\"t\":1,\"p\":\"1.00\",\"q\":\"1\",\"m\":true}}\n").unwrap();
+        let v = flow_aggression(&r, &json!({"session": "s1"}));
+        assert!(v["error"].as_str().unwrap().starts_with("sessão bloqueada"), "{v}");
+        let l = listar_sessoes(&r).unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0]["session"], "s1");
+    }
+
+    #[test]
+    fn lista_de_ferramentas_tem_leitura_de_fluxo() {
+        let t = tools_list();
+        let nomes: Vec<&str> = t["tools"].as_array().unwrap().iter()
+            .filter_map(|x| x["name"].as_str()).collect();
+        assert!(nomes.contains(&"flow.aggression") && nomes.contains(&"flow.sessions"));
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -289,10 +407,12 @@ async fn main() {
         Err(e) => { eprintln!("wt-mcp: limites inválidos em {limits_path}: {e}"); std::process::exit(1); }
     };
 
+    let sessoes = std::path::PathBuf::from(arg("sessoes", "./data/sessoes"));
     let mut server = Server {
         store,
         connector,
         limits,
+        sessoes,
     };
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();

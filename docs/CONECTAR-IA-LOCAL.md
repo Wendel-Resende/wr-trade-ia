@@ -13,6 +13,7 @@ O binário é `target/release/wt_mcp.exe` (ou `debug`). Argumentos:
 |---|---|---|
 | `--endpoint` | `http://127.0.0.1:22346/mcp` | MCP do MT5 da XP (fonte de dados/ordens) |
 | `--db` | `./data/governance.db` | banco do workflow governado |
+| `--sessoes` | `./data/sessoes` | raiz das sessões gravadas da mesa (uma pasta por sessão com `fita-raw.jsonl` e `captura.json`), lida por `flow.*` |
 
 Variável de ambiente **obrigatória**:
 
@@ -56,6 +57,14 @@ Cursor ou cliente próprio:
 - `market.book` — livro de ofertas (DOM)
 - `account.info` — conta conectada (corretora, tipo, equity)
 - `orders.list` — ordens como o núcleo as conhece: estado, executado, preço médio (r17)
+- `flow.sessions` — sessões gravadas da mesa disponíveis na raiz `--sessoes` (r23)
+- `flow.aggression` — leitura de agressão de uma sessão gravada: saldo, rajadas
+  por tipo, absorção cruzada com o livro e tendência pelo fluxo (r23). Argumentos:
+  `session` (nome da pasta), `until_ms` ou `until_line` (corte opcional) e
+  `max_bursts`. Usa as mesmas regras da mesa (`wt_core::fita_mesa`): sessão
+  bloqueada na mesa volta como erro aqui. Caminho fora da raiz é recusado,
+  inclusive por link. É leitura descritiva: absorção é hipótese, não é
+  previsão nem recomendação, e nenhuma dessas ferramentas propõe ou envia ordem.
 
 **Operação governada** (o trilho de segurança é fixo):
 - `killswitch.get` — só leitura. Liberar e acionar o kill switch é na tela da WR
