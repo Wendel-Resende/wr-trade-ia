@@ -28,6 +28,7 @@
 //!     gravação, em JSON)
 #![recursion_limit = "256"]
 
+mod agente;
 mod calor;
 mod dom;
 mod exportar;
@@ -504,6 +505,10 @@ struct EstadoFeed {
     dom_passo: i64,
     /// r60: centralização da escada do Super DOM.
     dom_centro: dom::CentroDom,
+    /// r61: agente de IA no simulador (fila de pedidos da sessão, modo e
+    /// limites escolhidos só na tela).
+    agente: agente::Agente,
+    agente_ultimo_ms: i64,
     /// Filtro da fita de negócios (Times & Trades).
     fita_filtro: FiltroFita,
     /// r27: mapa de calor ligado na tela (só então entra no estado).
@@ -550,6 +555,8 @@ impl EstadoFeed {
             periodo_ui: 1000,
             dom_passo: dom::PASSO_PADRAO,
             dom_centro: dom::CentroDom::default(),
+            agente: agente::Agente::novo("BTCUSDT", ordens::SATS),
+            agente_ultimo_ms: 0,
             fita_filtro: FiltroFita::default(),
             range: std::cell::RefCell::new(None),
             calor_on: false,
@@ -1316,6 +1323,7 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     out["metricas"]["vwap_desvio_serie"] = json!(desvio_serie);
     // r32: linha do tempo do replay (início e fim da gravação; null ao vivo)
     out["ordens_sim"] = st.ordens.json();
+    out["agente"] = st.agente.json(&st.ordens, st.instante_ms);
     out["range"] = range_json;
     out["fita_filtro"] = json!({
         "qtd_min_sats": st.fita_filtro.qtd_min_sats,
@@ -1515,7 +1523,95 @@ fn thread_feed(estado: Arc<Mutex<EstadoFeed>>) {
         }
         tick(&mut st, Instant::now());
         vivo_observar(&mut st);
+        agente_ciclo(&mut st, wall_ms());
     });
+}
+
+/// r61: queda dos dados para o agente: leitura ao vivo parada, sem eventos
+/// há 15 s, ou fim da gravação no replay.
+fn agente_queda(st: &EstadoFeed, parede: i64) -> Option<String> {
+    match st.vivo.as_ref() {
+        Some(v) if v.parado || matches!(v.ciclo.as_str(), "encerrado" | "falha" | "interrompido") =>
+            Some("leitura ao vivo parou".into()),
+        Some(_) => match st.last_evt_ms {
+            Some(e) if parede - e > 15_000 => Some("sem dados há mais de 15 s".into()),
+            _ => None,
+        },
+        None if st.terminou => Some("fim da gravação".into()),
+        None => None,
+    }
+}
+
+fn agente_contexto(st: &EstadoFeed, parede: i64) -> (String, Option<String>, bool) {
+    let livro_ok = matches!(st.replay.livro.estado(), wt_core::connectors::binance_livro::EstadoLivro::Valido);
+    (st.ativo.simbolo.clone(), agente_queda(st, parede), livro_ok)
+}
+
+/// r61: lê a fila de pedidos do agente, decide e publica as respostas
+/// (no máximo a cada 200 ms do relógio de parede).
+fn agente_ciclo(st: &mut EstadoFeed, parede: i64) {
+    let pasta = st.sessao.as_ref().map(|s| std::path::PathBuf::from(&s.pasta));
+    if pasta.as_deref() != st.agente.pasta() {
+        st.agente.abrir_sessao(pasta.as_deref());
+        st.agente_ultimo_ms = 0;
+    }
+    if pasta.is_none() || (parede - st.agente_ultimo_ms).abs() < 200 {
+        return;
+    }
+    st.agente_ultimo_ms = parede;
+    let (simbolo, queda, livro_ok) = agente_contexto(st, parede);
+    let ctx = agente::Contexto { simbolo: &simbolo, instante_ms: st.instante_ms, parede_ms: parede, queda, livro_ok };
+    st.agente.ciclo(&mut st.ordens, &ctx);
+    let _ = st.agente.publicar(&st.ordens, &simbolo, st.instante_ms, parede);
+}
+
+fn agente_resp(st: &EstadoFeed, r: Result<Value, String>) -> Result<Value, String> {
+    r.map(|extra| json!({"ok": true, "resultado": extra, "agente": st.agente.json(&st.ordens, st.instante_ms),
+                          "ordens_sim": st.ordens.json()}))
+}
+
+/// r61: liga ou desliga o modo "sozinho com limites". Só existe na tela:
+/// o servidor MCP não tem caminho para este comando.
+fn cmd_agente_modo(st: &mut EstadoFeed, autonomo: bool, parede: i64) -> Result<Value, String> {
+    if autonomo {
+        let (simbolo, queda, livro_ok) = agente_contexto(st, parede);
+        let ctx = agente::Contexto { simbolo: &simbolo, instante_ms: st.instante_ms, parede_ms: parede, queda, livro_ok };
+        st.agente.ligar(&st.ordens, &ctx)?;
+    } else {
+        st.agente.desligar("desligado pelo operador");
+    }
+    Ok(json!({"autonomo": st.agente.autonomo}))
+}
+
+/// r61: parada geral: desliga o modo autônomo, cancela todas as ordens
+/// simuladas abertas e recusa as propostas do agente que esperavam.
+fn cmd_agente_parar(st: &mut EstadoFeed) -> Value {
+    st.agente.desligar("parada geral");
+    let canceladas = st.ordens.cancelar_todas();
+    let recusadas = st.ordens.recusar_do_agente();
+    json!({"canceladas": canceladas, "propostas_recusadas": recusadas})
+}
+
+#[tauri::command]
+fn mesa_agente_modo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, autonomo: bool) -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = cmd_agente_modo(&mut st, autonomo, wall_ms());
+    agente_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_agente_limites(estado: State<'_, Arc<Mutex<EstadoFeed>>>, limites: agente::LimitesAgente)
+    -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = st.agente.definir_limites(limites).map(|_| Value::Null);
+    agente_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_agente_parar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = Ok(cmd_agente_parar(&mut st));
+    agente_resp(&st, r)
 }
 
 /// Registro de observação DURANTE a captura pública: relógio de parede,
@@ -2079,6 +2175,9 @@ fn aplicar_ativo(st: &mut EstadoFeed) {
     st.metricas.agressao = a.leitura("mesa", st.preco_ref.unwrap_or(0));
     st.metricas.calor = calor::HistoricoCalor::com_tick(a.tick_micros);
     st.ordens.trocar_ativo(&a, st.preco_ref);
+    // r61: ordens recomeçaram: o modo autônomo desliga
+    st.agente.ordens_zeradas();
+    st.agente.ativo_da_sessao(&a.simbolo, st.ordens.limites.max_ordem_sats);
     // r47: o tamanho em passos fica; as velas recomeçam no passo do ativo
     let mut r = st.range.borrow_mut();
     if let Some(passos) = r.as_ref().map(|x| x.passos) {
@@ -3800,6 +3899,9 @@ fn main() {
             mesa_set_periodo,
             mesa_set_dom_passo,
             mesa_dom_centro,
+            mesa_agente_modo,
+            mesa_agente_limites,
+            mesa_agente_parar,
             mesa_set_fita_filtro,
             mesa_set_range,
             mesa_exportar,
@@ -4238,6 +4340,61 @@ mod testes {
         let e = estado_json(&st);
         assert_eq!(e["ordens_sim"]["posicao_sats"], 0);
         assert!(e["ordens_sim"]["propostas"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn agente_pela_fila_da_sessao() {
+        use std::io::Write;
+        let dir = sessao_sintetica("agente-fila", &[
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.60000000", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 9000}),
+        ]);
+        let fila = dir.join(agente::PEDIDOS);
+        std::fs::write(&fila, "{\"id\":\"antigo\"}\n").unwrap();
+        let mut st = estado_com(&dir);
+        processar_proxima(&mut st);
+        let t = 2_000_000_000_000i64;
+        agente_ciclo(&mut st, t);
+        assert_eq!(st.agente.pasta(), Some(dir.as_path()));
+        let pedido = |id: &str, extra: &str| format!(
+            "{{\"id\":\"{id}\",\"acao\":\"ordem\",\"simbolo\":\"BTCUSDT\",\"lado\":\"compra\",\"qtd_sats\":10000000,\
+             \"razao\":\"teste\",\"dados\":{{}},\"enviado_ms\":{t}{extra}}}\n");
+        let mut f = std::fs::OpenOptions::new().append(true).open(&fila).unwrap();
+        f.write_all(pedido("p1", ",\"tipo\":\"limite\",\"preco_micros\":89990000000").as_bytes()).unwrap();
+        agente_ciclo(&mut st, t + 300);
+        let e = estado_json(&st);
+        let reg = e["agente"]["registro"].as_array().unwrap();
+        assert_eq!(reg.len(), 1, "a linha de antes da sessão não vale: {reg:?}");
+        assert_eq!(reg[0]["decisao"], "aguardando aprovação do operador");
+        assert_eq!(e["ordens_sim"]["aguardando"], 1);
+        let resp: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(agente::RESPOSTA)).unwrap()).unwrap();
+        assert_eq!(resp["modo"], "aprovacao");
+        assert_eq!(resp["registro"][0]["pedido"], "p1");
+        // só a tela liga o modo autônomo; daí o pedido vai direto
+        cmd_agente_modo(&mut st, true, t + 400).unwrap();
+        f.write_all(pedido("p2", ",\"tipo\":\"limite\",\"preco_micros\":89980000000").as_bytes()).unwrap();
+        agente_ciclo(&mut st, t + 700);
+        let e = estado_json(&st);
+        assert_eq!(e["agente"]["registro"][0]["decisao"], "enviada ao simulador sozinho (dentro dos limites)");
+        assert_eq!(e["agente"]["modo"], "autonomo");
+        // parada geral: desliga, cancela e recusa o que esperava
+        let r = cmd_agente_parar(&mut st);
+        assert_eq!(r["propostas_recusadas"], 1);
+        assert_eq!(r["canceladas"], 1);
+        let e = estado_json(&st);
+        assert_eq!(e["agente"]["autonomo"], false);
+        assert_eq!(e["agente"]["desligado_motivo"], "parada geral");
+        // voltar no tempo desliga de novo
+        processar_proxima(&mut st);
+        cmd_agente_modo(&mut st, true, t + 800).unwrap();
+        cmd_ir_para(&mut st, 1000).unwrap();
+        assert!(!st.agente.autonomo);
+        assert!(st.agente.desligado.as_deref().unwrap().contains("volta no tempo"));
+        // fim da gravação: não liga
+        while processar_proxima(&mut st) {}
+        st.terminou = true;
+        assert!(cmd_agente_modo(&mut st, true, t + 900).unwrap_err().contains("fim da gravação"));
     }
 
     #[test]

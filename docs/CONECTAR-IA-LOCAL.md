@@ -105,6 +105,20 @@ Cursor ou cliente próprio:
   chave; precisa de internet na máquina do MCP. Não é previsão nem
   recomendação.
 
+**Simulador da mesa** (r61; nunca sai da mesa, nunca vai a corretora):
+- `sim.order` — pede uma ordem ao simulador da sessão aberta na mesa.
+  Argumentos: `session`, `action` (`order`, `cancel` ou `flatten`), `symbol`,
+  `side` (`buy`/`sell`), `qty` (inteiro × 1e8), `type` (`market`, `limit` ou
+  `stop`), `price_micros` (limite e stop), `order` (id a cancelar, ex. `S3`),
+  `reason` (**obrigatório**, até 1000 caracteres) e `data` (objeto com os
+  dados que embasaram o pedido, até 4000 caracteres). Volta o id do pedido.
+  Precisa da sessão aberta na mesa. No modo padrão o pedido vira proposta
+  que o operador aprova na tela; no modo *sozinho com limites*, que só se
+  liga na tela, vai direto ao simulador se passar nos limites da tela.
+- `sim.status` — decisão de um pedido (`request_id`) ou, sem id, o modo, os
+  limites, a perda do dia e o registro do agente.
+- Detalhe: `docs/AGENTE-SIMULADOR.md`.
+
 **Operação governada** (o trilho de segurança é fixo):
 - `killswitch.get` — só leitura. Liberar e acionar o kill switch é na tela da WR
 - `trade.propose` — propõe uma operação (IA/cientista podem; **nunca executa**).

@@ -101,3 +101,12 @@ Com **simulador no gráfico** marcado (padrão, na linha de desenhos dos candles
 - **Execuções:** triângulos vazados no instante e no preço de cada execução (para cima compra, para baixo venda); passe o mouse para ver os detalhes.
 
 Tudo tem o prefixo SIM. Nada disso sai da mesa: é o mesmo simulador do DOM, sem corretora e sem conta. Desmarque a caixa para esconder.
+
+## Propostas do agente de IA (r61)
+
+Pedidos da IA local pelo MCP (`sim.order`) entram nesta mesma tabela como
+propostas marcadas **IA**; passe o mouse na marca para ver o motivo. Você
+aprova ou recusa como qualquer outra. No modo *sozinho com limites* as
+ordens do agente vão direto ao simulador. Detalhe:
+`docs/AGENTE-SIMULADOR.md`.
+
