@@ -33,6 +33,13 @@ pub struct Ativo {
     pub cotacao: String,
     /// Passo de preço em milionésimos da moeda de cotação.
     pub tick_micros: i64,
+    /// r35: valor de 1,0 de preço por 1 unidade da base, em milionésimos da
+    /// moeda do resultado (1,0 na Binance; R$ 10 no WDO, R$ 0,20 no WIN).
+    pub valor_ponto_micros: i64,
+    /// r35: moeda em que o resultado das ordens simuladas é contado.
+    pub moeda_resultado: String,
+    /// r35: "binance_spot" ou "b3" (limiares da leitura e textos).
+    pub mercado: String,
 }
 
 impl Default for Ativo {
@@ -44,7 +51,8 @@ impl Default for Ativo {
 impl Ativo {
     pub fn btcusdt() -> Self {
         Ativo { simbolo: "BTCUSDT".into(), base: "BTC".into(), cotacao: "USDT".into(),
-                tick_micros: TICK_MICROS }
+                tick_micros: TICK_MICROS, valor_ponto_micros: 1_000_000,
+                moeda_resultado: "USDT".into(), mercado: "binance_spot".into() }
     }
 
     /// Ativo a partir da meta da captura. Sem meta (ou sem símbolo) é
@@ -52,9 +60,34 @@ impl Ativo {
     pub fn da_meta(meta: &Value) -> Result<Self, String> {
         let simbolo = meta.get("simbolo").and_then(|x| x.as_str()).unwrap_or("BTCUSDT")
             .trim().to_ascii_uppercase();
-        Self::novo(&simbolo, meta.get("tick").and_then(|x| x.as_str()),
-                   meta.get("base").and_then(|x| x.as_str()),
-                   meta.get("cotacao").and_then(|x| x.as_str()))
+        let mut a = Self::novo(&simbolo, meta.get("tick").and_then(|x| x.as_str()),
+                               meta.get("base").and_then(|x| x.as_str()),
+                               meta.get("cotacao").and_then(|x| x.as_str()))?;
+        // r35: B3 (gravação do MT5 ou da ProfitDLL) traz mercado, valor do
+        // ponto e moeda do resultado; sem eles, Binance à vista (1,0)
+        if let Some(m) = meta.get("mercado").and_then(|x| x.as_str()) {
+            match m {
+                "binance_spot" | "b3" => a.mercado = m.to_string(),
+                _ => return Err(format!("mercado desconhecido na gravação: {m}")),
+            }
+        }
+        if let Some(v) = meta.get("valor_ponto").and_then(|x| x.as_str()) {
+            let x = parse_1e8(v).ok_or_else(|| format!("valor do ponto ilegível: {v}"))?;
+            if x <= 0 || x % 100 != 0 {
+                return Err(format!("valor do ponto inválido: {v}"));
+            }
+            a.valor_ponto_micros = (x / 100) as i64;
+        } else if a.mercado == "b3" {
+            return Err(format!("a gravação B3 de {} não tem o valor do ponto", a.simbolo));
+        }
+        if let Some(m) = meta.get("moeda_resultado").and_then(|x| x.as_str()) {
+            a.moeda_resultado = m.to_string();
+        }
+        Ok(a)
+    }
+
+    pub fn eh_b3(&self) -> bool {
+        self.mercado == "b3"
     }
 
     /// `tick` é o `tickSize` como a bolsa escreve ("0.01000000").
@@ -87,7 +120,9 @@ impl Ativo {
                 .map(|q| (simbolo[..simbolo.len() - q.len()].to_string(), q.to_string()))
                 .unwrap_or_else(|| (simbolo.clone(), "?".into())),
         };
-        Ok(Ativo { simbolo, base: b, cotacao: c, tick_micros })
+        Ok(Ativo { simbolo, base: b, cotacao: c.clone(), tick_micros,
+                   valor_ponto_micros: 1_000_000, moeda_resultado: c,
+                   mercado: "binance_spot".into() })
     }
 
     /// Casas decimais do preço (as do passo).
@@ -118,6 +153,10 @@ impl Ativo {
 
     /// Limiares da leitura de agressão para este ativo.
     pub fn params(&self, preco_ref_micros: i64) -> Params {
+        if self.eh_b3() {
+            // r35: contratos da B3 andam poucos passos: hipóteses de B3
+            return Params::demo();
+        }
         let mut p = Params::btc_spot();
         p.burst_move_ticks = self.passos_equivalentes(p.burst_move_ticks, preco_ref_micros);
         p.trend_move_ticks = self.passos_equivalentes(p.trend_move_ticks, preco_ref_micros);
@@ -130,7 +169,8 @@ impl Ativo {
             return LeituraSessao::btc_spot(sessao);
         }
         LeituraSessao::nova(
-            Stream { symbol: self.simbolo.clone(), source: "binance-spot-mesa".into(),
+            Stream { symbol: self.simbolo.clone(),
+                     source: if self.eh_b3() { "b3-mesa".into() } else { "binance-spot-mesa".into() },
                      session: sessao.to_string() },
             Rules::demo(self.tick_micros),
             self.params(preco_ref_micros),

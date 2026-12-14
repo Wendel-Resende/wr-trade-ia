@@ -252,6 +252,20 @@ fn parse_time_ms(v: Option<&Value>) -> i64 {
     }
 }
 
+/// r35: hora de um tick (`time_ms` número ou ISO na hora do servidor) em
+/// ms UTC; 0 se ilegível.
+pub fn hora_tick_ms(v: Option<&Value>) -> i64 {
+    parse_time_ms(v)
+}
+
+/// r35: ms UTC para o texto que o servidor entende (hora local dele, em
+/// segundos inteiros, arredondado para baixo).
+pub fn ms_para_servidor(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms - ms.rem_euclid(1000))
+        .map(|d| d.with_timezone(&server_offset()).format("%Y-%m-%dT%H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod time_tests {
     use super::{normalize_ts_str, parse_time_ms, window_to_server_naive};
@@ -289,6 +303,14 @@ mod time_tests {
         assert_eq!(window_to_server_naive("2026-12-09T16:00:00Z"), "2026-12-09T13:00:00");
         // sem offset passa direto
         assert_eq!(window_to_server_naive("2026-12-09T13:00:00"), "2026-12-09T13:00:00");
+    }
+
+    #[test]
+    fn ms_vira_hora_do_servidor_em_segundos() {
+        let utc16 = chrono::DateTime::parse_from_rfc3339("2026-12-09T16:00:00Z")
+            .unwrap().timestamp_millis();
+        assert_eq!(super::ms_para_servidor(utc16 + 999), "2026-12-09T13:00:00");
+        assert_eq!(super::hora_tick_ms(Some(&json!("2026-12-09T13:00:00.250"))), utc16 + 250);
     }
 
     #[test]

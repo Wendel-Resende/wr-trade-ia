@@ -161,6 +161,11 @@ pub struct OrdensSim {
     base: String,
     cotacao: String,
     teto_sats: i64,
+    /// r35: valor de 1,0 de preço por unidade (micros) e moeda do resultado.
+    valor_ponto_micros: i64,
+    moeda_resultado: String,
+    /// r35: B3 negocia contratos inteiros.
+    inteiro: bool,
     broker: SimBroker,
     propostas: Vec<Proposta>,
     seq: u64,
@@ -202,9 +207,12 @@ fn status_nome(s: OrderStatus) -> &'static str {
 
 impl OrdensSim {
     pub fn novo(ativo: &Ativo) -> Self {
-        let mut o = OrdensSim::novo_cru(&ativo.simbolo, ativo.tick_micros);
+        let mut o = OrdensSim::novo_cru(&ativo.simbolo, ativo.tick_micros,
+                                        ativo.valor_ponto_micros);
         o.base = ativo.base.clone();
         o.cotacao = ativo.cotacao.clone();
+        o.moeda_resultado = ativo.moeda_resultado.clone();
+        o.inteiro = ativo.eh_b3();
         o
     }
 
@@ -226,11 +234,11 @@ impl OrdensSim {
         Ok(())
     }
 
-    fn novo_cru(simbolo: &str, tick: i64) -> Self {
+    fn novo_cru(simbolo: &str, tick: i64, valor_ponto_micros: i64) -> Self {
         let cfg = SimConfig {
             symbol: simbolo.to_string(),
             latency_ms: 5,
-            value_per_point: 1.0,
+            value_per_point: valor_ponto_micros as f64 / 1e6,
             qty_scale: SATS,
             fee_per_contract_micros: 0,
             initial_equity_micros: SALDO_INICIAL,
@@ -240,6 +248,9 @@ impl OrdensSim {
             base: "BTC".into(),
             cotacao: "USDT".into(),
             teto_sats: 100 * SATS,
+            valor_ponto_micros,
+            moeda_resultado: "USDT".into(),
+            inteiro: false,
             broker: SimBroker::new(cfg),
             propostas: Vec::new(),
             seq: 0,
@@ -253,11 +264,15 @@ impl OrdensSim {
     pub fn zerar(&mut self) {
         let limites = self.limites;
         let (base, cotacao, teto) = (self.base.clone(), self.cotacao.clone(), self.teto_sats);
-        *self = OrdensSim::novo_cru(&self.simbolo.clone(), self.tick);
+        let moeda = self.moeda_resultado.clone();
+        let inteiro = self.inteiro;
+        *self = OrdensSim::novo_cru(&self.simbolo.clone(), self.tick, self.valor_ponto_micros);
         self.limites = limites;
         self.base = base;
         self.cotacao = cotacao;
         self.teto_sats = teto;
+        self.moeda_resultado = moeda;
+        self.inteiro = inteiro;
     }
 
     pub fn livro(&mut self, ts: i64, valido: bool, bids: &[(i64, u64)], asks: &[(i64, u64)]) {
@@ -328,6 +343,9 @@ impl OrdensSim {
         let lado = lado_de(&p.lado)?;
         if p.qtd_sats <= 0 {
             return Err("quantidade precisa ser maior que zero".into());
+        }
+        if self.inteiro && p.qtd_sats % SATS != 0 {
+            return Err("na B3 a quantidade é em contratos inteiros".into());
         }
         let preco = match p.tipo {
             Tipo::Mercado => None,
@@ -495,6 +513,7 @@ impl OrdensSim {
             "base": self.base,
             "cotacao": self.cotacao,
             "teto_sats": self.teto_sats,
+            "moeda_resultado": self.moeda_resultado,
             "limites": self.limites,
             "posicao_sats": net,
             "preco_medio_micros": pm,

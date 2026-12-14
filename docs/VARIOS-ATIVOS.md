@@ -51,3 +51,9 @@ alvo nem recomendação.
   de quantidade dos mercados à vista da Binance.
 - Uma sessão é sempre de um ativo só; sessões e ativos não se misturam.
 - Leitura pública apenas: sem conta, sem ordens reais.
+
+## B3 (WIN e WDO)
+
+Minicontratos da B3 entram pelo MT5 do PC, só com o agressor oficial das
+flags do tick. Quantidade em contratos inteiros e resultado em reais. Veja
+[B3-MT5.md](B3-MT5.md).
