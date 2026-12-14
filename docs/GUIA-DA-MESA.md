@@ -252,6 +252,34 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
      e continua assim ao reabrir.
 - **Detalhe:** `docs/APARENCIA.md`.
 
+### Tela no estilo da referência (r65)
+- **Onde:** tema padrão (Aparência › referência). O tema clássico não muda.
+- **O que mudou:**
+  1. Topo em duas linhas: menu e atalhos *Ativo · Gráfico · DOM · Livro ·
+     Times & Trades · Monitor · Vol. Preço · Footprint · Agente IA*, com os
+     desktops (*Desktops:* abas e **+**) na mesma linha.
+  2. Replay (pausar, retomar, passo, velocidade, tempo) e o estado da sessão
+     ficam na barra de status, embaixo; *sessão* abre para cima.
+  3. Janelas sem texto explicativo; os controles de cada janela ficam atrás da
+     engrenagem **⚙** na barra de título. **+** ao lado do ativo abre outra
+     janela.
+  4. Livro, Super DOM, Times & Trades e Vol. Preço têm a faixa de cotação
+     (último, variação, máxima, mínima, abertura, volume, negócios, VWAP).
+  5. Times & Trades e Livro compactos, linha na cor do agressor, lote grande em
+     amarelo no Livro; abas da fita e do monitor embaixo.
+  6. Super DOM em colunas de cor cheia, preço no centro, e boleta embaixo
+     (Centralizar, Qtd, Preço, Compra, Venda, Zerar, Inverter, Cancelar), só
+     simulada. Duplo clique num preço leva o preço à boleta.
+  7. Gráfico com eixo de preço à direita e etiqueta do último preço, velas mais
+     grossas, abre nas últimas 120 velas e acompanha o fim, períodos em botões
+     no topo, marcas de agressão desligadas.
+  8. Footprint compacto: *venda × compra* em uma linha, fundo pela cor do saldo,
+     maior célula da vela com contorno laranja e linha Δ embaixo; o valor exato
+     continua no clique (engrenagem mostra o detalhe).
+  9. Vol. Preço em barras horizontais (compra azul, venda vermelho,
+     desconhecido cinza), último preço em laranja.
+- **Testar:** abra cada janela pelos atalhos e compare com a tela de referência.
+
 ### Agente de IA no simulador (r61)
 - **Onde:** Ferramentas › **Agente de IA (simulado)**.
 - **Testar:**
