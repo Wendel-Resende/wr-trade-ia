@@ -5,14 +5,32 @@
 <title>WR Trade IA — Mesa de Replay</title>
 <style>
   :root {
+    /* r62: tema padrão no estilo da referência: grades #191919, gráfico
+       #313131, menu e barra #3D3D3D, título das janelas #333333 */
+    --bg: #0f0f0f; --panel: #262626; --panel2: #191919; --line: #333333;
+    --txt: #e8e8e8; --dim: #9c9c9c; --green: #3cc463; --red: #e5484d;
+    --amber: #e0a526; --blue: #4a9eff; --bid: #0c2238; --ask: #2c0f0f;
+    --menu: #3d3d3d; --titulo: #333333; --graf: #313131;
+    --buy: #3d8ff0; --sell: #e5484d; --buy-forte: #0063c6; --sell-forte: #c40000;
+    --buy-linha: #074c91; --sell-linha: #890303; --desc-linha: #626262; --ultimo: #ff8c00;
+    --fonte: "Segoe UI", Ubuntu, system-ui, sans-serif;
+    --fonte-num: Consolas, "Cascadia Mono", "Ubuntu Mono", monospace;
+  }
+  body.tema-classico {
     --bg: #0a0e14; --panel: #10151d; --panel2: #0d1219; --line: #1d2733;
     --txt: #d7e0ea; --dim: #7a8699; --green: #2ecc71; --red: #e74c3c;
     --amber: #d29922; --blue: #58a6ff; --bid: #16321f; --ask: #321616;
+    --menu: #10151d; --titulo: #141b25; --graf: #0d1219; --ultimo: #d29922;
+    --fonte: Consolas, "Cascadia Mono", "Segoe UI", monospace;
+  }
+  body.agr-verde {
+    --buy: #2ecc71; --sell: #e74c3c; --buy-forte: #1e8449; --sell-forte: #b03a2e;
+    --buy-linha: #145a32; --sell-linha: #7b241c; --bid: #16321f; --ask: #321616;
   }
   * { box-sizing: border-box; margin: 0; }
   html, body { height: 100%; }
   body { background: var(--bg); color: var(--txt);
-         font: 13px/1.4 Consolas, "Cascadia Mono", "Segoe UI", monospace;
+         font: 12px/1.4 var(--fonte);
          display: flex; flex-direction: column; overflow: hidden; }
   header { padding: 5px 14px; border-bottom: 1px solid var(--line);
            display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center;
@@ -42,12 +60,12 @@
   table.dom td.bar { position: relative; }
   table.dom td.bar span.b { position: absolute; top: 2px; bottom: 2px; opacity: .35; }
   table.dom td.bar span.v { position: relative; }
-  table.dom td.bid span.b { right: 0; background: var(--green); }
-  table.dom td.ask span.b { left: 0; background: var(--red); }
-  table.dom td.ec span.b { left: 0; background: var(--green); }
-  table.dom td.ev span.b { right: 0; background: var(--red); }
-  table.dom tr.mc td.preco { color: var(--green); }
-  table.dom tr.mv td.preco { color: var(--red); }
+  table.dom td.bid span.b { right: 0; background: var(--buy); }
+  table.dom td.ask span.b { left: 0; background: var(--sell); }
+  table.dom td.ec span.b { left: 0; background: var(--buy); }
+  table.dom td.ev span.b { right: 0; background: var(--sell); }
+  table.dom tr.mc td.preco { color: var(--buy); }
+  table.dom tr.mv td.preco { color: var(--sell); }
   table.dom tr.ult td.preco { outline: 1px solid var(--amber); }
   table.dom td.pos { color: var(--green); } table.dom td.neg { color: var(--red); }
   table.dom td.nd { color: var(--dim); }
@@ -61,11 +79,11 @@
   .dom-colunas { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; padding: 4px 0; color: var(--dim); }
   /* r33: ordens SIMULADAS no DOM (aprovação na tela; nada sai daqui) */
   table.dom.clicavel td.bid, table.dom.clicavel td.ask { cursor: pointer; }
-  table.dom.clicavel td.bid:hover { outline: 1px solid var(--green); }
-  table.dom.clicavel td.ask:hover { outline: 1px solid var(--red); }
+  table.dom.clicavel td.bid:hover { outline: 1px solid var(--buy); }
+  table.dom.clicavel td.ask:hover { outline: 1px solid var(--sell); }
   table.dom td.preco .minha { font-size: 10px; padding: 0 3px; border-radius: 3px; margin-left: 4px; }
-  table.dom td.preco .minha.c { background: var(--bid); color: var(--green); }
-  table.dom td.preco .minha.v { background: var(--ask); color: var(--red); }
+  table.dom td.preco .minha.c { background: var(--bid); color: var(--buy); }
+  table.dom td.preco .minha.v { background: var(--ask); color: var(--sell); }
   .sim-faixa { background: #2b2208; color: var(--amber); border: 1px solid var(--amber);
                padding: 3px 8px; border-radius: 4px; font-weight: 700; font-size: 12px; margin: 6px 0; }
   .sim-boleta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; font-size: 12px; }
@@ -234,8 +252,8 @@
     position: sticky; left: 0; z-index: 1; background: var(--panel2); }
   table.foot td.cell { cursor: pointer; }
   table.foot td.cell:hover, table.foot td.cell.sel { background: var(--panel); }
-  .fb { color: var(--green); display: block; }
-  .fs { color: var(--red); display: block; }
+  .fb { color: var(--buy); display: block; }
+  .fs { color: var(--sell); display: block; }
   .fu { color: var(--dim); display: block; font-size: 10px; }
   .fd { color: var(--txt); display: block; font-size: 10px; }
   .foot-det { margin-top: 8px; padding: 8px 10px; background: var(--panel);
@@ -268,7 +286,7 @@
                    border-bottom: 1px solid var(--line); }
   .bar { display: inline-block; height: 9px; background: #2c4a33; vertical-align: middle; }
   .ask .bar { background: #4a2c2c; }
-  .ag-compra { color: var(--green); font-weight: 700; }
+  .ag-compra { color: var(--buy); font-weight: 700; }
   .niveis { font-size: 11px; margin: 2px 0 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .niveis input { width: 140px; }
   .niveis .nv { border: 1px solid #d29922; color: #d29922; padding: 0 4px; border-radius: 3px; cursor: pointer; }
@@ -299,15 +317,15 @@
   #fita-aba-corpo .nd { color: var(--dim); font-size: 12px; padding: 4px; }
   .fa-leg { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; }
   .fa-leg i { display: inline-block; width: 10px; height: 3px; margin-right: 4px; vertical-align: middle; }
-  .ag-venda { color: var(--red); font-weight: 700; }
+  .ag-venda { color: var(--sell); font-weight: 700; }
   .ag-desc { color: var(--dim); }
   .pos { color: var(--green); } .neg { color: var(--red); }
   /* r21: leitura de agressão */
   #sec-agressao h3 { font-size: 12px; color: var(--dim); margin: 10px 0 4px; font-weight: 600; }
   .tend { font-size: 15px; font-weight: 700; padding: 6px 8px; border-radius: 4px;
           border: 1px solid var(--line); background: var(--panel); margin: 4px 0; }
-  .tend.alta { color: var(--green); border-color: var(--green); }
-  .tend.baixa { color: var(--red); border-color: var(--red); }
+  .tend.alta { color: var(--buy); border-color: var(--buy); }
+  .tend.baixa { color: var(--sell); border-color: var(--sell); }
   .tend.diverge { color: var(--amber); border-color: var(--amber); }
   .tend.neutra { color: var(--dim); }
   table.ag { width: 100%; border-collapse: collapse; font-size: 12px; }
@@ -318,7 +336,7 @@
   #alerta-chip.novo { color: var(--amber); font-weight: 700; }
   ul.alertas { list-style: none; padding: 0; overflow: auto; font-size: 12px; }
   ul.alertas li { padding: 2px 4px; border-bottom: 1px solid var(--line); }
-  ul.alertas li.compra b { color: var(--green); } ul.alertas li.venda b { color: var(--red); }
+  ul.alertas li.compra b { color: var(--buy); } ul.alertas li.venda b { color: var(--sell); }
   ul.alertas li.novo { background: #2a2310; }
   .alerta-regras label { margin-right: 10px; color: var(--dim); font-size: 12px; }
   #bloqueio { padding: 26px; display: none; }
@@ -326,6 +344,54 @@
   #bloqueio li { margin: 6px 0 6px 18px; color: var(--txt); }
   .aviso { color: var(--dim); font-size: 11px; padding: 4px 14px;
            border-top: 1px solid var(--line); background: var(--panel); }
+  /* r62: estilo da referência. Menu, barras e status em #3D3D3D; título
+     das janelas #333333 com o ativo; abas de visão embaixo; grades #191919. */
+  table, .fa-tab, #mc-tab, .dom-wrap { font-family: var(--fonte-num); }
+  td { font-variant-numeric: tabular-nums; }
+  header, .toolbar, #barra-telas { background: var(--menu); border-bottom-color: #2a2a2a; }
+  body:not(.tema-classico) header { padding: 2px 8px; }
+  body:not(.tema-classico) .toolbar { padding: 3px 8px; }
+  body:not(.tema-classico) header h1 { font-size: 12px; color: var(--dim); font-weight: 600; }
+  body:not(.tema-classico) button, body:not(.tema-classico) select { background: #2d2d2d; border-color: #4a4a4a; border-radius: 2px; }
+  body:not(.tema-classico) button:hover { border-color: #7a7a7a; }
+  body:not(.tema-classico) .janela { border-color: #2b2b2b; border-radius: 0; }
+  body:not(.tema-classico) .jan-barra { background: var(--titulo); height: 24px; border-bottom-color: #2a2a2a; }
+  body:not(.tema-classico) section h2 { text-transform: none; letter-spacing: 0; }
+  .tb-rapido { display: inline-flex; gap: 2px; align-items: center; }
+  .tb-rapido button { padding: 2px 8px; font-size: 12px; }
+  #barra-telas .rot { color: var(--dim); font-size: 12px; align-self: center; margin-bottom: 2px; }
+  .jan-tit { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 30px; }
+  .jan-esp { flex: 1; min-width: 4px; align-self: stretch; }
+  .jan-ativo { flex: none; font-size: 12px; padding: 0 8px; height: 18px; line-height: 17px; background: #262626;
+               border: 1px solid #474747; white-space: nowrap; }
+  .jan-ativo:empty { display: none; }
+  .jan-ativo .pos { color: var(--green); } .jan-ativo .neg { color: var(--red); }
+  .jan-rodape { flex: none; display: flex; height: 24px; background: var(--titulo); border-top: 1px solid #2a2a2a; padding: 0 4px; }
+  .jan-rodape .jan-abas { align-items: flex-start; }
+  .jan-rodape .jan-aba { border-radius: 0 0 4px 4px; border: 1px solid transparent; border-top: none; }
+  .jan-rodape .jan-aba.ativa { background: var(--panel2); border-color: #474747; }
+  .jan-rodape.alvo { background: #23344a; outline: 1px dashed var(--blue); }
+  .chart { background: var(--graf); }
+  #fita.linha-inteira tr.lc td { background: var(--buy-linha); color: #fff; }
+  #fita.linha-inteira tr.lv td { background: var(--sell-linha); color: #fff; }
+  #fita.linha-inteira tr.ld td { background: var(--desc-linha); color: #fff; }
+  #fita.linha-inteira tr td .ag-compra, #fita.linha-inteira tr td .ag-venda,
+  #fita.linha-inteira tr td .ag-desc, #fita.linha-inteira tr td.pos, #fita.linha-inteira tr td.neg { color: #fff; }
+  #fita.linha-inteira tr.grande td { font-weight: 700; box-shadow: inset 0 1px 0 var(--amber), inset 0 -1px 0 var(--amber); }
+  body:not(.tema-classico) table.dom td.preco { background: #262626; }
+  body:not(.tema-classico) table.dom tr.acima td.preco { background: var(--sell-forte); color: #fff; }
+  body:not(.tema-classico) table.dom tr.abaixo td.preco { background: var(--buy-forte); color: #fff; }
+  body:not(.tema-classico) table.dom tr.ult td.preco { background: var(--ultimo); color: #111; outline: none; }
+  body:not(.tema-classico) table.dom td.bar span.b { opacity: .55; }
+  body:not(.tema-classico) .aviso { display: none; }
+  #barra-status { flex: none; display: flex; gap: 18px; align-items: center; height: 22px; padding: 0 10px;
+                  font-size: 11px; color: var(--dim); background: var(--menu); border-top: 1px solid #2a2a2a;
+                  white-space: nowrap; overflow: hidden; }
+  #barra-status .st-modo { color: var(--amber); }
+  #barra-status .st-agente.auto { color: var(--amber); font-weight: 700; }
+  #barra-status .st-msg { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  body.modo-solta > #barra-status { display: none; }
+  #mn-aparencia .layout-menu { width: 380px; }
 </style>
 </head>
 <body>
@@ -442,6 +508,17 @@
       </div>
     </div>
   </details>
+  <details class="menu mn" id="mn-aparencia">
+    <summary title="tema, cores de compra e venda, posição das abas e fita colorida">Aparência</summary>
+    <div class="layout-menu">
+      <div class="mn-linha">tema: <select id="sel-tema"><option value="referencia">escuro (padrão)</option><option value="classico">clássico</option></select></div>
+      <div class="mn-linha">compra e venda: <select id="sel-cores"><option value="azul">azul e vermelho</option><option value="verde">verde e vermelho</option></select></div>
+      <div class="mn-linha">abas das janelas: <select id="sel-abas"><option value="embaixo">embaixo</option><option value="emcima">em cima</option></select></div>
+      <div class="mn-linha"><label><input type="checkbox" id="chk-fita-linha" checked> fita com a linha inteira na cor do agressor</label></div>
+      <div class="mn-linha"><label><input type="checkbox" id="chk-agua" checked> ativo e período no fundo do gráfico</label></div>
+      <div class="ag-nota">Só muda a aparência e fica guardado neste computador. Agressor desconhecido fica em cinza.</div>
+    </div>
+  </details>
   <button id="btn-ajuda" class="mn-botao" title="lista dos atalhos de teclado da mesa">Ajuda (?)</button>
   </nav>
   <h1>WR Trade IA · Mesa</h1>
@@ -467,6 +544,17 @@
   </details>
 </header>
 <div class="toolbar">
+  <span class="tb-rapido" title="abre a janela na tela (ou vai para a tela onde ela está)">
+    <span class="chip">Ativo <b id="tb-ativo">BTCUSDT</b></span>
+    <button data-mostrar="candles">Gráfico</button>
+    <button data-mostrar="dom">DOM</button>
+    <button data-mostrar="livro">Livro</button>
+    <button data-mostrar="fita">Times &amp; Trades</button>
+    <button data-mostrar="cotacoes">Monitor</button>
+    <button data-mostrar="volpreco">Vol. Preço</button>
+    <button data-mostrar="agente">Agente IA</button>
+  </span>
+  <span class="sep"></span>
   <button id="btn-pausar" class="warn" title="pausar o replay (Espaço)">pausar</button>
   <button id="btn-retomar" title="retomar o replay (Espaço)">retomar</button>
   <button id="btn-passo" title="avança 1 evento com o replay pausado (.)">passo</button>
@@ -502,6 +590,7 @@
   <span id="exportar-nota" class="chip" style="display:none"></span>
 </div>
 <nav id="barra-telas">
+  <span class="rot">Desktops:</span>
   <div id="abas" role="tablist" aria-label="telas"></div>
   <button id="btn-tela-nova" title="cria uma tela vazia; escolha os painéis dela em painéis desta tela">+ tela</button>
   <span class="esp"></span>
@@ -902,7 +991,47 @@
   vêm do mesmo motor do replay. Lado desconhecido entra no volume e fica fora
   do saldo. Nenhum sinal de compra/venda nesta fatia.
 </div>
+<footer id="barra-status">
+  <span id="st-modo" class="st-modo">sem sessão — sem conexão com corretora</span>
+  <span id="st-hora">—</span>
+  <span id="st-desktop">Desktop: —</span>
+  <span id="st-janelas">—</span>
+  <span id="st-agente" class="st-agente">IA: aprovação na tela</span>
+  <span id="st-msg" class="st-msg"></span>
+</footer>
 <script>
+// r62: aparência. O CSS pinta tabelas e molduras; os gráficos (SVG) usam
+// estas cores. Compra = alta, venda = baixa; desconhecido em cinza.
+const PALETAS = {
+  referencia: { grade: "#444444", eixo: "#a6a6a6", agua: "#ffffff", ultimo: "#ff8c00", nome: "escuro (padrão)" },
+  classico:   { grade: "#1d2733", eixo: "#7a8699", agua: "#d7e0ea", ultimo: "#d29922", nome: "clássico" },
+};
+const CORES_AGR = {
+  azul:  { compra: "#3d8ff0", venda: "#e5484d", nome: "azul e vermelho" },
+  verde: { compra: "#2ecc71", venda: "#e74c3c", nome: "verde e vermelho" },
+};
+const aparenciaPadrao = () => ({ tema: "referencia", cores: "azul", abas: "embaixo", fitaLinha: true, agua: true });
+function limparAparencia(v) {
+  const o = v && typeof v === "object" ? v : {}, p = aparenciaPadrao();
+  return {
+    tema: Object.hasOwn(PALETAS, o.tema) ? o.tema : p.tema,
+    cores: Object.hasOwn(CORES_AGR, o.cores) ? o.cores : p.cores,
+    abas: ["embaixo", "emcima"].includes(o.abas) ? o.abas : p.abas,
+    fitaLinha: typeof o.fitaLinha === "boolean" ? o.fitaLinha : p.fitaLinha,
+    agua: typeof o.agua === "boolean" ? o.agua : p.agua,
+  };
+}
+function corDe(a) {
+  const p = PALETAS[a.tema], c = CORES_AGR[a.cores];
+  return { grade: p.grade, eixo: p.eixo, agua: p.agua, ultimo: p.ultimo,
+           compra: c.compra, venda: c.venda, alta: c.compra, baixa: c.venda, desc: "#8a8a8a",
+           pos: a.tema === "classico" ? "#2ecc71" : "#3cc463", neg: a.tema === "classico" ? "#e74c3c" : "#e5484d" };
+}
+let APAR = (() => {
+  try { return limparAparencia(JSON.parse(localStorage.getItem("wt-mesa.aparencia") || "null")); }
+  catch (e) { return aparenciaPadrao(); }
+})();
+let COR = corDe(APAR);
 // r34: ativo da sessão (símbolo, moedas, passo de preço). BTCUSDT até o
 // primeiro estado; preços com as casas do passo, valores na cotação.
 let ATIVO = { simbolo: "BTCUSDT", base: "BTC", cotacao: "USDT", tick_micros: 10000, casas_preco: 2 };
@@ -1091,7 +1220,8 @@ function renderFita(rows) {
              : "<span class='ag-desc'>DESC</span>";
     const liq = r.saldo_liquido_btc;
     const cls = liq.startsWith("-") ? "neg" : "pos";
-    return `<tr${r.grande ? " class='grande'" : ""}><td class='txt'>${r.hora_recep.slice(11)}</td><td>${r.preco}</td>`
+    const lin = r.agressor === "buy" ? "lc" : r.agressor === "sell" ? "lv" : "ld"; // r62: linha na cor do agressor
+    return `<tr class='${lin}${r.grande ? " grande" : ""}'><td class='txt'>${r.hora_recep.slice(11)}</td><td>${r.preco}</td>`
          + `<td>${r.qtd_btc}</td><td class='txt'>${ag}</td>`
          + `<td class='corr'>${r.compradora ?? "–"}</td><td class='corr'>${r.vendedora ?? "–"}</td>`
          + `<td class='${cls}'>${liq}</td><td>${r.t}</td></tr>`;
@@ -1178,6 +1308,7 @@ async function atualizar() {
     }
     const e = await invoke("mesa_estado", args);
     aplicarAtivo(e.ativo); // r34: antes de qualquer desenho
+    try { renderStatus(e); atualizarChipsAtivo(e); } catch (err) { /* r62: só aparência */ }
     // r14 (C4): sessão NOVA (carregar, iniciar ao vivo, reinício por
     // truncamento) avança carga_seq: recorte e seleção não atravessam
     // segmentos (nenhum intervalo antigo se mistura com o novo)
@@ -1404,7 +1535,7 @@ function domDelta(d) {
 }
 function domMarcas(m) {
   const s = [];
-  const lado = (i) => i === 0 ? "var(--green)" : "var(--red)";
+  const lado = (i) => i === 0 ? "var(--buy)" : "var(--sell)";
   for (const i of [0, 1]) {
     const seta = i === 0 ? "▲" : "▼";
     if (m.iniciativa[i]) s.push(`<span style='color:${lado(i)}'>${seta}${m.iniciativa[i] > 1 ? m.iniciativa[i] : ""}</span>`);
@@ -1525,8 +1656,12 @@ function renderDom(d) {
   corpo.parentNode.classList.toggle("clicavel", $("chk-sim-dom").checked);
   const dest = DOM_OP.destaque;
   const realca = (html, q, exec) => (exec && !dest.agressao) || !passaLoteDom(q, dest) ? html : html.replace("<td class='", "<td class='dest ");
+  const refUlt = d.ultimo ? d.ultimo.preco_micros : null; // r62: preço acima/abaixo do último
+  const linhaUlt = L.find(l => l.ultimo);
+  const ref = linhaUlt ? linhaUlt.preco_micros : refUlt;
   corpo.innerHTML = L.map(l => {
-    const cls = [l.melhor_compra ? "mc" : "", l.melhor_venda ? "mv" : "", l.ultimo ? "ult" : ""].join(" ");
+    const lado = ref == null || l.ultimo ? "" : l.preco_micros > ref ? "acima" : l.preco_micros < ref ? "abaixo" : "";
+    const cls = [l.melhor_compra ? "mc" : "", l.melhor_venda ? "mv" : "", l.ultimo ? "ult" : "", lado].join(" ");
     const mm = (minhas[l.preco_micros] || []).map(m => `<span class='minha ${m.lado === "compra" ? "c" : "v"}' title='ordem simulada aberta'>${m.lado === "compra" ? "C" : "V"} ${agSats(m.restante_sats)}</span>`).join("");
     const extra = [l.vwap ? "VWAP" : "", l.exec_desconhecido ? `? ${agSats(l.exec_desconhecido)}` : ""].filter(Boolean).join(" ");
     const cel = {
@@ -1873,15 +2008,15 @@ function calorSvg(mc, X, Y, t0, t1) {
     const yTop = Y(p + h), yBot = Y(p);
     const w = Math.max(0.6, x1 - x0), hh = Math.max(0.6, yBot - yTop);
     // raiz para que paredes grandes não apaguem o resto
-    if (qc > 0) out += `<rect x='${x0.toFixed(1)}' y='${yTop.toFixed(1)}' width='${w.toFixed(1)}' height='${hh.toFixed(1)}' fill='#2ecc71' fill-opacity='${(0.08 + 0.55 * Math.sqrt(qc / mxC)).toFixed(2)}'/>`;
-    if (qv > 0) out += `<rect x='${x0.toFixed(1)}' y='${yTop.toFixed(1)}' width='${w.toFixed(1)}' height='${hh.toFixed(1)}' fill='#e74c3c' fill-opacity='${(0.08 + 0.55 * Math.sqrt(qv / mxV)).toFixed(2)}'/>`;
+    if (qc > 0) out += `<rect x='${x0.toFixed(1)}' y='${yTop.toFixed(1)}' width='${w.toFixed(1)}' height='${hh.toFixed(1)}' fill='${COR.compra}' fill-opacity='${(0.08 + 0.55 * Math.sqrt(qc / mxC)).toFixed(2)}'/>`;
+    if (qv > 0) out += `<rect x='${x0.toFixed(1)}' y='${yTop.toFixed(1)}' width='${w.toFixed(1)}' height='${hh.toFixed(1)}' fill='${COR.venda}' fill-opacity='${(0.08 + 0.55 * Math.sqrt(qv / mxV)).toFixed(2)}'/>`;
   }
   return out;
 }
 const esc = (t) => String(t).replace(/[&<>'"]/g, (c) => `&#${c.charCodeAt(0)};`);
 function marcaSvg(k, x, y) {
   const compra = k.lado === "compra";
-  const cor = compra ? "#2ecc71" : "#e74c3c";
+  const cor = compra ? COR.compra : COR.venda;
   const r = k.grande ? 6.5 : 4.5;
   const d = compra ? 1 : -1; // compra aponta para cima, venda para baixo
   let f;
@@ -1954,12 +2089,12 @@ function renderRange(r) {
   const X = (i) => PL + i * larg + larg / 2;
   const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
   const base = H - PB + 10 + HV / 2;
-  let s = `<line x1='${PL}' x2='${W - PR}' y1='${base}' y2='${base}' stroke='#444'/>`;
-  s += `<text x='4' y='${PT + 10}' fill='#8b949e' font-size='11'>${px(hi)}</text>`;
-  s += `<text x='4' y='${H - PB}' fill='#8b949e' font-size='11'>${px(lo)}</text>`;
-  s += `<text x='4' y='${base + 4}' fill='#8b949e' font-size='11'>saldo</text>`;
+  let s = `<line x1='${PL}' x2='${W - PR}' y1='${base}' y2='${base}' stroke='${COR.grade}'/>`;
+  s += `<text x='4' y='${PT + 10}' fill='${COR.eixo}' font-size='11'>${px(hi)}</text>`;
+  s += `<text x='4' y='${H - PB}' fill='${COR.eixo}' font-size='11'>${px(lo)}</text>`;
+  s += `<text x='4' y='${base + 4}' fill='${COR.eixo}' font-size='11'>saldo</text>`;
   v.forEach((c, i) => {
-    const cor = c.parcial ? "#e5c07b" : (c.c >= c.o ? "#3fb950" : "#f85149");
+    const cor = c.parcial ? "#e5c07b" : (c.c >= c.o ? COR.alta : COR.baixa);
     const x = X(i), w = Math.max(1, larg * 0.7);
     const y1 = Y(Math.max(c.o, c.c)), y2 = Y(Math.min(c.o, c.c));
     const tit = `${fmtH(c.ini_ms)} a ${fmtH(c.fim_ms)}: abertura ${px(c.o)}, máx. ${px(c.h)}, mín. ${px(c.l)}, ` +
@@ -1971,7 +2106,7 @@ function renderRange(r) {
       `<rect x='${x - w / 2}' y='${y1}' width='${w}' height='${Math.max(1, y2 - y1)}' fill='${cor}'/>`;
     const hs = Math.abs(c.saldo_sats) / vmax * (HV / 2);
     s += `<rect x='${x - w / 2}' y='${c.saldo_sats >= 0 ? base - hs : base}' width='${w}' height='${Math.max(0.5, hs)}' ` +
-      `fill='${c.saldo_sats >= 0 ? "#3fb950" : "#f85149"}' opacity='0.8'/></g>`;
+      `fill='${c.saldo_sats >= 0 ? COR.compra : COR.venda}' opacity='0.8'/></g>`;
   });
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' preserveAspectRatio='none' role='img' ` +
     `aria-label='candles de range de ${r.passos} passos'>${s}</svg>`;
@@ -2429,7 +2564,7 @@ function desenhosSvg(X, Y, t1, vel, per, H) {
       } else if (g.x) {
         s += `<text x='${n(g.x[0])}' y='${n(g.x[1])}' fill='${cor}' font-size='12'>${escD(g.x[2])}</text>`;
       } else if (g.s) {
-        const [x, y, up] = g.s, c2 = up > 0 ? "#2ecc71" : "#e74c3c", y0 = y + up * 4; // a ponta encosta no preço
+        const [x, y, up] = g.s, c2 = up > 0 ? COR.compra : COR.venda, y0 = y + up * 4; // a ponta encosta no preço
         s += `<polygon points='${n(x)},${n(y0)} ${n(x - 6)},${n(y0 + up * 10)} ${n(x + 6)},${n(y0 + up * 10)}' fill='${i === desenhoSel ? COR_SEL : c2}'/>`;
       }
     }
@@ -2578,7 +2713,7 @@ document.addEventListener("DOMContentLoaded", () => {
 let sim_grafico = null;
 function simGraficoSvg(o, X, Y, t0, t1, lo, hi, X0, X1) {
   if (!o) return "";
-  const cor = (lado) => lado === "compra" ? "#2ecc71" : "#e74c3c";
+  const cor = (lado) => lado === "compra" ? COR.compra : COR.venda;
   let s = "";
   for (const m of o.marcas_dom || []) {
     if (m.preco_micros < lo || m.preco_micros > hi) continue;
@@ -2628,12 +2763,12 @@ function renderCandles(m, tr) {
   let s = "";
   for (let i = 0; i <= 4; i++) {
     const p = lo + (hi - lo) * i / 4;
-    s += `<line x1='${PL}' y1='${Y(p).toFixed(1)}' x2='${W - PR}' y2='${Y(p).toFixed(1)}' stroke='#1d2733'/>`;
-    s += `<text x='${PL - 6}' y='${(Y(p) + 4).toFixed(1)}' fill='#7a8699' font-size='12' text-anchor='end'>${px(p)}</text>`;
+    s += `<line x1='${PL}' y1='${Y(p).toFixed(1)}' x2='${W - PR}' y2='${Y(p).toFixed(1)}' stroke='${COR.grade}'/>`;
+    s += `<text x='${PL - 6}' y='${(Y(p) + 4).toFixed(1)}' fill='${COR.eixo}' font-size='12' text-anchor='end'>${px(p)}</text>`;
   }
   const passo = Math.max(10000, Math.ceil((t1 - t0) / 6 / 10000) * 10000);
   for (let t = Math.ceil(t0 / passo) * passo; t <= t1; t += passo) {
-    s += `<text x='${X(t).toFixed(1)}' y='${H - 8}' fill='#7a8699' font-size='11' text-anchor='middle'>${fmtH(t)}</text>`;
+    s += `<text x='${X(t).toFixed(1)}' y='${H - 8}' fill='${COR.eixo}' font-size='11' text-anchor='middle'>${fmtH(t)}</text>`;
   }
   // Largura pelo DURADOR REAL do eixo: lacunas de tempo ficam vazias.
   // Recorte do desenho na área útil (clip): a barra não invade os eixos.
@@ -2671,9 +2806,17 @@ function renderCandles(m, tr) {
   const chkSim = typeof document !== "undefined" && document.getElementById ? document.getElementById("chk-sim-grafico") : null;
   if (!chkSim || chkSim.checked) plot += simGraficoSvg(sim_grafico, X, Y, t0, t1, lo, hi, PL, W - PR);
   ESCALA_C = { W, H, PL, PR, PT, PB, t0, t1, lo, hi, vel, per };
+  // r62: ativo e período em marca d'água, por baixo das velas
+  if (APAR.agua) s = `<text class='marca-agua' x='${((PL + W - PR) / 2).toFixed(0)}' y='${(PT + (H - PT - PB) * 0.45).toFixed(0)}' ` +
+    `text-anchor='middle' dominant-baseline='middle' font-size='${Math.round(Math.min(72, Math.max(20, H / 6)))}' font-weight='600' ` +
+    `fill='${COR.agua}' fill-opacity='0.13' pointer-events='none'>${esc(ATIVO.simbolo)} ${fmtPer(per)}</text>` + s;
   s += plot + `</g>`;
-  s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
-       `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial` +
+  const vis = tr ? vel.filter(v => interseca(v, tr, per)) : vel;
+  const ult = vis[vis.length - 1] || vel[vel.length - 1];
+  s += `<text x='${PL}' y='${PT - 2}' fill='${COR.eixo}' font-size='11'>` +
+       `<tspan class='ohlc'>${esc(ATIVO.simbolo)} ${fmtPer(per)} (Abr ${px(ult.o_micros)} Máx ${px(ult.h_micros)} ` +
+       `Mín ${px(ult.l_micros)} Fch ${px(ult.c_micros)})</tspan> · ` +
+       `<tspan fill='${COR.alta}'>■</tspan> alta <tspan fill='${COR.baixa}'>■</tspan> baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial` +
        (marcas_on ? ` · ▲▼ iniciativa ○ absorvida (âmbar: parede no livro) ◆ varredura · maior = grande` : "") +
        (calor_on ? ` · fundo: repouso no livro (verde compra, vermelho venda)` : "") +
        indLegenda() +
@@ -2768,9 +2911,9 @@ function renderCvd(m, tr) {
   const fmtQ = (q) => fmtFluxo(q, null, true);
   let s = `<clipPath id='clip-cvd'><rect x='${PL}' y='${PT - 4}' width='${W - PL - PR}' height='${H - PT - PB + 4}'/></clipPath>`;
   for (const q of [hi - pad, 0, lo + pad]) {
-    s += `<line x1='${PL}' y1='${Y(q).toFixed(1)}' x2='${W - PR}' y2='${Y(q).toFixed(1)}' stroke='${q === 0 ? "#7a8699" : "#1d2733"}'` +
+    s += `<line x1='${PL}' y1='${Y(q).toFixed(1)}' x2='${W - PR}' y2='${Y(q).toFixed(1)}' stroke='${q === 0 ? COR.eixo : COR.grade}'` +
          (q === 0 ? ` stroke-dasharray='4 3'` : "") + `/>`;
-    s += `<text x='${PL - 6}' y='${(Y(q) + 4).toFixed(1)}' fill='#7a8699' font-size='11' text-anchor='end'>${fmtQ(q)}</text>`;
+    s += `<text x='${PL - 6}' y='${(Y(q) + 4).toFixed(1)}' fill='${COR.eixo}' font-size='11' text-anchor='end'>${fmtQ(q)}</text>`;
   }
   // degraus: o acumulado vale do fim de uma vela até o fim da próxima
   let pts = "";
@@ -2785,10 +2928,10 @@ function renderCvd(m, tr) {
   }
   s += `<g clip-path='url(#clip-cvd)'><polyline points='${pts.trim()}' fill='none' stroke='#d7e0ea' stroke-width='1.4'/></g>`;
   const ult = vis[vis.length - 1], ua = acumVela(ult);
-  const cor = ua > 0 ? "#2ecc71" : ua < 0 ? "#e74c3c" : "#7a8699";
+  const cor = ua > 0 ? COR.compra : ua < 0 ? COR.venda : COR.eixo;
   const zera = FLUXO_OP.acumulo === "automatico"
     ? `automático: ${NOME_ACUMULO[FLUXO_OP.acumulo_efetivo] || ""}` : NOME_ACUMULO[FLUXO_OP.acumulo] || "";
-  s += `<text x='${PL}' y='${PT - 4}' fill='#7a8699' font-size='11'>acumulado no fim da última vela exibida: ` +
+  s += `<text x='${PL}' y='${PT - 4}' fill='${COR.eixo}' font-size='11'>acumulado no fim da última vela exibida: ` +
        `<tspan fill='${cor}'>${fmtQ(ua)} ${esc(unidadeFluxo())}</tspan>` +
        (ult.parcial ? " (vela em formação)" : "") + ` · ${esc(zera)} · tracejado = zero</text>`;
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='saldo de agressão acumulado'>${s}</svg>`;
@@ -2821,8 +2964,8 @@ function renderForca(m, tr) {
   const fmtQ = (q) => fmtFluxo(q, null, true);
   let s = `<clipPath id='clip-fa'><rect x='${PL}' y='${PT - 4}' width='${W - PL - PR}' height='${H - PT - PB + 4}'/></clipPath>`;
   for (const q of [mx / 1.08, 0, -mx / 1.08]) {
-    s += `<line x1='${PL}' y1='${Y(q).toFixed(1)}' x2='${W - PR}' y2='${Y(q).toFixed(1)}' stroke='${q === 0 ? "#7a8699" : "#1d2733"}'/>`;
-    s += `<text x='${PL - 6}' y='${(Y(q) + 4).toFixed(1)}' fill='#7a8699' font-size='11' text-anchor='end'>${fmtQ(q)}</text>`;
+    s += `<line x1='${PL}' y1='${Y(q).toFixed(1)}' x2='${W - PR}' y2='${Y(q).toFixed(1)}' stroke='${q === 0 ? COR.eixo : COR.grade}'/>`;
+    s += `<text x='${PL - 6}' y='${(Y(q) + 4).toFixed(1)}' fill='${COR.eixo}' font-size='11' text-anchor='end'>${fmtQ(q)}</text>`;
   }
   const bw = Math.max(1, per / (t1 - t0) * (W - PL - PR) * 0.7);
   let g = "";
@@ -2830,8 +2973,8 @@ function renderForca(m, tr) {
   for (const v of vis) {
     const [c, d] = ladosVela(v);
     const xc = X(v.ini_ms + per / 2), x0 = (xc - bw / 2).toFixed(1), y0 = Y(0);
-    if (c > 0) g += `<rect x='${x0}' y='${Y(c).toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(0.5, y0 - Y(c)).toFixed(1)}' fill='#2ecc71' fill-opacity='0.75'/>`;
-    if (d > 0) g += `<rect x='${x0}' y='${y0.toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(0.5, Y(-d) - y0).toFixed(1)}' fill='#e74c3c' fill-opacity='0.75'/>`;
+    if (c > 0) g += `<rect x='${x0}' y='${Y(c).toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(0.5, y0 - Y(c)).toFixed(1)}' fill='${COR.compra}' fill-opacity='0.75'/>`;
+    if (d > 0) g += `<rect x='${x0}' y='${y0.toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(0.5, Y(-d) - y0).toFixed(1)}' fill='${COR.venda}' fill-opacity='0.75'/>`;
     linhas.s.push(`${xc.toFixed(1)},${Y(c - d).toFixed(1)}`);
     const f = v.fluxo || {};
     if (Number.isFinite(f.mc)) linhas.mc.push(`${xc.toFixed(1)},${Y(f.mc).toFixed(1)}`);
@@ -2846,15 +2989,14 @@ function renderForca(m, tr) {
   const ult = vis[vis.length - 1];
   const [uc, ud] = ladosVela(ult);
   const media = FLUXO_OP.media_tipo ? ` · média ${esc(NOME_MEDIA[FLUXO_OP.media_tipo] || FLUXO_OP.media_tipo)} de ${FLUXO_OP.media_n} (tracejado)` : "";
-  s += `<text x='${PL}' y='${PT - 6}' fill='#7a8699' font-size='11'>última vela: compradores <tspan fill='#2ecc71'>${fmtFluxo(uc)}</tspan>` +
-       ` · vendedores <tspan fill='#e74c3c'>${fmtFluxo(ud)}</tspan> · saldo ${fmtQ(uc - ud)} ${esc(unidadeFluxo())}` +
+  s += `<text x='${PL}' y='${PT - 6}' fill='${COR.eixo}' font-size='11'>última vela: compradores <tspan fill='${COR.compra}'>${fmtFluxo(uc)}</tspan>` +
+       ` · vendedores <tspan fill='${COR.venda}'>${fmtFluxo(ud)}</tspan> · saldo ${fmtQ(uc - ud)} ${esc(unidadeFluxo())}` +
        (ult.parcial ? " (em formação)" : "") + media + `</text>`;
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='Força de Agressão'>${s}</svg>`;
 }
 
 // ---- r57: regras de coloração dos candles. Só a cor na tela; guardado
 // no armazenamento local. Saldo e percentuais no tipo de volume em uso.
-const COR_ALTA = "#2ecc71", COR_BAIXA = "#e74c3c";
 const CAMPOS_COR = {
   saldo: "saldo da vela (compradores − vendedores)",
   compra_pct: "% de compradores na vela",
@@ -2891,11 +3033,11 @@ function campoVela(campo, vel, i) {
 }
 function corDaVela(vel, i, cfg) {
   const v = vel[i];
-  const altaBaixa = v.c_micros >= v.o_micros ? COR_ALTA : COR_BAIXA;
+  const altaBaixa = v.c_micros >= v.o_micros ? COR.alta : COR.baixa;
   const k = cfg || COLORACAO;
   if (k.modo === "saldo") {
     const [c, d] = ladosVela(v);
-    return c > d ? COR_ALTA : c < d ? COR_BAIXA : "#7a8699";
+    return c > d ? COR.alta : c < d ? COR.baixa : COR.eixo;
   }
   if (k.modo === "regras") {
     for (const r of k.regras) {
@@ -3345,8 +3487,8 @@ function evolucaoSvg(r) {
   const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR), Y = (v) => PT + (hi - v) / (hi - lo) * (H - PT - PB);
   let s = `<svg class="fa-evo" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Evolução do saldo">`;
   s += `<line x1="${PL}" x2="${W - PR}" y1="${Y(0).toFixed(1)}" y2="${Y(0).toFixed(1)}" stroke="#30363d"/>`;
-  s += `<text x="4" y="${PT + 10}" fill="#8b949e" font-size="10">${sinalFa(hi)}</text><text x="4" y="${H - PB}" fill="#8b949e" font-size="10">${sinalFa(lo)}</text>`;
-  s += `<text x="${PL}" y="${H - 6}" fill="#8b949e" font-size="10">${fmtH(t0)}</text><text x="${W - PR - 50}" y="${H - 6}" fill="#8b949e" font-size="10">${fmtH(t1)}</text>`;
+  s += `<text x="4" y="${PT + 10}" fill="${COR.eixo}" font-size="10">${sinalFa(hi)}</text><text x="4" y="${H - PB}" fill="${COR.eixo}" font-size="10">${sinalFa(lo)}</text>`;
+  s += `<text x="${PL}" y="${H - 6}" fill="${COR.eixo}" font-size="10">${fmtH(t0)}</text><text x="${W - PR - 50}" y="${H - 6}" fill="${COR.eixo}" font-size="10">${fmtH(t1)}</text>`;
   ser.forEach((g, i) => {
     const d = pts.map((p, j) => (j ? "L" : "M") + X(p.ms).toFixed(1) + " " + Y(p.saldo_sats[i]).toFixed(1)).join(" ");
     s += `<path d="${d}" fill="none" stroke="${FA_CORES[i % FA_CORES.length]}" stroke-width="1.5"/>`;
@@ -3506,9 +3648,9 @@ function renderVolLiq(m, tr) {
   const bw = Math.max(2, per / (t1 - t0) * (W - PL - PR) * 0.7);
   let s = `<clipPath id='clip-v'><rect x='${PL}' y='${PT - 6}' ` +
     `width='${W - PL - PR}' height='${H - PT - PB + 6}'/></clipPath><g clip-path='url(#clip-v)'>`;
-  s += `<text x='${PL - 6}' y='${volTop + 10}' fill='#7a8699' font-size='11' text-anchor='end'>${(vmax / 1e8).toFixed(3)}</text>`;
-  s += `<line x1='${PL}' y1='${volBase}' x2='${W - PR}' y2='${volBase}' stroke='#1d2733'/>`;
-  s += `<line x1='${PL}' y1='${zeroLiq}' x2='${W - PR}' y2='${zeroLiq}' stroke='#1d2733'/>`;
+  s += `<text x='${PL - 6}' y='${volTop + 10}' fill='${COR.eixo}' font-size='11' text-anchor='end'>${(vmax / 1e8).toFixed(3)}</text>`;
+  s += `<line x1='${PL}' y1='${volBase}' x2='${W - PR}' y2='${volBase}' stroke='${COR.grade}'/>`;
+  s += `<line x1='${PL}' y1='${zeroLiq}' x2='${W - PR}' y2='${zeroLiq}' stroke='${COR.grade}'/>`;
   for (const v of vel) {
     if (tr && !interseca(v, tr, per)) continue; // critério único
     const x = X(v.ini_ms + per / 2);
@@ -3517,13 +3659,13 @@ function renderVolLiq(m, tr) {
     // zero de saldo não vira barra positiva
     if (v.liq_sats !== 0) {
       const hliq = Math.abs(v.liq_sats) / lmax * ((H - PB - zeroLiq) - 4);
-      const cor = v.liq_sats > 0 ? "#2ecc71" : "#e74c3c";
+      const cor = v.liq_sats > 0 ? COR.compra : COR.venda;
       const y = v.liq_sats > 0 ? zeroLiq - hliq : zeroLiq;
       s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${y.toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hliq).toFixed(1)}' fill='${cor}'/>`;
     }
   }
   s += `</g>`;
-  s += `<text x='${PL}' y='${PT - 0}' fill='#7a8699' font-size='11'>` +
+  s += `<text x='${PL}' y='${PT - 0}' fill='${COR.eixo}' font-size='11'>` +
        `volume do intervalo (bar) · saldo verde/vermelho; zero sem barra</text>`;
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='volume e saldo por intervalo de ${per / 1000} s'>${s}</svg>`;
 }
@@ -3565,14 +3707,14 @@ function renderPerfil(m) {
   const rowH = BANDA / (hi - lo) * (H - PT - PB);
   const vmax = Math.max(1, ...bandas.map(p => p.tot_sats));
   let s = "";
-  s += `<text x='${PL}' y='${PT - 12}' fill='#7a8699' font-size='11'>` +
+  s += `<text x='${PL}' y='${PT - 12}' fill='${COR.eixo}' font-size='11'>` +
        `faixa de ${px(BANDA)} ${ATIVO.cotacao} (5 passos) · vol ${ATIVO.base} · ` +
        `■ compra ■ venda · máx ${(vmax / 1e8).toFixed(4)} ${ATIVO.base}</text>`;
   const passo = Math.max(1, Math.ceil(bandas.length / 8));
   for (let i = 0; i < bandas.length; i += passo) {
     const p = bandas[i];
     s += `<text x='${PL - 6}' y='${(Y(p.k * BANDA) + rowH / 2 + 4).toFixed(1)}' ` +
-         `fill='#7a8699' font-size='11' text-anchor='end'>${px(p.k * BANDA)}</text>`;
+         `fill='${COR.eixo}' font-size='11' text-anchor='end'>${px(p.k * BANDA)}</text>`;
   }
   for (const p of bandas) {
     const y = Y(p.k * BANDA);
@@ -3581,8 +3723,8 @@ function renderPerfil(m) {
     const wBuy = p.buy_sats / vmax * (W - PL - PR);
     const wSell = p.sell_sats / vmax * (W - PL - PR);
     s += `<rect x='${PL}' y='${y.toFixed(1)}' width='${wTot.toFixed(1)}' height='${h.toFixed(1)}' fill='#233041'/>`;
-    s += `<rect x='${PL}' y='${y.toFixed(1)}' width='${wBuy.toFixed(1)}' height='${h.toFixed(1)}' fill='#2ecc71'/>`;
-    s += `<rect x='${(PL + wBuy).toFixed(1)}' y='${y.toFixed(1)}' width='${wSell.toFixed(1)}' height='${h.toFixed(1)}' fill='#e74c3c'/>`;
+    s += `<rect x='${PL}' y='${y.toFixed(1)}' width='${wBuy.toFixed(1)}' height='${h.toFixed(1)}' fill='${COR.compra}'/>`;
+    s += `<rect x='${(PL + wBuy).toFixed(1)}' y='${y.toFixed(1)}' width='${wSell.toFixed(1)}' height='${h.toFixed(1)}' fill='${COR.venda}'/>`;
   }
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='perfil de volume por preço'>${s}</svg>`;
 }
@@ -3684,12 +3826,12 @@ function curvaSvg(c) {
   const X = (t) => PL + (t - t0) / Math.max(1, t1 - t0) * (W - PL - PR);
   const Y = (e) => PT + (hi - e) / (hi - lo) * (H - PT - PB);
   const pts = c.map(([t, e]) => `${X(t).toFixed(1)},${Y(e).toFixed(1)}`).join(" ");
-  const cor = c[c.length - 1][1] >= base ? "#2ecc71" : "#e74c3c";
-  let s = `<line x1='${PL}' y1='${Y(base).toFixed(1)}' x2='${W - PR}' y2='${Y(base).toFixed(1)}' stroke='#7a8699' stroke-dasharray='3 3'/>`;
-  s += `<text x='${PL - 6}' y='${(Y(hi) + 10).toFixed(1)}' fill='#7a8699' font-size='11' text-anchor='end'>${usdt(hi - base)}</text>`;
-  s += `<text x='${PL - 6}' y='${(Y(lo)).toFixed(1)}' fill='#7a8699' font-size='11' text-anchor='end'>${usdt(lo - base)}</text>`;
-  s += `<text x='${PL}' y='${H - 6}' fill='#7a8699' font-size='11'>${fmtH(t0)}</text>`;
-  s += `<text x='${W - PR}' y='${H - 6}' fill='#7a8699' font-size='11' text-anchor='end'>${fmtH(t1)}</text>`;
+  const cor = c[c.length - 1][1] >= base ? COR.pos : COR.neg; // resultado: ganho ou perda
+  let s = `<line x1='${PL}' y1='${Y(base).toFixed(1)}' x2='${W - PR}' y2='${Y(base).toFixed(1)}' stroke='${COR.eixo}' stroke-dasharray='3 3'/>`;
+  s += `<text x='${PL - 6}' y='${(Y(hi) + 10).toFixed(1)}' fill='${COR.eixo}' font-size='11' text-anchor='end'>${usdt(hi - base)}</text>`;
+  s += `<text x='${PL - 6}' y='${(Y(lo)).toFixed(1)}' fill='${COR.eixo}' font-size='11' text-anchor='end'>${usdt(lo - base)}</text>`;
+  s += `<text x='${PL}' y='${H - 6}' fill='${COR.eixo}' font-size='11'>${fmtH(t0)}</text>`;
+  s += `<text x='${W - PR}' y='${H - 6}' fill='${COR.eixo}' font-size='11' text-anchor='end'>${fmtH(t1)}</text>`;
   s += `<polyline points='${pts}' fill='none' stroke='${cor}' stroke-width='1.6'/>`;
   return `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='resultado acumulado do backtest em ${ATIVO.cotacao}'>${s}</svg>`;
 }
@@ -3961,6 +4103,77 @@ function posicionar() {
   });
 }
 const ALCAS = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
+// r62: painéis que não são de um ativo (sem o selo do ativo na barra)
+const PAINEL_SEM_ATIVO = ["cotacoes", "coloracao", "agente", "pivot"];
+function variacaoSessao(e) {
+  const r = ((e || {}).metricas || {}).resumo_sessao;
+  if (!r || !r.abertura_micros || r.ultimo_micros == null) return null;
+  return (r.ultimo_micros - r.abertura_micros) / r.abertura_micros * 100;
+}
+function chipAtivoHtml(e) {
+  const est = e === undefined ? e_ultimo : e;
+  if (!est || !est.sessao) return "";
+  const v = variacaoSessao(est);
+  const txt = v == null ? "" : ` <span class='${v < 0 ? "neg" : "pos"}'>${(v > 0 ? "+" : "") + v.toFixed(2).replace(".", ",")}%</span>`;
+  return `<b>${esc(ATIVO.simbolo)}</b>${txt}`;
+}
+function atualizarChipsAtivo(e) {
+  const h = chipAtivoHtml(e);
+  document.querySelectorAll("#painel .jan-ativo").forEach(el => { if (el.innerHTML !== h) el.innerHTML = h; });
+}
+const fmtDataHora = (ms) => { const d = new Date(ms).toISOString(); return `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)} ${d.slice(11, 19)} UTC`; };
+// barra de status, no rodapé: de onde vêm os dados (nunca corretora),
+// hora do mercado, desktop, janelas e o modo do agente
+function renderStatus(e) {
+  if (!$("barra-status")) return;
+  const modo = !e ? "sem sessão" : e.bloqueado || (e.motivos && e.motivos.length) ? "sessão bloqueada"
+    : !e.sessao ? (e.ao_vivo ? "aguardando a leitura ao vivo" : "sem sessão")
+    : e.ao_vivo ? "dados públicos da Binance ao vivo" : "replay da gravação";
+  $("st-modo").textContent = `${modo} · sem conexão com corretora`;
+  $("st-modo").title = (($("aviso") || {}).textContent || "").replace(/\s+/g, " ").trim();
+  $("st-hora").textContent = e && e.sessao && e.relogio_ms ? fmtDataHora(e.relogio_ms) : "—";
+  $("tb-ativo").textContent = e && e.sessao ? ATIVO.simbolo : "—";
+  const t = telaAtual();
+  $("st-desktop").textContent = `Desktop: ${t ? t.nome : "—"}`;
+  const n = t ? janelasVisiveis(t).length : 0, so = t ? soltasDe(t).length : 0;
+  $("st-janelas").textContent = `${n} ${n === 1 ? "janela" : "janelas"} (${so} ${so === 1 ? "solta" : "soltas"})`;
+  const ag = e && e.agente, auto = !!(ag && ag.autonomo);
+  const sa = $("st-agente");
+  sa.textContent = `IA: ${auto ? "SOZINHA COM LIMITES (simulado)" : "aprovação na tela"}`;
+  sa.classList.toggle("auto", auto);
+  $("st-msg").textContent = !e || !e.sessao ? "" : e.aviso_ao_vivo ? e.aviso_ao_vivo
+    : e.progresso && e.progresso.terminou && !e.ao_vivo ? "fim da gravação" : e.pausado ? "pausado" : "";
+}
+function aplicarAparencia(redesenhar) {
+  COR = corDe(APAR);
+  const b = document.body;
+  b.classList.toggle("tema-classico", APAR.tema === "classico");
+  b.classList.toggle("agr-verde", APAR.cores === "verde");
+  const f = $("fita"); if (f) f.classList.toggle("linha-inteira", APAR.fitaLinha);
+  const set = (id, v) => { const el = $(id); if (el) { if (el.type === "checkbox") el.checked = v; else el.value = v; } };
+  set("sel-tema", APAR.tema); set("sel-cores", APAR.cores); set("sel-abas", APAR.abas);
+  set("chk-fita-linha", APAR.fitaLinha); set("chk-agua", APAR.agua);
+  if (redesenhar) { desenharTela(); renderVisiveis(); pedirRedesenho(); }
+}
+function mudarAparencia(campo, valor) {
+  APAR = limparAparencia(Object.assign({}, APAR, { [campo]: valor }));
+  guardarJson("wt-mesa.aparencia", APAR);
+  aplicarAparencia(true);
+}
+document.addEventListener("DOMContentLoaded", () => {
+  aplicarAparencia(false);
+  for (const [id, campo] of [["sel-tema", "tema"], ["sel-cores", "cores"], ["sel-abas", "abas"]])
+    $(id).addEventListener("change", (ev) => mudarAparencia(campo, ev.target.value));
+  for (const [id, campo] of [["chk-fita-linha", "fitaLinha"], ["chk-agua", "agua"]])
+    $(id).addEventListener("change", (ev) => mudarAparencia(campo, ev.target.checked));
+  renderStatus(e_ultimo);
+});
+// janela solta e principal usam o mesmo armazenamento: a troca vale nas duas
+window.addEventListener("storage", (ev) => {
+  if (ev.key !== "wt-mesa.aparencia") return;
+  try { APAR = limparAparencia(JSON.parse(ev.newValue || "null")); } catch (err) { APAR = aparenciaPadrao(); }
+  aplicarAparencia(true);
+});
 function desenharTela() {
   const area = $("painel"), est = $("estacionamento"), t = telaAtual();
   // devolve os painéis ao estacionamento antes de refazer as molduras
@@ -3970,15 +4183,23 @@ function desenharTela() {
     janelasVisiveis(t).forEach(j => {
       const i = t.jan.indexOf(j);
       const el = document.createElement("div");
-      el.className = "janela"; el.dataset.j = String(i);
+      el.className = "janela"; el.dataset.j = String(i); el.dataset.ativa = j.ativa;
       const abas = j.abas.map(p => `<button class="jan-aba${p === j.ativa ? " ativa" : ""}" draggable="true" data-p="${p}" role="tab" title="${esc(CATALOGO[p][1])}: arraste para outra janela ou para um espaço da tela">${esc(CATALOGO[p][1])}<span class="x" data-x="${p}" title="tirar este painel da tela">×</span></button>`).join("");
-      el.innerHTML = `<div class="jan-barra" title="arraste para mover; duplo clique maximiza"><div class="jan-abas">${abas}</div>` +
+      // r62: no estilo da referência a barra mostra o nome e o ativo; as
+      // abas de visão ficam embaixo (com uma só aba, não aparece faixa)
+      const embaixo = APAR.abas === "embaixo";
+      const chip = PAINEL_SEM_ATIVO.includes(j.ativa) ? "" : `<span class="jan-ativo" title="ativo da sessão e variação desde o primeiro negócio da sessão">${chipAtivoHtml()}</span>`;
+      const cabeca = embaixo
+        ? `<span class="jan-tit" data-p="${j.ativa}">${esc(CATALOGO[j.ativa][1])}</span>${chip}<span class="jan-esp"></span>`
+        : `<div class="jan-abas">${abas}</div>${chip}`;
+      const rodape = embaixo && j.abas.length > 1 ? `<div class="jan-rodape" role="tablist"><div class="jan-abas">${abas}</div></div>` : "";
+      el.innerHTML = `<div class="jan-barra" title="arraste para mover; duplo clique maximiza">${cabeca}` +
         `<button data-a="mais" title="pôr outro painel nesta janela, como aba">+</button>` +
         (SOLTA ? `<button data-a="prender" title="prender de volta na janela principal">⇲</button></div>` :
         `<button data-a="soltar" title="soltar em janela própria, para levar a outro monitor">⇱</button>` +
         `<button data-a="max" title="${t.max === i ? "voltar ao tamanho" : "maximizar"}">${t.max === i ? "❐" : "□"}</button>` +
         `<button data-a="fechar" title="fechar a janela (os painéis dela saem desta tela; dá para reabrir no menu Janela)">×</button></div>` +
-        ALCAS.map(d => `<div class="alca" data-dir="${d}"></div>`).join(""));
+        rodape + ALCAS.map(d => `<div class="alca" data-dir="${d}"></div>`).join(""));
       const sec = $(CATALOGO[j.ativa][0]);
       sec.classList.add("jan-corpo");
       sec.classList.toggle("graf", GRAFICOS.includes(j.ativa));
@@ -4451,8 +4672,8 @@ $("painel").addEventListener("dragstart", (ev) => {
 $("painel").addEventListener("dragover", (ev) => {
   if (!aba_arrastada) return;
   ev.preventDefault();
-  const barra = ev.target.closest(".jan-barra");
-  document.querySelectorAll(".jan-barra.alvo").forEach(b => { if (b !== barra) b.classList.remove("alvo"); });
+  const barra = ev.target.closest(".jan-barra, .jan-rodape");
+  document.querySelectorAll(".jan-barra.alvo, .jan-rodape.alvo").forEach(b => { if (b !== barra) b.classList.remove("alvo"); });
   if (barra) barra.classList.add("alvo");
   $("painel").classList.toggle("solta", !barra);
 });
@@ -4460,7 +4681,7 @@ $("painel").addEventListener("dragleave", (ev) => { if (ev.target === $("painel"
 $("painel").addEventListener("drop", (ev) => {
   if (!aba_arrastada) return;
   ev.preventDefault();
-  const p = aba_arrastada, barra = ev.target.closest(".jan-barra");
+  const p = aba_arrastada, barra = ev.target.closest(".jan-barra, .jan-rodape");
   aba_arrastada = null;
   $("painel").classList.remove("solta");
   if (barra) { porNaJanela(idxJanela(barra), p); return; }
@@ -4473,7 +4694,7 @@ $("painel").addEventListener("drop", (ev) => {
 $("painel").addEventListener("dragend", () => {
   aba_arrastada = null;
   $("painel").classList.remove("solta");
-  document.querySelectorAll(".jan-barra.alvo").forEach(b => b.classList.remove("alvo"));
+  document.querySelectorAll(".jan-barra.alvo, .jan-rodape.alvo").forEach(b => b.classList.remove("alvo"));
 });
 // tamanho da área mudou (janela do programa, barra que quebrou linha):
 // reposiciona; gráfico que mudou de tamanho é redesenhado no tamanho novo

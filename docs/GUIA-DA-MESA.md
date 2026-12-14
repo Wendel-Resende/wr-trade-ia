@@ -235,6 +235,19 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
   (níveis, desenhos, pivot, coloração, alertas de preço).
 - **Detalhe:** `docs/CONECTAR-IA-LOCAL.md`.
 
+### Aparência (r62)
+- **Onde:** menu **Aparência**; barra de status no rodapé.
+- **Testar:**
+  1. Abra uma sessão: o rodapé mostra *replay da gravação · sem conexão com
+     corretora*, a hora do mercado, o desktop e as janelas.
+  2. Cada janela mostra o nome e o ativo com a variação na barra de título; numa
+     janela com dois painéis, troque pelas abas de baixo.
+  3. Na fita, cada linha vem na cor do agressor; no Super DOM, o último em
+     laranja, acima vermelho, abaixo azul.
+  4. Troque para verde e vermelho, abas em cima ou tema clássico: muda na hora
+     e continua assim ao reabrir.
+- **Detalhe:** `docs/APARENCIA.md`.
+
 ### Agente de IA no simulador (r61)
 - **Onde:** Ferramentas › **Agente de IA (simulado)**.
 - **Testar:**
