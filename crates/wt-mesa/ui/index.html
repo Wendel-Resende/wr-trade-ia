@@ -116,6 +116,11 @@
   #det-layout .layout-menu { position: absolute; z-index: 30; top: 22px; left: 0; width: 360px;
     background: var(--panel); border: 1px solid var(--line); padding: 8px; display: grid; gap: 6px; }
   #det-layout .layout-menu label { margin-right: 8px; }
+  #det-ind { position: relative; }
+  #det-ind summary { cursor: pointer; }
+  #det-ind .layout-menu { position: absolute; z-index: 30; top: 22px; left: 0; width: 380px;
+    background: var(--panel); border: 1px solid var(--line); padding: 8px; display: grid; gap: 6px; }
+  #det-ind input[type=number] { width: 52px; }
   /* visões de largura inteira na segunda linha (não espremer numa coluna) */
   #sec-dom, #sec-repouso, #sec-bt { grid-column: 1 / -1; }
   #sec-foot h2 { font-size: 13px; color: var(--dim); margin: 4px 0 8px; }
@@ -246,6 +251,18 @@
   <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
   <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores">+</button>
   <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações">voltar ao mais recente</button>
+  <details id="det-ind" class="chip">
+    <summary title="médias, Bollinger e bandas da VWAP sobre os candles; descrevem o que já aconteceu, não são previsão">indicadores</summary>
+    <div class="layout-menu">
+      <div><label><input type="checkbox" data-ind="mme1" checked> MME</label> <input type="number" data-per="mme1" min="2" max="500" value="9"> períodos <span style="color:#c678dd">━</span></div>
+      <div><label><input type="checkbox" data-ind="mme2" checked> MME</label> <input type="number" data-per="mme2" min="2" max="500" value="21"> períodos <span style="color:#e5c07b">━</span></div>
+      <div><label><input type="checkbox" data-ind="mma"> MMA</label> <input type="number" data-per="mma" min="2" max="500" value="50"> períodos <span style="color:#56b6c2">━</span></div>
+      <div><label><input type="checkbox" data-ind="boll"> Bollinger</label> <input type="number" data-per="boll" min="2" max="500" value="20"> períodos,
+        <input type="number" data-k="boll" min="0.5" max="5" step="0.5" value="2"> desvios <span style="color:#8b949e">┅</span></div>
+      <div><label><input type="checkbox" data-ind="vwapb"> bandas da VWAP</label> 1 e 2 desvios do preço da sessão, pesado pelo volume <span style="color:#58a6ff">┅</span></div>
+      <div class="ag-nota">Médias e Bollinger usam o fechamento de cada vela do período escolhido, só as velas com negócio (intervalos vazios não contam), e aparecem depois de juntar velas suficientes. A vela aberta entra e muda até fechar.</div>
+    </div>
+  </details>
   <details id="det-layout" class="chip">
     <summary title="escolhe os painéis de cima e guarda a arrumação da tela neste computador">layout</summary>
     <div class="layout-menu">
@@ -260,7 +277,7 @@
         <button id="btn-layout-apagar" title="apaga o layout guardado (os prontos não se apagam)">apagar</button></div>
       <div><input type="text" id="inp-layout" placeholder="nome do layout" maxlength="40">
         <button id="btn-layout-salvar">guardar o atual</button></div>
-      <div class="ag-nota">Guarda visão, período, marcas, mapa de calor, agrupamento do DOM e painéis. Fica só neste computador. A tela abre no último layout usado.</div>
+      <div class="ag-nota">Guarda visão, período, marcas, mapa de calor, indicadores, agrupamento do DOM e painéis. Fica só neste computador. A tela abre no último layout usado.</div>
     </div>
   </details>
   <span class="chip" id="alerta-chip" title="alertas de fluxo da sessão; leitura do que já aconteceu, não sinal de entrada">alertas: —</span>
@@ -896,6 +913,103 @@ let marcas_on = true;
 // r27: mapa de calor do livro por baixo dos candles (desligado por padrão;
 // a grade só vem no estado quando ligada)
 let calor_on = false;
+// r31: indicadores sobre os candles (calculados na tela a partir das velas)
+const IND_PADRAO = { mme1: { on: true, n: 9 }, mme2: { on: true, n: 21 }, mma: { on: false, n: 50 },
+                     boll: { on: false, n: 20, k: 2 }, vwapb: { on: false } };
+const IND_CORES = { mme1: "#c678dd", mme2: "#e5c07b", mma: "#56b6c2", boll: "#8b949e", vwapb: "#58a6ff" };
+let ind = JSON.parse(JSON.stringify(IND_PADRAO));
+// média simples ou exponencial; null até juntar n valores
+function indMedia(xs, n, tipo) {
+  const out = new Array(xs.length).fill(null);
+  if (!(n >= 1) || xs.length < n) return out;
+  let soma = 0;
+  for (let i = 0; i < n; i++) soma += xs[i];
+  out[n - 1] = soma / n;
+  const a = 2 / (n + 1);
+  for (let i = n; i < xs.length; i++) {
+    if (tipo === "mme") out[i] = out[i - 1] + a * (xs[i] - out[i - 1]);
+    else { soma += xs[i] - xs[i - n]; out[i] = soma / n; }
+  }
+  return out;
+}
+// Bollinger: média simples ± k desvios (populacional) dos últimos n
+function indBollinger(xs, n, k) {
+  const meio = indMedia(xs, n, "mma");
+  const sup = meio.slice(), inf = meio.slice();
+  for (let i = n - 1; i < xs.length; i++) {
+    if (meio[i] === null) continue;
+    let v = 0;
+    for (let j = i - n + 1; j <= i; j++) v += (xs[j] - meio[i]) ** 2;
+    const d = Math.sqrt(v / n) * k;
+    sup[i] = meio[i] + d; inf[i] = meio[i] - d;
+  }
+  return { meio, sup, inf };
+}
+function indLinha(ts, ys, X, Y, cor, tracejado) {
+  let pts = "", d = "";
+  for (let i = 0; i < ys.length; i++) {
+    if (ys[i] === null || ys[i] === undefined || !isFinite(ys[i])) {
+      if (pts) { d += `<polyline points='${pts}' fill='none' stroke='${cor}' stroke-width='1.3'${tracejado ? " stroke-dasharray='4 3'" : ""}/>`; pts = ""; }
+      continue;
+    }
+    pts += `${X(ts[i]).toFixed(1)},${Y(ys[i]).toFixed(1)} `;
+  }
+  if (pts) d += `<polyline points='${pts}' fill='none' stroke='${cor}' stroke-width='1.3'${tracejado ? " stroke-dasharray='4 3'" : ""}/>`;
+  return d;
+}
+// desenho dos indicadores ligados; velas em ordem, centro de cada vela no eixo
+function indicadoresSvg(vel, per, serie, desvio, X, Y) {
+  let s = "";
+  const ts = vel.map(v => v.ini_ms + per / 2), cs = vel.map(v => v.c_micros);
+  for (const [k, tipo] of [["mme1", "mme"], ["mme2", "mme"], ["mma", "mma"]]) {
+    if (ind[k].on) s += indLinha(ts, indMedia(cs, ind[k].n, tipo), X, Y, IND_CORES[k], false);
+  }
+  if (ind.boll.on) {
+    const b = indBollinger(cs, ind.boll.n, ind.boll.k);
+    s += indLinha(ts, b.sup, X, Y, IND_CORES.boll, true) + indLinha(ts, b.inf, X, Y, IND_CORES.boll, true)
+       + indLinha(ts, b.meio, X, Y, IND_CORES.boll, false);
+  }
+  if (ind.vwapb.on && Array.isArray(desvio) && desvio.length === serie.length && serie.length > 1) {
+    const tv = serie.map(p => p[0]);
+    for (const m of [1, 2]) for (const sg of [1, -1]) {
+      s += indLinha(tv, serie.map((p, i) => desvio[i][0] === p[0] ? p[1] + sg * m * desvio[i][1] : null),
+                    X, Y, IND_CORES.vwapb, true);
+    }
+  }
+  return s;
+}
+function indLegenda() {
+  const nomes = [];
+  if (ind.mme1.on) nomes.push(`MME ${ind.mme1.n}`);
+  if (ind.mme2.on) nomes.push(`MME ${ind.mme2.n}`);
+  if (ind.mma.on) nomes.push(`MMA ${ind.mma.n}`);
+  if (ind.boll.on) nomes.push(`Bollinger ${ind.boll.n}, ${ind.boll.k}`);
+  if (ind.vwapb.on) nomes.push("bandas da VWAP 1 e 2 desvios");
+  return nomes.length ? ` · ${nomes.join(", ")}` : "";
+}
+// confere um bloco de indicadores vindo do armazenamento ou de um layout
+function limparInd(b) {
+  if (!b || typeof b !== "object") return null;
+  const ok = {};
+  for (const k in IND_PADRAO) {
+    const x = b[k];
+    if (!x || typeof x !== "object") continue;
+    const o = {};
+    if (typeof x.on === "boolean") o.on = x.on;
+    if ("n" in IND_PADRAO[k] && Number.isInteger(x.n) && x.n >= 2 && x.n <= 500) o.n = x.n;
+    if ("k" in IND_PADRAO[k] && typeof x.k === "number" && x.k >= 0.5 && x.k <= 5) o.k = x.k;
+    if (Object.keys(o).length) ok[k] = o;
+  }
+  return ok;
+}
+function aplicarInd(bruto) {
+  const b = limparInd(bruto);
+  if (!b) return;
+  for (const k in b) ind[k] = { ...ind[k], ...b[k] };
+  document.querySelectorAll("#det-ind input[data-ind]").forEach(c => { c.checked = !!ind[c.dataset.ind].on; });
+  document.querySelectorAll("#det-ind input[data-per]").forEach(c => { c.value = ind[c.dataset.per].n; });
+  document.querySelectorAll("#det-ind input[data-k]").forEach(c => { c.value = ind[c.dataset.k].k; });
+}
 function calorSvg(mc, X, Y, t0, t1) {
   if (!mc || !Array.isArray(mc.celulas) || !mc.celulas.length) return "";
   const h = mc.altura_micros || 1000000;
@@ -1121,6 +1235,7 @@ function renderCandles(m, tr) {
       .map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
     plot += `<polyline points='${pts}' fill='none' stroke='#58a6ff' stroke-width='1.6'/>`;
   }
+  plot += indicadoresSvg(vel, per, serie, m.vwap_desvio_serie, X, Y);
   const marcas = marcas_on ? (m.marcas_agressao || []) : [];
   for (const k of marcas) {
     if (k.recep_ms < t0 || k.recep_ms > t1) continue;
@@ -1132,6 +1247,7 @@ function renderCandles(m, tr) {
        `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial` +
        (marcas_on ? ` · ▲▼ iniciativa ○ absorvida (âmbar: parede no livro) ◆ varredura · maior = grande` : "") +
        (calor_on ? ` · fundo: repouso no livro (verde compra, vermelho venda)` : "") +
+       indLegenda() +
        `</text>`;
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles de ${per / 1000} s e VWAP cumulativo'>${s}</svg>`;
 }
@@ -1434,6 +1550,27 @@ document.querySelectorAll("#det-layout input[data-p]").forEach(c => {
   c.onchange = () => { paineis[c.dataset.p] = c.checked; aplicarPaineis(); if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo); };
 });
 window.addEventListener("resize", aplicarPaineis);
+// r31: menu de indicadores; o layout guarda as escolhas junto do resto
+function indMudou() { if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo); }
+document.querySelectorAll("#det-ind input[data-ind]").forEach(c => {
+  c.onchange = () => { ind[c.dataset.ind].on = c.checked; indMudou(); };
+});
+document.querySelectorAll("#det-ind input[data-per]").forEach(c => {
+  c.onchange = () => {
+    const n = Math.round(Number(c.value));
+    if (n >= 2 && n <= 500) ind[c.dataset.per].n = n;
+    c.value = ind[c.dataset.per].n;
+    indMudou();
+  };
+});
+document.querySelectorAll("#det-ind input[data-k]").forEach(c => {
+  c.onchange = () => {
+    const k = Number(c.value);
+    if (k >= 0.5 && k <= 5) ind[c.dataset.k].k = k;
+    c.value = ind[c.dataset.k].k;
+    indMudou();
+  };
+});
 function lerJson(chave, padrao) {
   try { const v = JSON.parse(localStorage.getItem(chave) || "null"); return v == null ? padrao : v; }
   catch (e) { return padrao; }
@@ -1443,7 +1580,8 @@ function guardarJson(chave, v) {
 }
 function layoutAtual() {
   return { visao, periodo: Number($("sel-periodo").value), marcas: marcas_on, calor: calor_on,
-           dom_passo: Number($("sel-dom-passo").value), paineis: { ...paineis } };
+           dom_passo: Number($("sel-dom-passo").value), paineis: { ...paineis },
+           ind: JSON.parse(JSON.stringify(ind)) };
 }
 // confere cada campo; o que não for válido fica como está
 function limparLayout(l) {
@@ -1458,12 +1596,15 @@ function limparLayout(l) {
     ok.paineis = {};
     for (const k in PAINEIS) if (typeof l.paineis[k] === "boolean") ok.paineis[k] = l.paineis[k];
   }
+  const i = limparInd(l.ind);
+  if (i && Object.keys(i).length) ok.ind = i;
   return ok;
 }
 async function aplicarLayout(bruto) {
   const l = limparLayout(bruto);
   if (!l) return;
   if (l.paineis) { paineis = { ...paineis, ...l.paineis }; aplicarPaineis(); }
+  if (l.ind) aplicarInd(l.ind);
   if (l.marcas !== undefined && l.marcas !== marcas_on) $("btn-marcas").onclick();
   if (l.calor !== undefined && l.calor !== calor_on) await $("btn-calor").onclick();
   if (l.periodo && String(l.periodo) !== $("sel-periodo").value) {

@@ -153,6 +153,16 @@ struct RepousoVela {
     update_id: Option<u64>,    // último update id aplicado (auditoria)
 }
 
+/// Metade dos pontos (um sim, um não), mantendo o último.
+fn decimar(v: &mut Vec<(i64, i64)>) {
+    let Some(&last) = v.last() else { return };
+    let mut out: Vec<(i64, i64)> = v.iter().copied().step_by(2).collect();
+    if out.last() != Some(&last) {
+        out.push(last);
+    }
+    *v = out;
+}
+
 struct Metricas {
     periodo_ms: i64,
     candles: std::collections::BTreeMap<i64, CandleAgg>,
@@ -166,6 +176,14 @@ struct Metricas {
     /// Série cumulativa do VWAP: (instante, micros) após cada negócio
     /// contado — cada ponto usa SOMENTE o que já foi processado.
     vwap_serie: Vec<(i64, i64)>,
+    /// r31: desvio padrão do preço ponderado por volume, para as bandas da
+    /// VWAP. Somas em relação ao primeiro preço contado (`vwap_ref`), para
+    /// não estourar: Σ q·d e Σ q·d², d = preço − ref.
+    vwap_ref: Option<i64>,
+    vwap_d1: i128,
+    vwap_d2: i128,
+    /// Mesmos instantes de `vwap_serie` (decimada junto): desvio em micros.
+    vwap_desvio_serie: Vec<(i64, i64)>,
     /// r21: leitura de agressão (rajadas, tipos, tendência) pelo mesmo
     /// motor do wt-core; só leitura.
     agressao: LeituraSessao,
@@ -176,11 +194,24 @@ struct Metricas {
 }
 
 impl Metricas {
+    /// Desvio padrão (micros) do preço dos negócios contados, ponderado
+    /// pela quantidade: √(E[d²] − E[d]²).
+    fn vwap_desvio(&self) -> i64 {
+        if self.vwap_den <= 0 {
+            return 0;
+        }
+        let den = self.vwap_den as f64;
+        let m1 = self.vwap_d1 as f64 / den;
+        let m2 = self.vwap_d2 as f64 / den;
+        (m2 - m1 * m1).max(0.0).sqrt().round() as i64
+    }
+
     fn novo(periodo_ms: i64) -> Self {
         Metricas { periodo_ms, candles: Default::default(), foot: Default::default(),
                    repouso: Default::default(),
                    vwap_num: 0, vwap_den: 0,
                    vol_preco: Default::default(), n_contados: 0, vwap_serie: Vec::new(),
+                   vwap_ref: None, vwap_d1: 0, vwap_d2: 0, vwap_desvio_serie: Vec::new(),
                    agressao: LeituraSessao::btc_spot("mesa"),
                    alertas: Alertas::default(),
                    calor: Default::default() }
@@ -267,19 +298,20 @@ impl Metricas {
         e.liq += delta;
         self.vwap_num += (n.preco_micros as i128) * (n.qtd_sats as i128);
         self.vwap_den += n.qtd_sats as i128;
+        let r = *self.vwap_ref.get_or_insert(n.preco_micros);
+        let d = (n.preco_micros - r) as i128;
+        self.vwap_d1 += d * n.qtd_sats as i128;
+        self.vwap_d2 += d * d * n.qtd_sats as i128;
         if self.vwap_den > 0 {
             self.vwap_serie.push((n.recep_ms, (self.vwap_num / self.vwap_den) as i64));
+            self.vwap_desvio_serie.push((n.recep_ms, self.vwap_desvio()));
             // Sessão longa: decima a série in-place (mantém forma e
             // extremos, sem salto grande); o ACUMULADO da sessão vive em
-            // vwap_num/vwap_den e nunca se perde.
+            // vwap_num/vwap_den e nunca se perde. As duas séries decimam
+            // juntas e ficam com os mesmos instantes.
             while self.vwap_serie.len() > 8192 {
-                let last = *self.vwap_serie.last().unwrap();
-                let mut out: Vec<(i64, i64)> =
-                    self.vwap_serie.iter().copied().step_by(2).collect();
-                if out.last() != Some(&last) {
-                    out.push(last);
-                }
-                self.vwap_serie = out;
+                decimar(&mut self.vwap_serie);
+                decimar(&mut self.vwap_desvio_serie);
             }
         }
         // Footprint: executado por preço dentro da vela (mesmo bucket do
@@ -903,17 +935,22 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     // Série do VWAP para o gráfico: reduzida a ~400 pontos para o estado
     // (o headless `verificar` emite a série completa).
     let serie_all = &st.metricas.vwap_serie;
-    let serie: Vec<[i64; 2]> = if serie_all.len() <= 400 {
-        serie_all.iter().map(|&(t, v)| [t, v]).collect()
-    } else {
-        let step = (serie_all.len() / 400).max(1);
-        let mut out: Vec<[i64; 2]> = (0..serie_all.len()).step_by(step)
-            .map(|i| [serie_all[i].0, serie_all[i].1]).collect();
-        if let Some(last) = serie_all.last() {
-            out.push([last.0, last.1]);
+    let reduzir = |all: &[(i64, i64)]| -> Vec<[i64; 2]> {
+        if all.len() <= 400 {
+            all.iter().map(|&(t, v)| [t, v]).collect()
+        } else {
+            let step = (all.len() / 400).max(1);
+            let mut out: Vec<[i64; 2]> = (0..all.len()).step_by(step)
+                .map(|i| [all[i].0, all[i].1]).collect();
+            if let Some(last) = all.last() {
+                out.push([last.0, last.1]);
+            }
+            out
         }
-        out
     };
+    let serie = reduzir(serie_all);
+    // r31: desvio nos mesmos instantes da série (bandas da VWAP na tela)
+    let desvio_serie = reduzir(&st.metricas.vwap_desvio_serie);
     let saldo_compra = ultimo_neg.map(|n| n.saldo_compra_sats).unwrap_or(0);
     let saldo_venda = ultimo_neg.map(|n| n.saldo_venda_sats).unwrap_or(0);
     // r24: marcas das rajadas resolvidas na mesma janela das velas, pela
@@ -1038,6 +1075,7 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
         },
     });
     // r27: mapa de calor do livro, junto das velas (null quando desligado)
+    out["metricas"]["vwap_desvio_serie"] = json!(desvio_serie);
     out["metricas"]["mapa_calor"] = mapa_calor;
     // r25: Super DOM com fluxo (só leitura)
     out["dom"] = dom_estado(st);
@@ -3151,6 +3189,32 @@ mod testes {
         assert_eq!(st.metricas.vwap_serie[2].0, 2600);
         let e = estado_json(&st);
         assert_eq!(e["metricas"]["vwap_serie"].as_array().unwrap().len(), 3);
+        // r31: desvio nos mesmos instantes; 0,1 a 90000 e 0,3 a 90002:
+        // média 90001,5 e variância 0,75 → σ = 0,866025 USDT
+        let d = &st.metricas.vwap_desvio_serie;
+        assert_eq!(d.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1500, 2000, 2600]);
+        assert_eq!(d[0].1, 0);
+        assert_eq!(d[1].1, 866_025);
+        assert_eq!(e["metricas"]["vwap_desvio_serie"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn desvio_da_vwap_decima_junto_com_a_serie() {
+        let mut m = Metricas::novo(1000);
+        for i in 0..9000i64 {
+            let preco = 90_000_000_000 + (i % 7) * 10_000;
+            m.vwap_num += preco as i128;
+            m.vwap_den += 1;
+            m.vwap_serie.push((i, (m.vwap_num / m.vwap_den) as i64));
+            m.vwap_desvio_serie.push((i, i));
+            while m.vwap_serie.len() > 8192 {
+                decimar(&mut m.vwap_serie);
+                decimar(&mut m.vwap_desvio_serie);
+            }
+        }
+        assert_eq!(m.vwap_serie.len(), m.vwap_desvio_serie.len());
+        assert!(m.vwap_serie.iter().zip(&m.vwap_desvio_serie).all(|(a, b)| a.0 == b.0));
+        assert_eq!(m.vwap_desvio_serie.last().unwrap().0, 8999);
     }
 
     #[test]

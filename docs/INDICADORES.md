@@ -1,0 +1,37 @@
+# Indicadores no gráfico (r31)
+
+Menu **indicadores**, ao lado de **layout**. Tudo é desenhado sobre os candles
+e descreve o que já aconteceu: não é previsão nem sinal de entrada.
+
+| Indicador | Padrão | Cor | De onde vem |
+|---|---|---|---|
+| MME rápida | ligada, 9 | roxo | fechamento das velas |
+| MME lenta | ligada, 21 | amarelo | fechamento das velas |
+| MMA | desligada, 50 | ciano | fechamento das velas |
+| Bollinger | desligado, 20 e 2 desvios | cinza (bandas tracejadas) | fechamento das velas |
+| Bandas da VWAP | desligadas, 1 e 2 desvios | azul tracejado | todos os negócios contados da sessão |
+
+## Como é calculado
+
+- **Velas:** as do período escolhido (1 s a 5 min), só as que tiveram negócio.
+  Intervalo sem negócio não vira vela nem conta na média. A vela aberta entra
+  e muda até fechar.
+- **Aquecimento:** a linha só aparece depois de juntar as velas pedidas (uma
+  MME de 21 começa na 21ª vela). A conta usa as últimas 900 velas que a mesa
+  mantém na tela; em sessões longas, a média do começo dessa janela parte do
+  que está nela, não da sessão inteira.
+- **MME:** começa na média simples das primeiras n velas e segue com peso
+  2/(n+1).
+- **Bollinger:** média simples de n velas ± k desvios padrão (populacional)
+  das mesmas n velas.
+- **Bandas da VWAP:** desvio padrão do preço de cada negócio contado, pesado
+  pela quantidade, desde o início da sessão, nos mesmos instantes da linha da
+  VWAP. Calculado no núcleo da mesa com somas em relação ao primeiro preço
+  (sem estouro em sessão longa) e reduzido junto com a série da VWAP.
+  Negócio com agressor desconhecido entra, como na VWAP.
+
+## Guardar
+
+As escolhas (ligado, períodos, desvios) entram nos layouts guardados e no
+último layout usado. Valores fora da faixa (períodos 2 a 500, desvios 0,5 a 5)
+são ignorados.
