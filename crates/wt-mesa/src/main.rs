@@ -2380,6 +2380,57 @@ fn modo_pausa_passos(args: &[String]) -> ! {
     std::process::exit(0)
 }
 
+/// Backtest sem tela numa gravação fechada:
+/// `wt_mesa backtest --pasta P [--params '{"estrategia":"iniciativa",...}']`.
+/// Os campos omitidos ficam no padrão da tela. Imprime o resultado em JSON.
+/// Mesmo `backtest_fita` do botão da mesa: só simulação, nada sai da máquina.
+fn modo_backtest(args: &[String]) -> ! {
+    let mut pasta = None;
+    let mut extra = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--pasta" => { i += 1; pasta = args.get(i).cloned(); }
+            "--params" => { i += 1; extra = args.get(i).cloned(); }
+            other => { eprintln!("wt_mesa backtest: argumento desconhecido {other}"); std::process::exit(2); }
+        }
+        i += 1;
+    }
+    let pasta = pasta.unwrap_or_else(|| { eprintln!("--pasta obrigatória"); std::process::exit(2); });
+    match backtest_pasta(&pasta, extra.as_deref()) {
+        Ok(v) => {
+            println!("{v}");
+            std::process::exit(0)
+        }
+        Err(e) => {
+            println!("{}", json!({ "estado": "erro", "erro": e, "pasta": pasta }));
+            std::process::exit(1)
+        }
+    }
+}
+
+fn backtest_pasta(pasta: &str, extra: Option<&str>) -> Result<Value, String> {
+    let mut p = serde_json::to_value(ParamsBacktest::default()).map_err(|e| e.to_string())?;
+    if let Some(txt) = extra {
+        let v: Value = serde_json::from_str(txt).map_err(|e| format!("--params inválido: {e}"))?;
+        let obj = v.as_object().ok_or("--params precisa ser um objeto JSON")?;
+        let alvo = p.as_object_mut().expect("params é objeto");
+        for (k, val) in obj {
+            if !alvo.contains_key(k) {
+                return Err(format!("--params: campo desconhecido {k}"));
+            }
+            alvo.insert(k.clone(), val.clone());
+        }
+    }
+    let params: ParamsBacktest =
+        serde_json::from_value(p).map_err(|e| format!("--params inválido: {e}"))?;
+    let (sessao, bloqueios) = carregar_sessao(pasta)?;
+    if !bloqueios.is_empty() {
+        return Err(format!("sessão bloqueada: {}", bloqueios.join("; ")));
+    }
+    backtest_fita(&sessao.fita, &sessao.meta, None, &params)
+}
+
 fn modo_verificar(args: &[String]) -> ! {
     let mut pasta = None;
     let mut pontos = Vec::new();
@@ -2780,6 +2831,9 @@ fn main() {
     }
     if args.first().map(|s| s.as_str()) == Some("vivo") {
         modo_vivo(&args[1..]);
+    }
+    if args.first().map(|s| s.as_str()) == Some("backtest") {
+        modo_backtest(&args[1..]);
     }
     if args.first().map(|s| s.as_str()) == Some("pausa-passos") {
         modo_pausa_passos(&args[1..]);
@@ -3924,6 +3978,33 @@ mod testes {
         assert_eq!(r["resumo"]["conflitos"], 0);
         // sem sessão: erro claro, sem rodar nada
         assert!(backtest_sessao(&EstadoFeed::novo()).is_err());
+    }
+
+    #[test]
+    fn backtest_sem_tela_igual_ao_da_mesa() {
+        let tr = |t: i64, hora: i64, p: &str, q: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": p, "q": q, "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        for i in 0..40 {
+            linhas.push(tr(i + 1, 1100 + i * 100, "90001.00", "0.50000000", false));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 9000}));
+        let dir = sessao_sintetica("backtest-sem-tela", &linhas);
+        let pasta = dir.to_str().unwrap();
+        let st = estado_com(&dir);
+        let (fita, meta) = backtest_sessao(&st).unwrap();
+        let p = ParamsBacktest { limiar_sats: 500_000_000, latencia_ms: 0, ..Default::default() };
+        let tela = backtest_fita(&fita, &meta, None, &p).unwrap();
+        let cli = backtest_pasta(pasta, Some(r#"{"limiar_sats":500000000,"latencia_ms":0}"#)).unwrap();
+        assert_eq!(cli, tela);
+        assert_eq!(cli["resumo"]["propostas"], 1);
+        // campo desconhecido ou JSON inválido: erro, sem rodar
+        assert!(backtest_pasta(pasta, Some(r#"{"alavancagem":10}"#)).unwrap_err().contains("desconhecido"));
+        assert!(backtest_pasta(pasta, Some("{")).is_err());
+        // gravação sem fim de coleta: bloqueada pelo mesmo portão
+        let aberta = sessao_sintetica("backtest-sem-fim", &linhas[..linhas.len() - 1]);
+        assert!(backtest_pasta(aberta.to_str().unwrap(), None).is_err());
     }
 
     #[test]

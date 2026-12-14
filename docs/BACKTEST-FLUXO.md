@@ -22,6 +22,27 @@ parâmetros e clique em **rodar na gravação**. O resultado traz:
 Roda só numa gravação fechada (com fim de coleta). No ao vivo, carregue a
 gravação depois que a captura terminar.
 
+## Sem tela (r41)
+
+Para rodar no PC sem abrir a mesa, numa gravação com livro e fim de coleta:
+
+```powershell
+cd "D:\WR Trade IA\wr-trade-ia"
+# 1) gravar uma hora de BTCUSDT com livro (dados públicos, sem conta)
+python scripts\binance_livro_capture.py --simbolo BTCUSDT --seconds 3600 --outdir data\binance\livro-backtest
+# 2) backtest com os padrões da tela, ou mudando só o que quiser
+cargo run --locked -p wt-mesa -- backtest --pasta data\binance\livro-backtest
+cargo run --locked -p wt-mesa -- backtest --pasta data\binance\livro-backtest --params '{"estrategia":"iniciativa","alvo_ticks":500}'
+```
+
+`--params` aceita só os campos da tela (`estrategia` = `seguir_saldo`,
+`iniciativa` ou `absorcao_reversao`, `quantidade_sats`, `janela_s`,
+`limiar_sats`, `so_grande`, `so_parede`, `alvo_ticks`, `stop_ticks`,
+`tempo_max_s`, `pausa_s`, `latencia_ms`, `taxa_bps`); campo desconhecido é
+erro. A saída é o mesmo JSON do botão da mesa (teste garante que são iguais).
+O arquivo diário da Binance só tem negócios, sem livro, então não serve para
+este backtest: a estratégia executa contra o livro gravado.
+
 ## Estratégias
 
 Todas entram e saem a mercado, varrendo o livro gravado, com uma posição por
