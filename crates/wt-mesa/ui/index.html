@@ -97,6 +97,23 @@
             background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
   .janela.movendo { box-shadow: 0 6px 22px rgba(0,0,0,.6); border-color: var(--blue); opacity: .96; }
   .janela.frente { border-color: #2b3a4d; }
+  /* r55: menu da janela principal, travar e destacar, janela solta */
+  #menus { display: flex; gap: 2px; align-items: center; margin-right: 4px; }
+  details.mn > summary, .mn-botao { list-style: none; padding: 2px 8px; border-radius: 3px; color: var(--txt);
+    font: inherit; font-size: 12px; cursor: pointer; background: none; border: 0; }
+  details.mn > summary::-webkit-details-marker { display: none; }
+  details.mn[open] > summary, details.mn > summary:hover, .mn-botao:hover { background: var(--line); }
+  details.mn > .layout-menu { width: 440px; top: 24px; }
+  .mn-tit { color: var(--dim); font-size: 11px; margin-top: 4px; }
+  .mn-linha { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .mn-vazio { color: var(--dim); font-size: 11px; }
+  details.menu.sub > .layout-menu { position: static; width: auto; margin-top: 4px; }
+  #painel.travado .alca, #painel.travado .jan-barra button[data-a="fechar"],
+  #painel.travado .jan-barra button[data-a="soltar"], #painel.travado .jan-aba .x { display: none; }
+  #painel.travado .jan-barra { cursor: default; }
+  #painel.destacar .janela.frente { box-shadow: 0 0 0 1px var(--blue); }
+  body.modo-solta > header, body.modo-solta > .toolbar, body.modo-solta > #barra-telas { display: none; }
+  body.modo-solta .janela .alca { display: none; }
   .jan-barra { flex: none; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px 0 10px;
                background: #141b25; border-bottom: 1px solid var(--line); cursor: grab; user-select: none; }
   .janela.movendo .jan-barra { cursor: grabbing; }
@@ -252,6 +269,100 @@
 </head>
 <body>
 <header>
+  <nav id="menus" aria-label="menu da mesa">
+  <details class="menu mn" id="mn-arquivo">
+    <summary title="sessão gravada, leitura ao vivo e exportação">Arquivo</summary>
+    <div class="layout-menu">
+      <div class="mn-linha">
+        <input type="text" id="inp-pasta" value="data/binance/livro-20261212T151902Z"
+         title="pasta da sessão (fita-raw.jsonl + captura.json)" />
+  <button id="btn-carregar" class="primary">carregar sessão</button>
+      </div>
+      <div class="mn-linha">
+  <input id="inp-simbolo" value="BTCUSDT" size="9" maxlength="20" style="display:none"
+         title="ativo da leitura ao vivo (mercado à vista da Binance, ex.: ETHUSDT, SOLUSDT); vale no próximo iniciar" />
+  <button id="btn-vivo" class="warn" style="display:none" 
+          title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
+      </div>
+      <div class="mn-linha">
+  <button id="btn-exportar" title="grava em CSV os negócios, as velas do período na tela e o volume por preço já processados, numa pasta exportacoes dentro da pasta da sessão (E)">exportar CSV</button>
+      </div>
+    </div>
+  </details>
+  <details class="menu mn" id="det-paineis">
+    <summary title="marque o que fica nesta tela; arraste pela barra para mover e pelas bordas para mudar o tamanho">Exibir</summary>
+    <div class="layout-menu" id="lista-paineis"></div>
+  </details>
+  <details class="menu mn" id="det-layout">
+    <summary title="desktops: as telas, com janelas presas e soltas, guardadas com um nome neste computador">Desktops</summary>
+    <div class="layout-menu">
+      <div>layouts: <select id="sel-layout"></select>
+        <button id="btn-layout-usar">usar</button>
+        <button id="btn-layout-apagar" title="apaga o layout guardado (os prontos não se apagam)">apagar</button></div>
+      <div><button id="btn-layout-duplicar" title="guarda uma cópia do layout escolhido com o nome &quot;(cópia)&quot;">duplicar</button>
+        <button id="btn-layout-favorito" title="o favorito é o que a mesa abre ao ligar (clique de novo para tirar)">★ favorito</button></div>
+      <div><input type="text" id="inp-layout" placeholder="nome do layout" maxlength="40">
+        <button id="btn-layout-salvar">guardar o atual</button>
+        <button id="btn-layout-renomear" title="troca o nome do layout escolhido pelo nome escrito ao lado">renomear</button></div>
+      <div><label title="cada mudança nas telas vai sozinha para o layout em uso (só layouts guardados por você)"><input type="checkbox" id="chk-layout-auto"> guardar sozinho no layout em uso</label>
+        <span id="layout-em-uso" class="ag-nota"></span></div>
+      <div><button id="btn-telas-fabrica" title="volta todas as telas à arrumação de fábrica; os layouts guardados continuam">telas de fábrica</button></div>
+      <div class="ag-nota">Guarda as telas (painéis, posição e tamanho de cada um), a tela aberta, período, marcas, mapa de calor, indicadores e agrupamento do DOM. Fica só neste computador. A mesa abre como você deixou.</div>
+    </div>
+  </details>
+  <details class="menu mn" id="mn-janela">
+    <summary title="arrumar, soltar, reabrir e travar as janelas desta tela">Janela</summary>
+    <div class="layout-menu" id="menu-janela">
+      <div class="mn-tit">arrumar as janelas desta tela</div>
+      <div class="mn-linha">
+  <button id="btn-organizar" title="arruma as janelas em grade">em grade</button>
+        <button id="btn-lado" title="uma coluna para cada janela">lado a lado</button>
+        <button id="btn-empilhar" title="uma linha para cada janela">empilhadas</button>
+        <button id="btn-cascata" title="uma sobre a outra, deslocadas">cascata</button>
+      </div>
+      <div class="mn-tit">janelas</div>
+      <div class="mn-linha">
+        <button id="btn-soltar-frente" title="leva a janela da frente para uma janela própria, que pode ir para outro monitor">soltar a da frente</button>
+        <button id="btn-fechar-outras" title="fecha as outras janelas desta tela; dá para reabrir abaixo">fechar as outras</button>
+        <button id="btn-fechar-todas" title="fecha todas as janelas desta tela; dá para reabrir abaixo">fechar todas</button>
+      </div>
+      <div id="lista-soltas"></div>
+      <div class="mn-tit">fechadas há pouco</div>
+      <div id="lista-fechadas"></div>
+      <div class="mn-tit">esta tela</div>
+      <div class="mn-linha">
+        <label><input type="checkbox" id="chk-travar"> travar as janelas (não movem, não mudam de tamanho, não fecham)</label>
+      </div>
+      <div class="mn-linha">
+        <label><input type="checkbox" id="chk-destacar" checked> destacar a janela da frente</label>
+      </div>
+      <div class="mn-linha">
+        <button id="btn-tela-duplicar" title="cria uma cópia desta tela, com as mesmas janelas">duplicar esta tela</button>
+      </div>
+    </div>
+  </details>
+  <details class="menu mn" id="mn-ferramentas">
+    <summary title="indicadores do gráfico e aviso sonoro dos alertas">Ferramentas</summary>
+    <div class="layout-menu">
+  <details id="det-ind" class="menu sub">
+    <summary class="sub" title="médias, Bollinger e bandas da VWAP sobre os candles; descrevem o que já aconteceu, não são previsão">indicadores</summary>
+    <div class="layout-menu">
+      <div><label><input type="checkbox" data-ind="mme1" checked> MME</label> <input type="number" data-per="mme1" min="2" max="500" value="9"> períodos <span style="color:#c678dd">━</span></div>
+      <div><label><input type="checkbox" data-ind="mme2" checked> MME</label> <input type="number" data-per="mme2" min="2" max="500" value="21"> períodos <span style="color:#e5c07b">━</span></div>
+      <div><label><input type="checkbox" data-ind="mma"> MMA</label> <input type="number" data-per="mma" min="2" max="500" value="50"> períodos <span style="color:#56b6c2">━</span></div>
+      <div><label><input type="checkbox" data-ind="boll"> Bollinger</label> <input type="number" data-per="boll" min="2" max="500" value="20"> períodos,
+        <input type="number" data-k="boll" min="0.5" max="5" step="0.5" value="2"> desvios <span style="color:#8b949e">┅</span></div>
+      <div><label><input type="checkbox" data-ind="vwapb"> bandas da VWAP</label> 1 e 2 desvios do preço da sessão, pesado pelo volume <span style="color:#58a6ff">┅</span></div>
+      <div class="ag-nota">Médias e Bollinger usam o fechamento de cada vela do período escolhido, só as velas com negócio (intervalos vazios não contam), e aparecem depois de juntar velas suficientes. A vela aberta entra e muda até fechar.</div>
+    </div>
+  </details>
+      <div class="mn-linha">
+  <button id="btn-som" title="toca um aviso curto a cada alerta novo (desligado por padrão)">som: não</button>
+      </div>
+    </div>
+  </details>
+  <button id="btn-ajuda" class="mn-botao" title="lista dos atalhos de teclado da mesa">Ajuda (?)</button>
+  </nav>
   <h1>WR Trade IA · Mesa</h1>
   <span class="chip" id="chip-modo">(somente replay, offline — sem conta, sem sinal)</span>
   <span id="estado" class="badge ressinc">sem sessão</span>
@@ -275,10 +386,6 @@
   </details>
 </header>
 <div class="toolbar">
-  <input type="text" id="inp-pasta" value="data/binance/livro-20261212T151902Z"
-         title="pasta da sessão (fita-raw.jsonl + captura.json)" />
-  <button id="btn-carregar" class="primary">carregar sessão</button>
-  <span class="sep"></span>
   <button id="btn-pausar" class="warn" title="pausar o replay (Espaço)">pausar</button>
   <button id="btn-retomar" title="retomar o replay (Espaço)">retomar</button>
   <button id="btn-passo" title="avança 1 evento com o replay pausado (.)">passo</button>
@@ -310,50 +417,13 @@
   <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações (F)">mais recente</button>
   <span class="chip" id="zoom-chip" title="janela temporal exibida nos gráficos; o motor não é afetado por zoom/pan"></span>
   <span class="sep"></span>
-  <input id="inp-simbolo" value="BTCUSDT" size="9" maxlength="20" style="display:none"
-         title="ativo da leitura ao vivo (mercado à vista da Binance, ex.: ETHUSDT, SOLUSDT); vale no próximo iniciar" />
-  <button id="btn-vivo" class="warn" style="display:none" 
-          title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
-  <span class="sep"></span>
-  <details id="det-ind" class="chip menu">
-    <summary title="médias, Bollinger e bandas da VWAP sobre os candles; descrevem o que já aconteceu, não são previsão">indicadores</summary>
-    <div class="layout-menu">
-      <div><label><input type="checkbox" data-ind="mme1" checked> MME</label> <input type="number" data-per="mme1" min="2" max="500" value="9"> períodos <span style="color:#c678dd">━</span></div>
-      <div><label><input type="checkbox" data-ind="mme2" checked> MME</label> <input type="number" data-per="mme2" min="2" max="500" value="21"> períodos <span style="color:#e5c07b">━</span></div>
-      <div><label><input type="checkbox" data-ind="mma"> MMA</label> <input type="number" data-per="mma" min="2" max="500" value="50"> períodos <span style="color:#56b6c2">━</span></div>
-      <div><label><input type="checkbox" data-ind="boll"> Bollinger</label> <input type="number" data-per="boll" min="2" max="500" value="20"> períodos,
-        <input type="number" data-k="boll" min="0.5" max="5" step="0.5" value="2"> desvios <span style="color:#8b949e">┅</span></div>
-      <div><label><input type="checkbox" data-ind="vwapb"> bandas da VWAP</label> 1 e 2 desvios do preço da sessão, pesado pelo volume <span style="color:#58a6ff">┅</span></div>
-      <div class="ag-nota">Médias e Bollinger usam o fechamento de cada vela do período escolhido, só as velas com negócio (intervalos vazios não contam), e aparecem depois de juntar velas suficientes. A vela aberta entra e muda até fechar.</div>
-    </div>
-  </details>
   <span class="chip" id="alerta-chip" title="alertas de fluxo da sessão; leitura do que já aconteceu, não sinal de entrada">alertas: —</span>
-  <button id="btn-som" title="toca um aviso curto a cada alerta novo (desligado por padrão)">som: não</button>
-  <button id="btn-exportar" title="grava em CSV os negócios, as velas do período na tela e o volume por preço já processados, numa pasta exportacoes dentro da pasta da sessão (E)">exportar CSV</button>
   <span id="exportar-nota" class="chip" style="display:none"></span>
-  <button id="btn-ajuda" title="lista dos atalhos de teclado da mesa">atalhos (?)</button>
 </div>
 <nav id="barra-telas">
   <div id="abas" role="tablist" aria-label="telas"></div>
   <button id="btn-tela-nova" title="cria uma tela vazia; escolha os painéis dela em painéis desta tela">+ tela</button>
   <span class="esp"></span>
-  <details id="det-paineis" class="chip menu direita">
-    <summary title="marque o que fica nesta tela; arraste pela barra para mover e pelas bordas para mudar o tamanho">painéis desta tela</summary>
-    <div class="layout-menu" id="lista-paineis"></div>
-  </details>
-  <button id="btn-organizar" title="arruma lado a lado os painéis desta tela">organizar</button>
-  <details id="det-layout" class="chip menu direita">
-    <summary title="guarda as telas e a arrumação deste computador com um nome">layouts</summary>
-    <div class="layout-menu">
-      <div>layouts: <select id="sel-layout"></select>
-        <button id="btn-layout-usar">usar</button>
-        <button id="btn-layout-apagar" title="apaga o layout guardado (os prontos não se apagam)">apagar</button></div>
-      <div><input type="text" id="inp-layout" placeholder="nome do layout" maxlength="40">
-        <button id="btn-layout-salvar">guardar o atual</button></div>
-      <div><button id="btn-telas-fabrica" title="volta todas as telas à arrumação de fábrica; os layouts guardados continuam">telas de fábrica</button></div>
-      <div class="ag-nota">Guarda as telas (painéis, posição e tamanho de cada um), a tela aberta, período, marcas, mapa de calor, indicadores e agrupamento do DOM. Fica só neste computador. A mesa abre como você deixou.</div>
-    </div>
-  </details>
 </nav>
 <div id="bloqueio">
   <h1>SESSÃO BLOQUEADA — cotações não exibidas</h1>
@@ -1045,6 +1115,7 @@ let alerta_visto = 0;   // maior número de alerta já exibido
 let som_on = false;
 let audio_ctx = null;
 function bip() {
+  if (SOLTA) return; // r55: só a janela principal toca
   try {
     audio_ctx = audio_ctx || new (window.AudioContext || window.webkitAudioContext)();
     const o = audio_ctx.createOscillator(), g = audio_ctx.createGain();
@@ -2294,6 +2365,23 @@ const TELAS_FABRICA = [
 const clonar = (x) => JSON.parse(JSON.stringify(x));
 let telas = clonar(TELAS_FABRICA), tela_i = 0;
 const telaAtual = () => telas[tela_i] || telas[0];
+// r55: janela solta (outro monitor): a mesma página, aberta pela janela
+// principal com só os painéis dela; avisa a principal do que muda
+const ROTULO_SOLTA = /^solta-[a-z0-9-]{1,40}$/i;
+const SOLTA = (() => {
+  const s = typeof window !== "undefined" ? window.__SOLTA__ : null;
+  if (!s || typeof s !== "object" || !ROTULO_SOLTA.test(String(s.label))) return null;
+  const abas = Array.isArray(s.abas) ? [...new Set(s.abas.filter(p => Object.hasOwn(CATALOGO, p)))] : [];
+  if (!abas.length) return null;
+  return { label: String(s.label), abas, ativa: abas.includes(s.ativa) ? s.ativa : abas[0] };
+})();
+if (SOLTA) {
+  telas = [{ id: "solta", nome: "janela solta", jan: [{ x: 0, y: 0, w: 1, h: 1, abas: SOLTA.abas, ativa: SOLTA.ativa }], max: null, soltas: [] }];
+  document.body.classList.add("modo-solta");
+}
+const soltasDe = (t) => t ? (t.soltas || (t.soltas = [])) : [];
+const naSolta = (t, p) => soltasDe(t).find(s => s.abas.includes(p));
+const naTela = (t, p) => ondeEsta(t, p) >= 0 || !!naSolta(t, p);
 // janelas mostradas agora (com uma maximizada, só ela)
 function janelasVisiveis(t) {
   t = t || telaAtual();
@@ -2309,7 +2397,7 @@ function ondeEsta(t, p) { return t.jan.findIndex(j => j.abas.includes(p)); }
 const fr = (v, min) => typeof v === "number" && Number.isFinite(v) ? Math.min(Math.max(v, min), 1) : null;
 function limparTelas(bruto) {
   if (!Array.isArray(bruto) || !bruto.length) return null;
-  const out = [];
+  const out = [], rotulos = new Set();
   for (const t of bruto.slice(0, 12)) {
     if (!t || typeof t !== "object" || !Array.isArray(t.jan)) continue;
     const nome = String(t.nome || "").trim().slice(0, 40) || `Tela ${out.length + 1}`;
@@ -2326,9 +2414,26 @@ function limparTelas(bruto) {
                  ativa: abas.includes(j.ativa) ? j.ativa : abas[0] });
     }
     const max = Number.isInteger(t.max) && t.max >= 0 && t.max < jan.length ? t.max : null;
-    out.push({ id, nome, jan, max });
+    // r55: janelas soltas (posição na tela do computador, em px)
+    const soltas = [];
+    for (const so of (Array.isArray(t.soltas) ? t.soltas : []).slice(0, 8)) {
+      if (!so || typeof so !== "object" || !Array.isArray(so.abas)) continue;
+      const label = String(so.label || "");
+      if (!ROTULO_SOLTA.test(label) || rotulos.has(label)) continue;
+      const abas = [];
+      for (const p of so.abas) if (Object.hasOwn(CATALOGO, p) && !usados.has(p)) { usados.add(p); abas.push(p); }
+      if (!abas.length) continue;
+      rotulos.add(label);
+      soltas.push({ label, abas, ativa: abas.includes(so.ativa) ? so.ativa : abas[0],
+                    x: numEntre(so.x, -20000, 20000, 80), y: numEntre(so.y, -20000, 20000, 80),
+                    w: numEntre(so.w, 240, 8000, 640), h: numEntre(so.h, 160, 8000, 480) });
+    }
+    out.push({ id, nome, jan, max, soltas, travada: t.travada === true });
   }
   return out.length ? out : null;
+}
+function numEntre(v, a, b, padrao) {
+  return typeof v === "number" && Number.isFinite(v) ? Math.round(Math.min(Math.max(v, a), b)) : padrao;
 }
 
 // ---- geometria: pura (testada fora da janela)
@@ -2377,6 +2482,17 @@ function organizarGrade(n) {
   return out;
 }
 const r4 = (v) => Math.round(v * 10000) / 10000;
+// r55: menu Janela; grade, lado a lado (colunas), empilhadas (linhas), cascata
+function arrumar(modo, n) {
+  if (n <= 0) return [];
+  if (modo === "lado") return Array.from({ length: n }, (_, i) => ({ x: r4(i / n), y: 0, w: r4(1 / n), h: 1 }));
+  if (modo === "empilhar") return Array.from({ length: n }, (_, i) => ({ x: 0, y: r4(i / n), w: 1, h: r4(1 / n) }));
+  if (modo === "cascata") {
+    const w = .6, h = .6, passo = n > 1 ? Math.min(.05, .4 / (n - 1)) : 0;
+    return Array.from({ length: n }, (_, i) => ({ x: r4(i * passo), y: r4(i * passo), w, h }));
+  }
+  return organizarGrade(n);
+}
 
 // ---- desenho das janelas da tela atual
 const GAP = 2;
@@ -2412,9 +2528,11 @@ function desenharTela() {
       const abas = j.abas.map(p => `<button class="jan-aba${p === j.ativa ? " ativa" : ""}" draggable="true" data-p="${p}" role="tab" title="${esc(CATALOGO[p][1])}: arraste para outra janela ou para um espaço da tela">${esc(CATALOGO[p][1])}<span class="x" data-x="${p}" title="tirar este painel da tela">×</span></button>`).join("");
       el.innerHTML = `<div class="jan-barra" title="arraste para mover; duplo clique maximiza"><div class="jan-abas">${abas}</div>` +
         `<button data-a="mais" title="pôr outro painel nesta janela, como aba">+</button>` +
+        (SOLTA ? `<button data-a="prender" title="prender de volta na janela principal">⇲</button></div>` :
+        `<button data-a="soltar" title="soltar em janela própria, para levar a outro monitor">⇱</button>` +
         `<button data-a="max" title="${t.max === i ? "voltar ao tamanho" : "maximizar"}">${t.max === i ? "❐" : "□"}</button>` +
-        `<button data-a="fechar" title="fechar a janela (os painéis dela saem desta tela)">×</button></div>` +
-        ALCAS.map(d => `<div class="alca" data-dir="${d}"></div>`).join("");
+        `<button data-a="fechar" title="fechar a janela (os painéis dela saem desta tela; dá para reabrir no menu Janela)">×</button></div>` +
+        ALCAS.map(d => `<div class="alca" data-dir="${d}"></div>`).join(""));
       const sec = $(CATALOGO[j.ativa][0]);
       sec.classList.add("jan-corpo");
       sec.classList.toggle("graf", GRAFICOS.includes(j.ativa));
@@ -2422,10 +2540,14 @@ function desenharTela() {
       area.appendChild(el);
     });
   }
+  area.classList.toggle("travado", !!(t && t.travada));
+  area.classList.toggle("destacar", !!prefs_janela.destacar);
   posicionar();
   desenharAbas();
   listarPaineis();
   esconderTooltip();
+  sincronizarSoltas(false);
+  avisarSolta();
 }
 // redesenha o que ficou visível (sem esperar o próximo estado)
 function renderVisiveis() {
@@ -2445,9 +2567,16 @@ function irTela(i) {
   tela_i = i; mudouTela();
 }
 function mostrarPainel(p) {
-  let ti = ondeEsta(telaAtual(), p) >= 0 ? tela_i : telas.findIndex(t => ondeEsta(t, p) >= 0);
+  let ti = naTela(telaAtual(), p) ? tela_i : telas.findIndex(t => naTela(t, p));
   if (ti < 0) { abrirPainel(p); return; }
   tela_i = ti;
+  const so = naSolta(telaAtual(), p);
+  if (so) {
+    if (so.ativa !== p) { so.ativa = p; avisarConfig(so); }
+    mudouTela();
+    if (window.__TAURI__) invoke("mesa_solta_frente", { label: so.label }).catch(() => {});
+    return;
+  }
   const t = telaAtual(), j = t.jan[ondeEsta(t, p)];
   j.ativa = p;
   if (t.max != null && t.jan[t.max] !== j) t.max = null;
@@ -2468,6 +2597,13 @@ function frente(i) {
 }
 // tira o painel de onde estiver nesta tela; janela vazia some
 function tirarPainel(t, p) {
+  const so = naSolta(t, p);
+  if (so) {
+    so.abas = so.abas.filter(x => x !== p);
+    if (so.ativa === p) so.ativa = so.abas[0];
+    if (so.abas.length) avisarConfig(so);
+    else t.soltas = soltasDe(t).filter(x => x !== so);
+  }
   const i = ondeEsta(t, p);
   if (i < 0) return;
   const j = t.jan[i];
@@ -2496,18 +2632,213 @@ function porNaJanela(i, p) {
   if (t.max != null && t.max !== k) t.max = null;
   mudouTela();
 }
-function organizar() {
+function organizar(modo) {
   const t = telaAtual();
-  organizarGrade(t.jan.length).forEach((g, i) => Object.assign(t.jan[i], g));
+  if (t.travada) return;
+  arrumar(typeof modo === "string" ? modo : "grade", t.jan.length).forEach((g, i) => Object.assign(t.jan[i], g));
   t.max = null;
   mudouTela();
 }
+
+// ---- r55: janelas soltas, fechadas há pouco e menu Janela
+let prefs_janela = Object.assign({ destacar: true }, lerJson("wt-mesa.janela", {}));
+let fechadas = []; // janelas fechadas nesta sessão do programa (as 10 últimas)
+function ajustarMax(t, i) { if (t.max === i) t.max = null; else if (t.max != null && t.max > i) t.max--; }
+function fecharJanelas(idx) {
+  const t = telaAtual();
+  if (t.travada) return;
+  for (const i of [...idx].sort((a, b) => b - a)) {
+    const j = t.jan[i];
+    if (!j) continue;
+    fechadas.unshift(clonar(j));
+    t.jan.splice(i, 1);
+    ajustarMax(t, i);
+  }
+  fechadas = fechadas.slice(0, 10);
+  mudouTela();
+}
+function reabrir(k) {
+  const f = fechadas[k], t = telaAtual();
+  if (!f) return;
+  fechadas.splice(k, 1);
+  for (const p of f.abas) tirarPainel(t, p);
+  t.jan.push(f); t.max = null;
+  mudouTela();
+}
+const novoRotulo = () => `solta-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+function soltarJanela(i) {
+  const t = telaAtual(), j = t.jan[i];
+  if (!j || t.travada || SOLTA || !window.__TAURI__ || soltasDe(t).length >= 8) return;
+  const el = document.querySelector(`#painel .janela[data-j="${i}"]`);
+  const r = el ? el.getBoundingClientRect() : { left: 100, top: 100, width: 640, height: 480 };
+  // posição na tela do computador: canto da janela principal + moldura
+  const bx = (window.screenX || 0) + Math.max(0, (window.outerWidth - window.innerWidth) / 2);
+  const by = (window.screenY || 0) + Math.max(0, window.outerHeight - window.innerHeight);
+  soltasDe(t).push({ label: novoRotulo(), abas: j.abas.slice(), ativa: j.ativa,
+    x: Math.round(bx + r.left + 40), y: Math.round(by + r.top + 40),
+    w: Math.max(240, Math.round(r.width)), h: Math.max(160, Math.round(r.height)) });
+  t.jan.splice(i, 1);
+  ajustarMax(t, i);
+  mudouTela();
+}
+// devolve os painéis de uma solta da tela atual a uma janela presa
+function prenderSolta(label) {
+  const t = telaAtual(), k = soltasDe(t).findIndex(x => x.label === label);
+  if (k < 0) return; // fechada pela própria tela (troca de tela, layout): nada a fazer
+  const [so] = t.soltas.splice(k, 1);
+  const abas = so.abas.filter(p => ondeEsta(t, p) < 0);
+  if (abas.length) {
+    const c = t.jan.length % 6;
+    t.jan.push({ x: .18 + c * .03, y: .08 + c * .04, w: .45, h: .55, abas, ativa: abas.includes(so.ativa) ? so.ativa : abas[0] });
+    t.max = null;
+  }
+  mudouTela();
+}
+// a solta mudou de abas (aba fechada, painel novo pelo +): o painel novo
+// sai de onde estava nesta tela; sem abas, a solta some
+function soltaMudou(d) {
+  if (!d || typeof d !== "object") return;
+  const label = String(d.label || ""), t = telas.find(x => soltasDe(x).some(so => so.label === label));
+  if (!t) return;
+  const so = t.soltas.find(x => x.label === label);
+  const abas = [...new Set((Array.isArray(d.abas) ? d.abas : []).filter(p => Object.hasOwn(CATALOGO, p)))];
+  for (const p of abas) {
+    if (so.abas.includes(p)) continue;
+    const i = ondeEsta(t, p);
+    if (i >= 0) {
+      const j = t.jan[i];
+      j.abas = j.abas.filter(x => x !== p);
+      if (j.ativa === p) j.ativa = j.abas[0];
+      if (!j.abas.length) { t.jan.splice(i, 1); ajustarMax(t, i); }
+    }
+    for (const o of t.soltas) if (o !== so && o.abas.includes(p)) {
+      o.abas = o.abas.filter(x => x !== p);
+      if (o.ativa === p) o.ativa = o.abas[0];
+      if (o.abas.length) avisarConfig(o);
+    }
+  }
+  so.abas = abas;
+  so.ativa = abas.includes(d.ativa) ? d.ativa : abas[0];
+  t.soltas = t.soltas.filter(x => x.abas.length);
+  if (t === telaAtual()) mudouTela();
+}
+function emitir(nome, dados) {
+  const ev = window.__TAURI__ && window.__TAURI__.event;
+  if (ev && ev.emit) ev.emit(nome, dados).catch(() => {});
+}
+function avisarConfig(so) { if (!SOLTA) emitir("solta-config", { label: so.label, abas: so.abas, ativa: so.ativa }); }
+let solta_avisada = "";
+function avisarSolta() {
+  if (!SOLTA) return;
+  const j = telaAtual().jan[0], d = { label: SOLTA.label, abas: j ? j.abas : [], ativa: j ? j.ativa : null };
+  const k = JSON.stringify(d);
+  if (k === solta_avisada) return;
+  solta_avisada = k;
+  emitir("solta-mudou", d);
+}
+function prenderEsta() { if (SOLTA) emitir("solta-prender", { label: SOLTA.label }); }
+// a principal diz quais soltas devem existir (as da tela atual)
+let soltas_enviadas = null;
+function sincronizarSoltas(reposicionar) {
+  if (SOLTA || !window.__TAURI__) return;
+  const t = telaAtual();
+  const lista = soltasDe(t).map(so => ({ label: so.label, titulo: so.abas.map(p => CATALOGO[p][1]).join(" · "),
+    abas: so.abas, ativa: so.ativa, x: so.x, y: so.y, w: so.w, h: so.h }));
+  const chave = lista.map(x => x.label).join(",");
+  if (chave === soltas_enviadas && !reposicionar) return;
+  soltas_enviadas = chave;
+  invoke("mesa_soltas", { lista, reposicionar: !!reposicionar }).catch(() => { soltas_enviadas = null; });
+}
+// posição e tamanho das soltas vêm do sistema, para o layout guardar
+function guardarGeoSoltas(geos) {
+  const t = telaAtual();
+  for (const g of Array.isArray(geos) ? geos : []) {
+    const so = soltasDe(t).find(x => x.label === g.label);
+    if (!so) continue;
+    so.x = numEntre(g.x, -20000, 20000, so.x); so.y = numEntre(g.y, -20000, 20000, so.y);
+    so.w = numEntre(g.w, 240, 8000, so.w); so.h = numEntre(g.h, 160, 8000, so.h);
+  }
+}
+if (window.__TAURI__ && !SOLTA) {
+  setInterval(() => {
+    if (soltasDe(telaAtual()).length) invoke("mesa_soltas_geo").then(guardarGeoSoltas).catch(() => {});
+  }, 1000);
+}
+const ev_tauri = window.__TAURI__ && window.__TAURI__.event;
+if (ev_tauri && ev_tauri.listen) {
+  if (SOLTA) {
+    ev_tauri.listen("solta-config", (e) => {
+      const d = e && e.payload;
+      if (!d || d.label !== SOLTA.label) return;
+      const abas = [...new Set((Array.isArray(d.abas) ? d.abas : []).filter(p => Object.hasOwn(CATALOGO, p)))];
+      if (!abas.length) return;
+      const j = telaAtual().jan[0];
+      j.abas = abas; j.ativa = abas.includes(d.ativa) ? d.ativa : abas[0];
+      solta_avisada = JSON.stringify({ label: SOLTA.label, abas: j.abas, ativa: j.ativa });
+      mudouTela();
+    });
+  } else {
+    ev_tauri.listen("solta-fechada", (e) => prenderSolta(String(e && e.payload)));
+    ev_tauri.listen("solta-prender", (e) => prenderSolta(String(e && e.payload && e.payload.label)));
+    ev_tauri.listen("solta-mudou", (e) => soltaMudou(e && e.payload));
+  }
+}
+// ---- menu Janela
+function listarMenuJanela() {
+  const t = telaAtual();
+  $("chk-travar").checked = !!t.travada;
+  $("chk-destacar").checked = !!prefs_janela.destacar;
+  const so = soltasDe(t);
+  $("lista-soltas").innerHTML = so.length ? `<div class="mn-tit">soltas desta tela</div>` + so.map(x =>
+    `<div class="mn-linha"><span>${esc(x.abas.map(p => CATALOGO[p][1]).join(" · "))}</span>` +
+    `<button data-frente="${esc(x.label)}" title="traz a janela para a frente">mostrar</button>` +
+    `<button data-prender="${esc(x.label)}" title="volta para a janela principal">prender</button></div>`).join("") : "";
+  $("lista-fechadas").innerHTML = fechadas.length ? fechadas.map((f, k) =>
+    `<div class="mn-linha"><button data-reabrir="${k}">reabrir</button> ${esc(f.abas.map(p => CATALOGO[p][1]).join(" · "))}</div>`).join("")
+    : `<div class="mn-vazio">nenhuma janela fechada desde que a mesa abriu</div>`;
+}
+$("menu-janela").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button");
+  if (!b) return;
+  if (b.dataset.reabrir != null) reabrir(Number(b.dataset.reabrir));
+  else if (b.dataset.prender) prenderSolta(b.dataset.prender);
+  else if (b.dataset.frente && window.__TAURI__) invoke("mesa_solta_frente", { label: b.dataset.frente }).catch(() => {});
+  listarMenuJanela();
+});
+$("btn-lado").onclick = () => organizar("lado");
+$("btn-empilhar").onclick = () => organizar("empilhar");
+$("btn-cascata").onclick = () => organizar("cascata");
+$("btn-soltar-frente").onclick = () => { const t = telaAtual(); if (t.jan.length) soltarJanela(t.jan.length - 1); };
+$("btn-fechar-outras").onclick = () => { const n = telaAtual().jan.length; fecharJanelas(Array.from({ length: Math.max(0, n - 1) }, (_, i) => i)); };
+$("btn-fechar-todas").onclick = () => fecharJanelas(telaAtual().jan.map((_, i) => i));
+$("chk-travar").onchange = () => { telaAtual().travada = $("chk-travar").checked; mudouTela(); };
+$("chk-destacar").onchange = () => {
+  prefs_janela.destacar = $("chk-destacar").checked;
+  guardarJson("wt-mesa.janela", prefs_janela);
+  $("painel").classList.toggle("destacar", prefs_janela.destacar);
+};
+$("btn-tela-duplicar").onclick = () => {
+  const t = clonar(telaAtual());
+  t.id = `t${Date.now() % 1e8}`; t.nome = `${t.nome} (cópia)`.slice(0, 40);
+  for (const so of soltasDe(t)) so.label = novoRotulo();
+  telas.splice(tela_i + 1, 0, t);
+  irTela(tela_i + 1);
+};
+// um menu aberto por vez; clique fora fecha
+document.querySelectorAll("#menus > details").forEach(d => d.addEventListener("toggle", () => {
+  if (!d.open) return;
+  document.querySelectorAll("#menus > details[open]").forEach(o => { if (o !== d) o.open = false; });
+  if (d.id === "mn-janela") listarMenuJanela();
+}));
+document.addEventListener("pointerdown", (ev) => {
+  if (ev.target.closest && !ev.target.closest("#menus")) document.querySelectorAll("#menus > details[open]").forEach(d => { d.open = false; });
+}, true);
 
 // ---- abas das telas (barra de cima)
 function desenharAbas() {
   $("abas").innerHTML = telas.map((t, i) =>
     `<button class="aba${i === tela_i ? " ativa" : ""}" data-t="${i}" role="tab" title="${i < 9 ? `tecla ${i + 1}; ` : ""}duplo clique para renomear">` +
-    `${i < 9 ? `<span class="n">${i + 1}</span>` : ""}${esc(t.nome)}` +
+    `${i < 9 ? `<span class="n">${i + 1}</span>` : ""}${esc(t.nome)}${t.travada ? " 🔒" : ""}` +
     (telas.length > 1 ? `<span class="fechar" data-fechar="${i}" title="apagar esta tela">×</span>` : "") + `</button>`).join("");
 }
 $("abas").onclick = (ev) => {
@@ -2545,7 +2876,7 @@ $("btn-tela-nova").onclick = () => {
   irTela(telas.length - 1);
   $("det-paineis").open = true;
 };
-$("btn-organizar").onclick = organizar;
+$("btn-organizar").onclick = () => organizar("grade");
 $("btn-telas-fabrica").onclick = () => {
   const b = $("btn-telas-fabrica");
   if (b.dataset.conf !== "1") {
@@ -2560,8 +2891,8 @@ $("btn-telas-fabrica").onclick = () => {
 function listarPaineis() {
   const t = telaAtual();
   $("lista-paineis").innerHTML = Object.entries(CATALOGO).map(([p, [, nome]]) =>
-    `<label><input type="checkbox" data-painel="${p}"${t && ondeEsta(t, p) >= 0 ? " checked" : ""}> ${esc(nome)}</label>`).join("") +
-    `<div class="ag-nota">Arraste a janela pela barra e mude o tamanho pelas bordas. Arraste uma aba para outra janela para juntar, ou para um espaço vazio para separar. Duplo clique na barra maximiza.</div>`;
+    `<label><input type="checkbox" data-painel="${p}"${t && naTela(t, p) ? " checked" : ""}> ${esc(nome)}${t && naSolta(t, p) ? " <span class='dica'>(solta)</span>" : ""}</label>`).join("") +
+    `<div class="ag-nota">Arraste a janela pela barra e mude o tamanho pelas bordas. Arraste uma aba para outra janela para juntar, ou para um espaço vazio para separar. Duplo clique na barra maximiza; ⇱ solta a janela para levar a outro monitor.</div>`;
 }
 $("lista-paineis").onchange = (ev) => {
   const c = ev.target.closest("input[data-painel]");
@@ -2576,7 +2907,7 @@ function abrirMenuAba(i, botao) {
   menu_janela = i;
   m.innerHTML = `<div class="dica">pôr nesta janela:</div>` + Object.entries(CATALOGO)
     .filter(([p]) => !t.jan[i].abas.includes(p))
-    .map(([p, [, nome]]) => `<button data-painel="${p}">${esc(nome)}${ondeEsta(t, p) >= 0 ? " <span class='dica'>(muda de janela)</span>" : ""}</button>`).join("");
+    .map(([p, [, nome]]) => `<button data-painel="${p}">${esc(nome)}${naTela(t, p) ? " <span class='dica'>(muda de janela)</span>" : ""}</button>`).join("");
   m.style.display = "block";
   m.style.left = `${Math.max(4, Math.min(r.left, innerWidth - m.offsetWidth - 4))}px`;
   m.style.top = `${Math.min(r.bottom + 2, innerHeight - m.offsetHeight - 4)}px`;
@@ -2596,7 +2927,7 @@ const idxJanela = (el) => Number(el.closest(".janela").dataset.j);
 $("painel").addEventListener("click", (ev) => {
   const t = telaAtual();
   const x = ev.target.closest(".jan-aba .x");
-  if (x) { ev.stopPropagation(); tirarPainel(t, x.dataset.x); mudouTela(); return; }
+  if (x) { ev.stopPropagation(); if (!t.travada) { tirarPainel(t, x.dataset.x); mudouTela(); } return; }
   const aba = ev.target.closest(".jan-aba");
   if (aba) {
     const j = t.jan[idxJanela(aba)];
@@ -2608,7 +2939,9 @@ $("painel").addEventListener("click", (ev) => {
   const i = idxJanela(b);
   if (b.dataset.a === "mais") { menu_janela === i ? fecharMenuAba() : abrirMenuAba(i, b); return; }
   if (b.dataset.a === "max") { t.max = t.max === i ? null : i; mudouTela(); return; }
-  if (b.dataset.a === "fechar") { t.jan.splice(i, 1); if (t.max === i) t.max = null; else if (t.max != null && t.max > i) t.max--; mudouTela(); }
+  if (b.dataset.a === "soltar") { soltarJanela(i); return; }
+  if (b.dataset.a === "prender") { prenderEsta(); return; }
+  if (b.dataset.a === "fechar") fecharJanelas([i]);
 });
 $("painel").addEventListener("dblclick", (ev) => {
   const barra = ev.target.closest(".jan-barra");
@@ -2632,7 +2965,7 @@ $("painel").addEventListener("pointerdown", (ev) => {
   const t = telaAtual();
   const alca = ev.target.closest(".alca");
   const barra = ev.target.closest(".jan-barra");
-  if (t.max != null) return; // maximizada: nada se move
+  if (t.max != null || t.travada) return; // maximizada ou travada: nada se move
   if (!alca && !(barra && !ev.target.closest("button"))) return;
   ev.preventDefault();
   const modo = alca ? alca.dataset.dir : "mover";
@@ -2657,6 +2990,7 @@ let aba_arrastada = null;
 $("painel").addEventListener("dragstart", (ev) => {
   const aba = ev.target.closest && ev.target.closest(".jan-aba");
   if (!aba) return;
+  if (telaAtual().travada) { ev.preventDefault(); return; }
   aba_arrastada = aba.dataset.p;
   ev.dataTransfer.setData("text/plain", aba.dataset.p);
   ev.dataTransfer.effectAllowed = "move";
@@ -2778,7 +3112,7 @@ function limparLayout(l) {
 async function aplicarLayout(bruto) {
   const l = limparLayout(bruto);
   if (!l) return;
-  if (l.telas) { telas = clonar(l.telas); tela_i = l.tela; mudouTela(); }
+  if (l.telas) { telas = clonar(l.telas); tela_i = l.tela; mudouTela(); sincronizarSoltas(true); }
   if (l.ind) aplicarInd(l.ind);
   if (l.marcas !== undefined && l.marcas !== marcas_on) $("btn-marcas").onclick();
   if (l.calor !== undefined && l.calor !== calor_on) await $("btn-calor").onclick();
@@ -2792,21 +3126,69 @@ async function aplicarLayout(bruto) {
   }
   if (l.visao && !l.telas) setVisao(l.visao);
 }
+// r55: gerenciador de desktops: favorito (abre ao ligar), layout em uso e
+// guardar sozinho nele
+const CHAVE_FAVORITO = "wt-mesa.layout-favorito", CHAVE_AUTO = "wt-mesa.layout-auto";
+let layout_em_uso = null;
+const layoutPorNome = (n) => LAYOUTS_PRONTOS[n] || lerJson(CHAVE_LAYOUTS, {})[n];
+function layoutDeAbertura() {
+  const fav = lerJson(CHAVE_FAVORITO, null);
+  if (typeof fav === "string" && layoutPorNome(fav)) { layout_em_uso = fav; return layoutPorNome(fav); }
+  return lerJson(CHAVE_ULTIMO, null);
+}
 function listarLayouts() {
-  const sel = $("sel-layout"), guardados = lerJson(CHAVE_LAYOUTS, {});
+  const sel = $("sel-layout"), guardados = lerJson(CHAVE_LAYOUTS, {}), fav = lerJson(CHAVE_FAVORITO, null);
   const nomes = [...Object.keys(LAYOUTS_PRONTOS), ...Object.keys(guardados).sort()];
-  sel.innerHTML = nomes.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  if (nomes.includes(fav)) nomes.splice(nomes.indexOf(fav), 1), nomes.unshift(fav);
+  const antes = sel.value;
+  sel.innerHTML = nomes.map(n => `<option value="${esc(n)}">${n === fav ? "★ " : ""}${esc(n)}</option>`).join("");
+  if (nomes.includes(antes)) sel.value = antes;
+  $("chk-layout-auto").checked = lerJson(CHAVE_AUTO, false) === true;
+  $("layout-em-uso").textContent = layout_em_uso ? `em uso: ${layout_em_uso}` : "";
 }
 $("btn-layout-usar").onclick = async () => {
   const n = $("sel-layout").value;
-  await aplicarLayout(LAYOUTS_PRONTOS[n] || lerJson(CHAVE_LAYOUTS, {})[n]);
+  await aplicarLayout(layoutPorNome(n));
+  layout_em_uso = n; listarLayouts();
 };
+function nomeLivre(base) {
+  const g = lerJson(CHAVE_LAYOUTS, {});
+  let n = base.slice(0, 40), k = 2;
+  while (g[n] || LAYOUTS_PRONTOS[n]) n = `${base.slice(0, 34)} (${k++})`;
+  return n;
+}
+$("btn-layout-duplicar").onclick = () => {
+  const n = $("sel-layout").value, l = layoutPorNome(n);
+  if (!l) return;
+  const g = lerJson(CHAVE_LAYOUTS, {}), novo = nomeLivre(`${n.replace(/^pronto: /, "")} (cópia)`);
+  g[novo] = clonar(l);
+  guardarJson(CHAVE_LAYOUTS, g);
+  listarLayouts(); $("sel-layout").value = novo;
+};
+$("btn-layout-renomear").onclick = () => {
+  const n = $("sel-layout").value, novo = $("inp-layout").value.trim().slice(0, 40), g = lerJson(CHAVE_LAYOUTS, {});
+  if (!(n in g) || !novo || novo === n || g[novo] || LAYOUTS_PRONTOS[novo]) return;
+  g[novo] = g[n]; delete g[n];
+  guardarJson(CHAVE_LAYOUTS, g);
+  if (lerJson(CHAVE_FAVORITO, null) === n) guardarJson(CHAVE_FAVORITO, novo);
+  if (layout_em_uso === n) layout_em_uso = novo;
+  $("inp-layout").value = "";
+  listarLayouts(); $("sel-layout").value = novo;
+};
+$("btn-layout-favorito").onclick = () => {
+  const n = $("sel-layout").value;
+  if (!layoutPorNome(n)) return;
+  guardarJson(CHAVE_FAVORITO, lerJson(CHAVE_FAVORITO, null) === n ? null : n);
+  listarLayouts();
+};
+$("chk-layout-auto").onchange = () => guardarJson(CHAVE_AUTO, $("chk-layout-auto").checked);
 $("btn-layout-salvar").onclick = () => {
   const n = $("inp-layout").value.trim().slice(0, 40);
   if (!n || LAYOUTS_PRONTOS[n]) return;
   const g = lerJson(CHAVE_LAYOUTS, {});
   g[n] = layoutAtual();
   guardarJson(CHAVE_LAYOUTS, g);
+  layout_em_uso = n;
   listarLayouts();
   $("sel-layout").value = n;
   $("inp-layout").value = "";
@@ -2816,6 +3198,8 @@ $("btn-layout-apagar").onclick = () => {
   if (!(n in g)) return;
   delete g[n];
   guardarJson(CHAVE_LAYOUTS, g);
+  if (lerJson(CHAVE_FAVORITO, null) === n) guardarJson(CHAVE_FAVORITO, null);
+  if (layout_em_uso === n) layout_em_uso = null;
   listarLayouts();
 };
 // o último layout usado é guardado sozinho (só quando muda)
@@ -2824,7 +3208,14 @@ let layout_restaurado = false; // não sobrescrever o último antes de restaurá
 setInterval(() => {
   if (!layout_restaurado) return;
   const t = JSON.stringify(layoutAtual());
-  if (t !== ultimo_guardado) { ultimo_guardado = t; guardarJson(CHAVE_ULTIMO, layoutAtual()); }
+  if (t === ultimo_guardado) return;
+  ultimo_guardado = t;
+  guardarJson(CHAVE_ULTIMO, layoutAtual());
+  // r55: guardar sozinho no layout em uso (os prontos não mudam)
+  if (lerJson(CHAVE_AUTO, false) === true && layout_em_uso && !LAYOUTS_PRONTOS[layout_em_uso]) {
+    const g = lerJson(CHAVE_LAYOUTS, {});
+    if (layout_em_uso in g) { g[layout_em_uso] = layoutAtual(); guardarJson(CHAVE_LAYOUTS, g); }
+  }
 }, 2000);
 listarLayouts();
 desenharTela();
@@ -3255,8 +3646,10 @@ setInterval(atualizar, 150);
         catch (err) { /* já ativa: nada a fazer */ }
       }
     };
-    // r29: sem visão pedida na linha de comando, volta ao último layout
-    if (!cfg || !cfg.visao) await aplicarLayout(lerJson(CHAVE_ULTIMO, null));
+    // r55: janela solta não restaura layout nem guarda: quem manda é a principal
+    if (SOLTA) return;
+    // r29: sem visão pedida na linha de comando, volta ao favorito ou ao último layout
+    if (!cfg || !cfg.visao) await aplicarLayout(layoutDeAbertura());
     layout_restaurado = true;
     if (cfg && cfg.visao) setVisao(cfg.visao);
     if (!cfg || !cfg.auto_troca) return;
