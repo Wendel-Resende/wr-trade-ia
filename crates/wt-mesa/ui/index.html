@@ -230,6 +230,12 @@
     <option value="5000">50×</option>
     <option value="10000">100×</option>
   </select>
+  <span id="replay-tempo" class="chip" style="display:none" title="linha do tempo da gravação: arraste para ir a um instante; a mesa refaz tudo até ali, sem nada do futuro, e fica pausada">
+    <button id="btn-tempo-" title="voltar 1 minuto">−1 min</button>
+    <input type="range" id="rng-tempo" min="0" max="1000" step="1" value="0" style="width:180px">
+    <button id="btn-tempo+" title="avançar 1 minuto">+1 min</button>
+    <b id="txt-tempo">—</b>
+  </span>
   <select id="sel-periodo" title="período dos candles, volume, saldo por intervalo e footprint, pela recepção dos executados; VWAP e totais da sessão não mudam">
     <option value="1000" selected>1 s</option>
     <option value="5000">5 s</option>
@@ -619,6 +625,7 @@ function controles_vivo(e) {
   $("btn-carregar").style.display = vivo_ativo ? "none" : "";
   $("inp-pasta").style.display = vivo_ativo ? "none" : "";
   $("sel-vel").style.display = vivo_ativo ? "none" : "";
+  $("replay-tempo").style.display = e.linha_tempo ? "" : "none";
   const bv = $("btn-vivo");
   bv.style.display = "";
   bv.textContent = !e.ao_vivo ? "iniciar ao vivo"
@@ -746,6 +753,7 @@ async function atualizar() {
     if (e.velocidade_pct && sv.value !== String(e.velocidade_pct)) {
       sv.value = String(e.velocidade_pct);
     }
+    linhaTempo(e);
     const sp = $("sel-periodo"); // espelha o período exibido (CLI --periodo incluído)
     if (e.periodo_exibido_ms && sp.value !== String(e.periodo_exibido_ms)) {
       sp.value = String(e.periodo_exibido_ms);
@@ -1965,6 +1973,39 @@ $("btn-pausar").onclick = () => invoke("mesa_pausar");
 $("btn-retomar").onclick = () => invoke("mesa_retomar");
 $("btn-passo").onclick = () => invoke("mesa_passo");
 $("sel-vel").onchange = (ev) => invoke("mesa_velocidade", { pct: parseInt(ev.target.value, 10) });
+// r32: linha do tempo do replay (ir para um instante da gravação)
+let tempo_arrastando = false;
+const tempoDoSlider = (lt, v) => Math.round(lt.inicio_ms + (lt.fim_ms - lt.inicio_ms) * v / 1000);
+function linhaTempo(e) {
+  const lt = e.linha_tempo;
+  if (!lt || lt.inicio_ms == null || tempo_arrastando) return;
+  const agora = e.relogio_ms ?? lt.inicio_ms;
+  const span = Math.max(1, lt.fim_ms - lt.inicio_ms);
+  $("rng-tempo").value = String(Math.round(Math.min(1, Math.max(0, (agora - lt.inicio_ms) / span)) * 1000));
+  $("txt-tempo").textContent = `${fmtH(agora)} de ${fmtH(lt.inicio_ms)} a ${fmtH(lt.fim_ms)}`;
+}
+async function irPara(alvo) {
+  try { await invoke("mesa_ir_para", { alvo }); }
+  catch (err) { $("txt-tempo").textContent = String(err); }
+  tempo_arrastando = false;
+  atualizar();
+}
+$("rng-tempo").oninput = () => {
+  const lt = e_ultimo && e_ultimo.linha_tempo;
+  if (!lt) return;
+  tempo_arrastando = true;
+  $("txt-tempo").textContent = `ir para ${fmtH(tempoDoSlider(lt, Number($("rng-tempo").value)))}`;
+};
+$("rng-tempo").onchange = () => {
+  const lt = e_ultimo && e_ultimo.linha_tempo;
+  if (lt) irPara(tempoDoSlider(lt, Number($("rng-tempo").value)));
+};
+for (const [id, d] of [["btn-tempo-", -60000], ["btn-tempo+", 60000]]) {
+  $(id).onclick = () => {
+    const e = e_ultimo, lt = e && e.linha_tempo;
+    if (lt) irPara((e.relogio_ms ?? lt.inicio_ms) + d);
+  };
+}
 
 atualizar();
 setInterval(atualizar, 150);

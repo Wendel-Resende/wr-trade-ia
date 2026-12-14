@@ -1076,6 +1076,14 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     });
     // r27: mapa de calor do livro, junto das velas (null quando desligado)
     out["metricas"]["vwap_desvio_serie"] = json!(desvio_serie);
+    // r32: linha do tempo do replay (início e fim da gravação; null ao vivo)
+    out["linha_tempo"] = match (&st.sessao, st.vivo.is_none()) {
+        (Some(s), true) => json!({
+            "inicio_ms": inicio_sessao_ms(s), "fim_ms": s.max_hora_ms,
+            "linhas": s.fita.len(), "pos": st.pos,
+        }),
+        _ => Value::Null,
+    };
     out["metricas"]["mapa_calor"] = mapa_calor;
     // r25: Super DOM com fluxo (só leitura)
     out["dom"] = dom_estado(st);
@@ -1921,6 +1929,60 @@ fn cmd_passo(st: &mut EstadoFeed) -> Result<(), String> {
     st.passo_pendente = true;
     st.pausado = false; // a thread processa UM evento e volta a pausar
     Ok(())
+}
+
+/// Primeiro horário de recepção da fita (início da linha do tempo do replay).
+fn inicio_sessao_ms(s: &SessaoCarregada) -> Option<i64> {
+    s.fita.iter().find_map(hora_linha)
+}
+
+/// r32: replay — ir para um instante da sessão gravada (hora local de
+/// recepção). Para trás, refaz a sessão do começo com as mesmas regras; para
+/// frente, processa as linhas até o alvo de uma vez. Nos dois casos só entra
+/// o que tem hora até o alvo (nada do futuro) e a mesa fica pausada ali.
+/// Período, agrupamento do DOM, mapa de calor, velocidade e regras de alerta
+/// ficam como estavam.
+fn cmd_ir_para(st: &mut EstadoFeed, alvo_ms: i64) -> Result<i64, String> {
+    if st.vivo.is_some() {
+        return Err("ir para um instante só no replay (pare a leitura ao vivo)".into());
+    }
+    let Some(sessao) = st.sessao.as_ref() else {
+        return Err("nenhuma sessão carregada".into());
+    };
+    let ini = inicio_sessao_ms(sessao).ok_or("sessão sem horário de recepção")?;
+    let alvo = alvo_ms.clamp(ini, sessao.max_hora_ms.max(ini));
+    let voltar = st.instante_ms.is_some_and(|a| alvo < a);
+    if voltar {
+        let sessao = st.sessao.take();
+        limpar_estado(st);
+        st.sessao = sessao;
+    }
+    st.parar_em = None;
+    loop {
+        let Some(s) = st.sessao.as_ref() else { break };
+        if st.pos >= s.fita.len() {
+            break;
+        }
+        if hora_linha(&s.fita[st.pos]).is_some_and(|h| h > alvo) {
+            break;
+        }
+        processar_proxima(st);
+    }
+    // relógio virtual no alvo: retomar segue dali, no ritmo escolhido
+    if let Some(b) = st.base_evento_ms {
+        st.tempo_replay_ms = alvo - b;
+    }
+    st.pausado = true;
+    st.passo_pendente = false;
+    st.ultimo_tick = Instant::now();
+    Ok(alvo)
+}
+
+#[tauri::command]
+fn mesa_ir_para(estado: State<'_, Arc<Mutex<EstadoFeed>>>, alvo: i64) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    cmd_ir_para(&mut st, alvo)?;
+    Ok(estado_json(&st))
 }
 
 fn cmd_velocidade(st: &mut EstadoFeed, pct: i64) {
@@ -2823,6 +2885,7 @@ fn main() {
             mesa_retomar,
             mesa_passo,
             mesa_velocidade,
+            mesa_ir_para,
             mesa_set_periodo,
             mesa_set_dom_passo,
             mesa_set_calor,
@@ -3196,6 +3259,59 @@ mod testes {
         assert_eq!(d[0].1, 0);
         assert_eq!(d[1].1, 866_025);
         assert_eq!(e["metricas"]["vwap_desvio_serie"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn ir_para_instante_igual_a_tocar_ate_ali() {
+        let linhas = [
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.10000000", Some(false)),
+            trade(2, 2000, "90002.00", "0.30000000", Some(true)),
+            trade(3, 2600, "90001.00", "0.20000000", Some(false)),
+            trade(4, 3000, "90003.00", "0.40000000", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 9000}),
+        ];
+        let dir = sessao_sintetica("ir-para", &linhas);
+        let mut st = EstadoFeed::novo();
+        assert!(cmd_ir_para(&mut st, 2000).is_err(), "sem sessão");
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        // referência: tocar linha a linha até 2600
+        let mut ref_ = EstadoFeed::novo();
+        carregar_no_estado(&mut ref_, dir.to_str().unwrap()).unwrap();
+        while hora_linha(&ref_.sessao.as_ref().unwrap().fita[ref_.pos]).is_some_and(|h| h <= 2600) {
+            processar_proxima(&mut ref_);
+        }
+        assert_eq!(cmd_ir_para(&mut st, 2600).unwrap(), 2600);
+        assert!(st.pausado);
+        assert_eq!((st.pos, st.negocios_vistos), (ref_.pos, ref_.negocios_vistos));
+        assert_eq!((st.metricas.vwap_num, st.metricas.vwap_den),
+                   (ref_.metricas.vwap_num, ref_.metricas.vwap_den));
+        assert_eq!(st.instante_ms, Some(2600));
+        assert_eq!(st.tempo_replay_ms, 1600, "relógio no alvo");
+        // para frente não recarrega; para trás refaz do começo
+        let seq = st.carga_seq;
+        cmd_ir_para(&mut st, 3000).unwrap();
+        assert_eq!((st.negocios_vistos, st.carga_seq), (4, seq));
+        cmd_ir_para(&mut st, 1700).unwrap();
+        assert_eq!(st.negocios_vistos, 1, "só o primeiro negócio");
+        assert_eq!(st.metricas.vwap_num, 90_000_000_000i128 * 10_000_000);
+        assert!(st.carga_seq > seq);
+        // fora da gravação: prende no início e no fim
+        assert_eq!(cmd_ir_para(&mut st, 0).unwrap(), 1000);
+        assert_eq!(st.negocios_vistos, 0);
+        assert_eq!(cmd_ir_para(&mut st, i64::MAX).unwrap(), 9000);
+        assert!(st.terminou);
+        let e = estado_json(&st);
+        assert_eq!(e["linha_tempo"]["inicio_ms"], 1000);
+        assert_eq!(e["linha_tempo"]["fim_ms"], 9000);
+        // retomar segue do alvo no ritmo escolhido
+        cmd_ir_para(&mut st, 1500).unwrap();
+        st.pausado = false;
+        st.velocidade_pct = 100;
+        let t0 = Instant::now();
+        st.ultimo_tick = t0;
+        tick(&mut st, t0 + Duration::from_millis(600));
+        assert_eq!(st.negocios_vistos, 2, "600 ms depois de 1500 chega o de 2000");
     }
 
     #[test]
