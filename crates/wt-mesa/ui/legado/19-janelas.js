@@ -27,6 +27,9 @@ const CATALOGO = {
 };
 // r65: no estilo da referência os ajustes de cada janela ficam atrás da
 // engrenagem no título; aberta ou fechada vale só nesta execução
+// parte 1: toda ferramenta passa pelo registro; as que ainda não têm
+// arquivo próprio entram pelo adaptador (a seção antiga)
+for (const p in CATALOGO) if (!WT_FERRAMENTAS[p]) registrarFerramenta(ferramentaLegada(p, CATALOGO[p][0], CATALOGO[p][1]));
 const PAINEL_COM_CFG = ["fita", "alertas", "candles", "cvd", "forca", "range", "foot", "repouso", "dom", "cotacoes"];
 const cfg_ab = {};
 const GRAFICOS = ["candles", "cvd", "forca", "volliq", "perfil", "range"];
@@ -259,7 +262,7 @@ function aplicarAparencia(redesenhar) {
   for (const k in vars) document.documentElement.style.setProperty(k, vars[k]);
   const f = $("fita"); if (f) f.classList.toggle("linha-inteira", APAR.fitaLinha);
   const set = (id, v) => { const el = $(id); if (el) { if (el.type === "checkbox") el.checked = v; else el.value = v; } };
-  set("sel-tema", APAR.tema); set("sel-abas", APAR.abas);
+  set("sel-tema", APAR.tema);
   set("cor-compra", APAR.cores.compra); set("cor-venda", APAR.cores.venda); set("cor-ultimo", APAR.cores.ultimo);
   set("chk-fita-linha", APAR.fitaLinha); set("chk-agua", APAR.agua);
   if (redesenhar) { desenharTela(); renderVisiveis(); pedirRedesenho(); }
@@ -271,7 +274,7 @@ function mudarAparencia(campo, valor) {
 }
 document.addEventListener("DOMContentLoaded", () => {
   aplicarAparencia(false);
-  for (const [id, campo] of [["sel-tema", "tema"], ["sel-abas", "abas"]])
+  for (const [id, campo] of [["sel-tema", "tema"]])
     $(id).addEventListener("change", (ev) => mudarAparencia(campo, ev.target.value));
   for (const [id, campo] of [["chk-fita-linha", "fitaLinha"], ["chk-agua", "agua"]])
     $(id).addEventListener("change", (ev) => mudarAparencia(campo, ev.target.checked));
@@ -290,41 +293,14 @@ window.addEventListener("storage", (ev) => {
 });
 function desenharTela() {
   const area = $("painel"), est = $("estacionamento"), t = telaAtual();
-  // devolve os painéis ao estacionamento antes de refazer as molduras
-  for (const p in CATALOGO) { const sec = $(CATALOGO[p][0]); if (sec && sec.parentNode !== est) est.appendChild(sec); }
+  // devolve os corpos das ferramentas ao estacionamento antes de refazer as molduras
+  for (const p in WT_FERRAMENTAS) { const sec = corpoDe(p); if (sec && sec.parentNode !== est) est.appendChild(sec); }
   area.querySelectorAll(".janela").forEach(el => el.remove());
   if (t) {
     janelasVisiveis(t).forEach(j => {
       const i = t.jan.indexOf(j);
-      const el = document.createElement("div");
-      el.className = "janela"; el.dataset.j = String(i); el.dataset.ativa = j.ativa;
-      const abas = j.abas.map(p => `<button class="jan-aba${p === j.ativa ? " ativa" : ""}" draggable="true" data-p="${p}" role="tab" title="${esc(CATALOGO[p][1])}: arraste para outra janela ou para um espaço da tela">${esc(CATALOGO[p][1])}<span class="x" data-x="${p}" title="tirar este painel da tela">×</span></button>`).join("");
-      // r62: no estilo da referência a barra mostra o nome e o ativo; as
-      // abas de visão ficam embaixo (com uma só aba, não aparece faixa)
-      const embaixo = APAR.abas === "embaixo";
-      const chip = PAINEL_SEM_ATIVO.includes(j.ativa) ? "" : `<span class="jan-ativo" title="ativo da sessão e variação desde o primeiro negócio da sessão">${chipAtivoHtml()}</span>`;
-      const mais = `<button data-a="mais" class="jan-mais" title="pôr outro painel nesta janela, como aba">+</button>`;
-      const cabeca = embaixo
-        ? `<span class="jan-tit" data-p="${j.ativa}">${esc(CATALOGO[j.ativa][1])}</span>${chip}${mais}<span class="jan-esp"></span>`
-        : `<div class="jan-abas">${abas}</div>${chip}${mais}`;
-      const rodape = embaixo && j.abas.length > 1 ? `<div class="jan-rodape" role="tablist"><div class="jan-abas">${abas}</div></div>` : "";
-      el.innerHTML = `<div class="jan-barra" title="arraste para mover; duplo clique maximiza">${cabeca}` +
-        (PAINEL_COM_CFG.includes(j.ativa) ? `<button data-a="cfg" class="cfg-bt${cfg_ab[j.ativa] ? " on" : ""}" title="propriedades desta janela: filtros e ajustes">⚙</button>` : "") +
-        (SOLTA ? `<button data-a="prender" title="prender de volta na janela principal">⇲</button></div>` :
-        `<button data-a="soltar" title="soltar em janela própria, para levar a outro monitor">⇱</button>` +
-        `<button data-a="max" title="${t.max === i ? "voltar ao tamanho" : "maximizar"}">${t.max === i ? "❐" : "□"}</button>` +
-        `<button data-a="fechar" title="fechar a janela (os painéis dela saem desta tela; dá para reabrir no menu Janela)">×</button></div>` +
-        rodape + ALCAS.map(d => `<div class="alca" data-dir="${d}"></div>`).join(""));
-      const sec = $(CATALOGO[j.ativa][0]);
-      sec.classList.add("jan-corpo");
-      sec.classList.toggle("cfg-aberta", !!cfg_ab[j.ativa]);
-      sec.classList.toggle("graf", GRAFICOS.includes(j.ativa));
-      el.insertBefore(sec, el.children[1]);
-      if (PAINEL_COM_COT.includes(j.ativa)) {
-        const fx = document.createElement("div");
-        fx.className = "faixa-cot"; fx.innerHTML = faixaCotHtml();
-        el.insertBefore(fx, sec);
-      }
+      // parte 1: a moldura de toda janela vem do molde comum (nucleo/molde.js)
+      const el = montarJanela(j, i, t);
       area.appendChild(el);
     });
   }
@@ -738,7 +714,7 @@ $("painel").addEventListener("click", (ev) => {
   if (b.dataset.a === "mais") { menu_janela === i ? fecharMenuAba() : abrirMenuAba(i, b); return; }
   if (b.dataset.a === "cfg") {
     const p = t.jan[i] && t.jan[i].ativa;
-    if (p) { cfg_ab[p] = !cfg_ab[p]; $(CATALOGO[p][0]).classList.toggle("cfg-aberta", cfg_ab[p]); b.classList.toggle("on", cfg_ab[p]); renderVisiveis(); }
+    if (p) { cfg_ab[p] = !cfg_ab[p]; corpoDe(p).classList.toggle("cfg-aberta", cfg_ab[p]); b.classList.toggle("on", cfg_ab[p]); renderVisiveis(); }
     return;
   }
   if (b.dataset.a === "max") { t.max = t.max === i ? null : i; mudouTela(); return; }

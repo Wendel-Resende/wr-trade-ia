@@ -7,7 +7,7 @@ const PALETAS = {
   referencia: { grade: "#444444", eixo: "#a6a6a6", agua: "#ffffff", nome: "escuro" },
   classico:   { grade: "#1d2733", eixo: "#7a8699", agua: "#d7e0ea", nome: "clássico" },
 };
-const aparenciaPadrao = () => ({ versao: 2, tema: "wr", cores: Object.assign({}, CORES_PADRAO), abas: "embaixo", fitaLinha: true, agua: true });
+const aparenciaPadrao = () => ({ versao: 2, tema: "wr", cores: Object.assign({}, CORES_PADRAO), fitaLinha: true, agua: true });
 function limparAparencia(v) {
   const o = v && typeof v === "object" ? v : {}, p = aparenciaPadrao();
   // formato antigo: cores era o nome de um par pronto
@@ -18,7 +18,6 @@ function limparAparencia(v) {
     versao: 2,
     tema: Object.hasOwn(PALETAS, o.tema) ? o.tema : p.tema,
     cores,
-    abas: ["embaixo", "emcima"].includes(o.abas) ? o.abas : p.abas,
     fitaLinha: typeof o.fitaLinha === "boolean" ? o.fitaLinha : p.fitaLinha,
     agua: typeof o.agua === "boolean" ? o.agua : p.agua,
   };
