@@ -62,7 +62,7 @@ impl HistoricoCalor {
     /// Chamar depois de cada atualização de livro aplicada, com a recepção
     /// da linha. Amostra no máximo uma vez por `AMOSTRA_MS`.
     pub fn registrar(&mut self, livro: &Livro, recep_ms: i64) {
-        if !matches!(livro.estado(), EstadoLivro::Valido) {
+        if !livro.utilizavel() {
             return;
         }
         let slot = recep_ms.div_euclid(AMOSTRA_MS);

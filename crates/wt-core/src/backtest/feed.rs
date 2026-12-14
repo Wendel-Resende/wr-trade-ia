@@ -84,7 +84,7 @@ impl ReplayFeed {
 
     fn book_event(&mut self, ts: i64) -> Vec<SimEvent> {
         match self.sessao.livro.estado() {
-            EstadoLivro::Valido => {
+            EstadoLivro::Valido if !self.sessao.livro.cruzado() => {
                 self.was_valid = true;
                 let (b, a) = self.sessao.livro.profundidade(self.depth);
                 let conv = |l: Vec<(i64, u64)>| -> Vec<Level> {
@@ -94,7 +94,8 @@ impl ReplayFeed {
             }
             other if self.was_valid => {
                 self.was_valid = false;
-                vec![SimEvent::BookInvalid { ts, reason: other.nome().to_string() }]
+                let reason = if self.sessao.livro.cruzado() { "cruzado" } else { other.nome() };
+                vec![SimEvent::BookInvalid { ts, reason: reason.to_string() }]
             }
             _ => Vec::new(),
         }
