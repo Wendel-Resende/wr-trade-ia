@@ -23,11 +23,13 @@ spec.loader.exec_module(chk)
 
 
 def gerar_zip(pasta: Path, n=40_000, semente=3, qtd_extra=None, pular_id=None,
-              qtd_valor=50 * 100_000_000) -> Path:
+              qtd_valor=50 * 100_000_000, pausas=False) -> Path:
     random.seed(semente)
     linhas, tid, t, preco = [], 5_000_000, 1_765_497_600_000_000, 9_000_000
     while len(linhas) < n:
         t += random.choice([0, 0, 1000, 20_000, 200_000, 900_000])
+        if pausas and random.random() < 0.004:
+            t += random.choice([6_000_000, 70_000_000, 400_000_000])  # fita parada
         vende = random.random() < 0.5
         for k in range(1 if random.random() < 0.8 else random.randint(2, 6)):
             tid += 1
@@ -117,6 +119,20 @@ def main() -> int:
         caso("tendência adulterada: FAIL", rc == 1 and any(
             d["item"] == "tendencia" for d in rel["divergencias"]))
 
+        def limiar_trocado(rajadas, quadros):
+            quadros[-1]["janelas"][1]["limiar_pontuacao"] += 1
+        rc, rel = rodar(z, tmp / "a6", limiar_trocado)
+        caso("limiar relativo adulterado: FAIL", rc == 1 and any(
+            d["item"] == "janela.referencia" for d in rel["divergencias"]))
+
+        (tmp / "p").mkdir()
+        zp = gerar_zip(tmp / "p", semente=11, pausas=True)
+        rc, rel = rodar(zp, tmp / "p-out")
+        caso("fita com pausas: referência e motivos batem com o núcleo",
+             rc == 0 and rel["veredito"] == "PASS"
+             and rel["indefinido_por_motivo"].get("parado", 0) > 0, (rel["veredito"],
+             rel["divergencias"][:2], rel["indefinido_por_motivo"]))
+
         (tmp / "q").mkdir()
         z2 = gerar_zip(tmp / "q", qtd_extra=25_000)
         rc, rel = rodar(z2, tmp / "q-out")
@@ -132,9 +148,16 @@ def main() -> int:
                     if v["trend_min_score"] == regra["trend_min_score"]
                     and v["trend_move_ticks"] == regra["trend_move_ticks"])
         n_q = rel["quadros"]
-        caso("varredura no limiar atual bate com a contagem dos estados",
-             all(abs(base["pct"].get(e, 0) - round(100 * c / n_q, 1)) < 0.05
-                 for e, c in rel["estados_contagem"].items()), base)
+        cont = rel["estados_contagem"]
+        ind = rel["indefinido_por_motivo"]
+        caso("indefinido não depende do limiar e vem separado por motivo",
+             sum(ind.values()) == cont.get("indefinido", 0)
+             and abs(base["pct"].get("indefinido", 0) - round(100 * cont.get("indefinido", 0) / n_q, 1)) < 0.05,
+             (ind, base))
+        lat_rel = round(100 * cont.get("lateral", 0) / n_q, 1)
+        caso("pontuação relativa ao dia tira o excesso de lateral da pontuação fixa",
+             regra["trend_ref_pct"] == 50 and rel["limiar_relativo_longa"]["n"] == n_q
+             and lat_rel < base["pct"].get("lateral", 0), (lat_rel, base["pct"]))
 
         (tmp / "q2").mkdir()
         z2 = gerar_zip(tmp / "q2", qtd_extra=25_000, qtd_valor=21_000_001 * 100_000_000)

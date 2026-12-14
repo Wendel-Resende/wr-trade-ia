@@ -540,6 +540,10 @@ impl LeituraSessao {
                     .map(|j| json!({
                         "duracao_s": j.duration_ms / 1000,
                         "pontuacao": j.pontuacao,
+                        "limiar_pontuacao": j.limiar_pontuacao,
+                        "limiar_relativo": j.amostras_referencia
+                            >= leitura.params.trend_ref_min_samples
+                            && leitura.params.trend_ref_pct > 0,
                         "estado": estado_txt(j.estado),
                         "motivo": j.motivo.map(motivo_txt),
                         "fluxo": leitura_txt(j.reading),

@@ -37,12 +37,53 @@ Inteiro, truncado em direção a zero, entre −100 e 100. Absorção de compra 
 | estado | condição |
 |---|---|
 | indefinido | o motor suspendeu a janela (aquecendo, parado, esparso, pouca cobertura) ou há menos de `min_bursts` rajadas fechadas; o motivo vem junto |
-| lateral | módulo da pontuação abaixo de `trend_min_score` |
+| lateral | módulo da pontuação abaixo do limiar da janela: relativo ao dia (veja abaixo) ou `trend_min_score` enquanto o dia aquece |
 | alta / baixa | pontuação e deslocamento do preço na janela, de pelo menos `trend_move_ticks`, no mesmo sentido |
 | compra_sem_avanco / venda_sem_avanco | pontuação sem deslocamento mínimo |
 | compra_contra_queda / venda_contra_alta | pontuação contra o deslocamento (divergência) |
 
 A tendência é o estado da janela longa; `confirmada` quando a curta dá a mesma alta ou baixa. Cada janela também diz se o saldo está `intensificando` (maior em módulo que o da janela anterior e com o mesmo sinal).
+
+## Pontuação relativa ao dia (r40)
+
+Com pontuação fixa 20, a parte de `lateral` mudou demais de um dia para outro
+nos quatro dias conferidos no PC (14/11 69,8%, 26/11 54,3%, 05/12 93,7%,
+12/12 45,6%). A pontuação mede o desequilíbrio do volume, e o desequilíbrio
+típico muda com o dia. Agora o limiar de lateral é **relativo ao próprio
+dia**:
+
+- A cada marca de 60 s no relógio dos negócios (múltiplos de 60 s), antes do
+  primeiro negócio que passa da marca, o leitor calcula a pontuação de cada
+  janela (60 s e 300 s) só com o que já foi aceito e guarda o módulo, se a
+  janela não estiver indefinida. Marca com a fita parada (mais de 5 s sem
+  negócio) não vira amostra.
+- O limiar de cada janela é o percentil `trend_ref_pct` (50, a mediana) das
+  últimas `trend_ref_samples` (240, quatro horas) amostras dela, com piso
+  `trend_ref_floor` (5).
+- Antes de `trend_ref_min_samples` (30, meia hora de fita) vale o fixo
+  `trend_min_score` (20). A tela mostra “pontuação / limiar” e escreve
+  “fixo” enquanto isso.
+- A amostragem só depende da fita, não de quantas vezes a tela pede leitura:
+  replay e ao vivo dão o mesmo limiar (teste no Rust e na conferência).
+- `trend_ref_pct: 0` desliga e volta ao comportamento antigo.
+
+Com a mediana, por construção cerca de metade dos quadros válidos fica em
+lateral em qualquer dia. É uma escolha de escala, não de resultado: nada aqui
+foi escolhido pelo que o preço fez depois.
+
+A conferência (`binance_agressao_check.py`) refaz a amostragem em Python, sem
+o Rust, incluindo a janela do motor de fluxo em cada marca, e compara
+`limiar_pontuacao` e `amostras_referencia` quadro a quadro. O relatório traz
+também a parte de **indefinido por motivo** (aquecendo, parado, esparso,
+pouca cobertura, poucas rajadas). O indefinido que ficou fixo por dia nos
+testes do PC (3,5%, 21,8%, 0,3%, 24,9%) não depende dos limiares da
+tendência: vem das regras do motor de fluxo (janela sem negócio por mais de
+5 s fica esparsa ou parada) e de `min_bursts`; o relatório agora diz qual.
+
+**Ordem dos tipos de agressão nos quatro dias** (a favor em 60 s,
+compra/venda): iniciativa 58 a 64%, varredura 50 a 59%, comum 50 a 55%,
+absorvida 40 a 44%. A ordem se manteve em todos. Descrição da amostra, não
+previsão.
 
 ## Parâmetros
 
