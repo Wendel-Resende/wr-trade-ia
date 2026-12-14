@@ -75,3 +75,19 @@ do zero. Os limites ficam.
 
 O estado vai em `ordens_sim` de `mesa_estado`. Não há comando de aprovação no
 MCP: a IA local não aprova ordem, nem simulada.
+
+## Atalhos de teclado (r44)
+
+Na boleta do Super DOM, a caixa **atalhos C/V/Z/Esc** liga os atalhos
+(desligados por padrão). Com o Super DOM na tela e fora de um campo de
+texto:
+
+| Tecla | Ação |
+|---|---|
+| C | propõe compra a mercado com a quantidade da boleta |
+| V | propõe venda a mercado |
+| Z | propõe zerar a posição |
+| Esc | cancela todas as ordens abertas no simulador |
+
+Os atalhos só **propõem**: a aprovação continua sendo o clique em aprovar.
+Ctrl, Alt e tecla presa não disparam nada. Tudo continua só no simulador.
