@@ -73,6 +73,21 @@ Cursor ou cliente próprio:
   entre repetições; o que faltar fica no padrão da mesa). Cada alerta tem a hora
   em que a rajada resolveu, nunca antes. Alerta é leitura do que já aconteceu,
   não sinal de entrada.
+- `flow.indicators` — indicadores de fluxo de uma sessão gravada (r57): Força de
+  Agressão por vela (compradores, vendedores e delta), saldo acumulado e médias
+  móveis. Argumentos: `session`, `period_ms` (1000 a 86400000, padrão 60000),
+  `volume_type` (`quantidade`, `financeiro` ou `negocios`), `reset`
+  (`automatico`, `diario`, `anual` ou `total`), `average` (`{type, n}` com
+  `aritmetica`, `exponencial`, `wilder` ou `ponderada` e n de 2 a 500),
+  `timezone_offset_ms` (padrão: o do mercado, B3 −3 h e Binance UTC),
+  `until_ms`/`until_line` e `max_candles` (padrão 100, máximo 2000). Mesmo
+  cálculo que a mesa mostra (`wt_core::indicadores_fluxo`); agressor
+  desconhecido fica fora do saldo.
+- `desk.snapshot` — o que está na tela do operador nessa sessão (r57): níveis e
+  desenhos do gráfico, Fibonacci, Calculadora Pivot, regras de coloração,
+  alertas de preço disparados e as opções da Força de Agressão. A mesa grava
+  `<sessão>/agente-mesa.json` quando algo muda; o MCP só lê. Sem o arquivo, a
+  resposta pede para abrir a sessão na mesa. Não é ordem nem sinal.
 
 **Operação governada** (o trilho de segurança é fixo):
 - `killswitch.get` — só leitura. Liberar e acionar o kill switch é na tela da WR

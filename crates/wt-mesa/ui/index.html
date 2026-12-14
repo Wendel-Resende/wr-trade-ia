@@ -167,6 +167,16 @@
                    padding: 10px 14px; border-radius: 6px; max-width: 460px; font-size: 12px; }
   #ajuda-atalhos td { padding: 2px 8px; }
   #ajuda-atalhos kbd { border: 1px solid #7a8699; border-radius: 3px; padding: 0 4px; }
+  .ctl-fluxo { font-size: 12px; margin-bottom: 4px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .ctl-fluxo input[type=number] { width: 56px; }
+  #sec-pivot .pv-ent { display: grid; grid-template-columns: repeat(4, auto); gap: 4px 8px; font-size: 12px; align-items: center; }
+  #sec-pivot .pv-ent input { width: 110px; }
+  #sec-pivot table { margin-top: 6px; }
+  #sec-pivot td.r { color: #f85149; } #sec-pivot td.s { color: #3fb950; } #sec-pivot td.pp { color: #e5c07b; }
+  #sec-coloracao .cl-regra { display: flex; gap: 6px; align-items: center; font-size: 12px; margin: 3px 0; }
+  #sec-coloracao .cl-regra input[type=number] { width: 80px; }
+  #sec-coloracao .cl-regra input[type=color] { width: 34px; height: 20px; padding: 0; border: 0; background: none; }
+  ul.alertas-preco li { color: #d29922; }
   #sec-range .ctl-range { font-size: 12px; margin-bottom: 4px; }
   #sec-range .ctl-range input[type=number] { width: 70px; }
   details.menu { position: relative; }
@@ -346,8 +356,16 @@
     </div>
   </details>
   <details class="menu mn" id="mn-ferramentas">
-    <summary title="indicadores do gráfico, Fibonacci e aviso sonoro dos alertas">Ferramentas</summary>
+    <summary title="Força de Agressão, Calculadora Pivot, coloração, indicadores do gráfico, Fibonacci e aviso sonoro dos alertas">Ferramentas</summary>
     <div class="layout-menu">
+      <div class="mn-tit">abrir na tela</div>
+      <div class="mn-linha">
+        <button data-mostrar="forca" title="compradores, vendedores e saldo por vela, com média">Força de Agressão</button>
+        <button data-mostrar="cvd" title="saldo de agressão acumulado com tipo de volume e quando zera">Saldo acumulado</button>
+        <button data-mostrar="pivot" title="suportes e resistências a partir de máxima, mínima e fechamento">Calculadora Pivot</button>
+        <button data-mostrar="coloracao" title="pinta os candles por regra">Regras de coloração</button>
+        <button data-mostrar="alertas" title="alertas de fluxo e de preço">Alertas</button>
+      </div>
   <details id="det-fibo" class="menu sub">
     <summary class="sub" title="níveis do Fibonacci de preço e da projeção">Fibonacci</summary>
     <div class="layout-menu fibo-cfg">
@@ -503,6 +521,8 @@
         <option value="60000">60 s</option></select></label>
     </div>
     <ul class="alertas" id="alertas-lista"><li class="nd">sem alertas ainda</li></ul>
+    <h2>alertas de preço (níveis marcados no gráfico) <label style="font-weight:normal"><input type="checkbox" id="chk-alerta-preco" checked> avisar</label></h2>
+    <ul class="alertas alertas-preco" id="alertas-preco"><li class="nd">marque um nível no gráfico (ferramenta ─ ou + nível) para ser avisado quando o preço passar por ele</li></ul>
     <div class="ag-nota" id="alertas-nota">Mesmo tipo e lado não repetem dentro do intervalo. A tendência descreve os últimos 300 s; no teste de 12/12 o preço andou contra ela na maior parte das vezes.</div>
   </section>
   <section id="sec-velas">
@@ -590,8 +610,60 @@
       <div class="chart" id="ch-volliq"></div>
     </section>
     <section id="sec-cvd">
-      <h2 id="h2-cvd">saldo de agressão acumulado da sessão (delta cumulativo) no fim de cada vela; desconhecido fora</h2>
+      <h2 id="h2-cvd">saldo de agressão acumulado (delta cumulativo) no fim de cada vela; desconhecido fora</h2>
+      <div class="ctl-fluxo">
+        <label>tipo de volume <select data-fluxo="tipo"><option value="quantidade">quantidade</option><option value="financeiro">financeiro</option><option value="negocios">negócios</option></select></label>
+        <label>zerar <select data-fluxo="acumulo">
+          <option value="automatico">automático (por dia em velas menores que 1 dia)</option>
+          <option value="diario">todo dia</option><option value="anual">todo ano</option>
+          <option value="total">nunca</option></select></label>
+      </div>
       <div class="chart" id="ch-cvd"></div>
+    </section>
+    <section id="sec-forca">
+      <h2 id="h2-forca">Força de Agressão: compradores acima, vendedores abaixo e saldo de cada vela; desconhecido fora</h2>
+      <div class="ctl-fluxo">
+        <label>tipo de volume <select data-fluxo="tipo"><option value="quantidade">quantidade</option><option value="financeiro">financeiro</option><option value="negocios">negócios</option></select></label>
+        <label>média <select data-fluxo="media">
+          <option value="nenhuma">nenhuma</option><option value="aritmetica">aritmética</option>
+          <option value="exponencial">exponencial</option><option value="wilder">Welles Wilder</option>
+          <option value="ponderada">ponderada</option></select></label>
+        <label><input type="number" data-fluxo="periodos" min="2" max="500" step="1" value="9"> períodos</label>
+        <label><input type="checkbox" id="chk-forca-saldo" checked> linha do saldo</label>
+      </div>
+      <div class="chart" id="ch-forca"></div>
+      <div class="ag-nota" id="forca-nota">Descreve o fluxo já negociado em cada vela. O tipo de volume vale também para o saldo acumulado. Não é previsão.</div>
+    </section>
+    <section id="sec-pivot">
+      <h2>Calculadora Pivot: suportes e resistências a partir de um pregão (máxima, mínima, fechamento)</h2>
+      <div class="pv-ent">
+        <label>abertura</label><input id="inp-pv-o" type="text" inputmode="decimal">
+        <label>máxima</label><input id="inp-pv-h" type="text" inputmode="decimal">
+        <label>mínima</label><input id="inp-pv-l" type="text" inputmode="decimal">
+        <label>fechamento</label><input id="inp-pv-c" type="text" inputmode="decimal">
+      </div>
+      <div class="ctl-fluxo">
+        <label>fórmula <select id="sel-pv-formula">
+          <option value="3">(máx + mín + fech) / 3</option>
+          <option value="4">(abe + máx + mín + fech) / 4</option></select></label>
+        <button id="btn-pv-sessao" title="preenche com a abertura, máxima, mínima e o último preço do que a mesa já processou">usar a sessão até agora</button>
+        <button id="btn-pv-calc">calcular</button>
+        <label><input type="checkbox" id="chk-pv-grafico"> mostrar no gráfico</label>
+      </div>
+      <table id="pv-tab"><tbody><tr><td class="nd">preencha os preços e calcule</td></tr></tbody></table>
+      <div class="ag-nota" id="pv-nota">Níveis de referência calculados de preços passados. Não são previsão nem sinal.</div>
+    </section>
+    <section id="sec-coloracao">
+      <h2>regras de coloração dos candles</h2>
+      <div class="ctl-fluxo">
+        <label>colorir por <select id="sel-cl-modo">
+          <option value="alta">alta e baixa (fechamento contra abertura)</option>
+          <option value="saldo">saldo de agressão da vela</option>
+          <option value="regras">regras abaixo</option></select></label>
+        <button id="btn-cl-mais">+ regra</button>
+      </div>
+      <div id="cl-regras"></div>
+      <div class="ag-nota">As regras valem na ordem da lista: a primeira que bater pinta a vela; se nenhuma bater, fica alta e baixa. Saldo e percentuais usam o tipo de volume da Força de Agressão.</div>
     </section>
     <section id="sec-range">
       <h2 id="h2-range">candles de range: cada vela fecha quando o preço anda N passos, não pelo relógio</h2>
@@ -733,6 +805,7 @@ function aplicarAtivo(a) {
   ATIVO = a;
   if (trocou && typeof carregarNiveis === "function" && typeof localStorage !== "undefined") carregarNiveis();
   if (trocou && typeof carregarDesenhos === "function" && typeof localStorage !== "undefined") carregarDesenhos();
+  if (trocou && typeof lerPivot === "function" && typeof localStorage !== "undefined") { ALERTAS_PRECO = []; lerPivot(); }
   // filtro da fita em quantidade da base: o núcleo zera ao trocar de ativo
   if (trocou && document.getElementById) {
     for (const id of ["inp-fita-min", "inp-fita-realce"]) {
@@ -1527,6 +1600,7 @@ function renderGraficos(e) {
   seguro(renderVolLiq, "ch-volliq");
   seguro(renderPerfil, "ch-perfil");
   seguro(renderCvd, "ch-cvd");
+  seguro(renderForca, "ch-forca");
   try { renderRange(e.range); } catch (err) { vazio($("ch-range"), "erro ao desenhar: " + err); }
 }
 
@@ -1755,7 +1829,9 @@ function notarNiveis(e) {
   const sessao = e.carga_seq ?? null;
   if (sessao !== nivelSessao) { nivelSessao = sessao; nivelUltimo = null; }
   const cruz = niveisCruzados(nivelUltimo, agora);
+  const antes = nivelUltimo;
   nivelUltimo = agora;
+  if (typeof registrarAlertasPreco === "function") registrarAlertasPreco(cruz, antes, agora, e.relogio_ms || 0);
   if (cruz.length) {
     const el = document.getElementById("niveis-nota");
     if (el) el.textContent = `preço passou por ${cruz.map(px).join(", ")} às ${fmtH(e.relogio_ms || 0)} (aviso da tela, não é sinal)`;
@@ -2242,10 +2318,12 @@ function renderCandles(m, tr) {
   let plot = `<clipPath id='clip-c'><rect x='${PL}' y='${PT - 6}' ` +
     `width='${W - PL - PR}' height='${H - PT - PB + 6}'/></clipPath><g clip-path='url(#clip-c)'>`;
   if (calor_on) plot += calorSvg(m.mapa_calor, X, Y, t0, t1); // por baixo de tudo
-  for (const v of vel) {
+  const cores = coresDasVelas(vel); // r57: regras de coloração
+  for (let i = 0; i < vel.length; i++) {
+    const v = vel[i];
     if (tr && !interseca(v, tr, per)) continue; // critério único de interseção
     const x = X(v.ini_ms + per / 2);
-    const cor = v.c_micros >= v.o_micros ? "#2ecc71" : "#e74c3c";
+    const cor = cores[i];
     s += `<line x1='${x.toFixed(1)}' y1='${Y(v.h_micros).toFixed(1)}' x2='${x.toFixed(1)}' y2='${Y(v.l_micros).toFixed(1)}' stroke='${cor}'/>`;
     const yO = Y(v.o_micros), yC = Y(v.c_micros);
     const top = Math.min(yO, yC), hgt = Math.max(1, Math.abs(yO - yC));
@@ -2265,6 +2343,7 @@ function renderCandles(m, tr) {
   }
   plot += btExecSvg(X, Y, t0, t1);
   plot += niveisSvg(PL, W - PR, Y, lo, hi);
+  plot += pivotSvg(PL, W - PR, Y, lo, hi);
   plot += desenhosSvg(X, Y, t1, vel, per, H);
   const chkSim = typeof document !== "undefined" && document.getElementById ? document.getElementById("chk-sim-grafico") : null;
   if (!chkSim || chkSim.checked) plot += simGraficoSvg(sim_grafico, X, Y, t0, t1, lo, hi, PL, W - PR);
@@ -2279,13 +2358,75 @@ function renderCandles(m, tr) {
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles de ${per / 1000} s e VWAP cumulativo'>${s}</svg>`;
 }
 
-// ---- r50: saldo de agressão acumulado da sessão (delta cumulativo), na
-// mesma escala de tempo dos candles. Cada ponto é o acumulado no fim da
-// vela, contado desde o início da sessão (não da janela). Descreve o que
+// ---- r57: Força de Agressão e saldo acumulado. Os números vêm prontos
+// do motor (wt_core::indicadores_fluxo, o mesmo do MCP flow.indicators):
+// por vela, compradores (c), vendedores (v), acumulado (acum) e médias
+// (mc, mv, ms) no tipo de volume escolhido. A tela só desenha.
+let FLUXO_OP = { tipo: "quantidade", acumulo: "automatico", acumulo_efetivo: "diario", media_tipo: null, media_n: null };
+const NOME_ACUMULO = { automatico: "automático", diario: "zera todo dia", anual: "zera todo ano", total: "nunca zera" };
+const NOME_MEDIA = { aritmetica: "aritmética", exponencial: "exponencial", wilder: "Welles Wilder", ponderada: "ponderada" };
+// valor de fluxo no tipo de volume em uso, para eixo e textos
+function fmtFluxo(q, tipo, sinal) {
+  const t = tipo || FLUXO_OP.tipo;
+  const sg = sinal && q > 0 ? "+" : "";
+  if (t === "negocios") return sg + Math.round(q).toLocaleString("pt-BR");
+  if (t === "financeiro") {
+    const r = q / 1e6, a = Math.abs(r);
+    const txt = a >= 1e9 ? (r / 1e9).toFixed(2) + " bi" : a >= 1e6 ? (r / 1e6).toFixed(2) + " mi" :
+                a >= 1e3 ? (r / 1e3).toFixed(1) + " mil" : r.toFixed(2);
+    return sg + txt.replace(".", ",");
+  }
+  return sg + (q / 1e8).toFixed(4);
+}
+function unidadeFluxo(tipo) {
+  const t = tipo || FLUXO_OP.tipo;
+  return t === "negocios" ? "negócios" : t === "financeiro" ? ATIVO.cotacao : ATIVO.base;
+}
+// lados da vela no tipo em uso; sem o bloco do motor (estado antigo), cai
+// na quantidade
+function ladosVela(v) {
+  if (v.fluxo && Number.isFinite(v.fluxo.c)) return [v.fluxo.c, v.fluxo.v];
+  return [v.vol_buy_sats || 0, v.vol_sell_sats || 0];
+}
+function acumVela(v) {
+  return v.fluxo && Number.isFinite(v.fluxo.acum) ? v.fluxo.acum : v.saldo_acum_sats;
+}
+// espelha as opções do motor nos controles (fonte de verdade é o motor)
+function aplicarFluxoOp(op) {
+  if (!op) return;
+  FLUXO_OP = op;
+  document.querySelectorAll("[data-fluxo]").forEach(el => {
+    if (document.activeElement === el) return;
+    const k = el.dataset.fluxo;
+    if (k === "tipo") el.value = op.tipo;
+    else if (k === "acumulo") el.value = op.acumulo;
+    else if (k === "media") el.value = op.media_tipo || "nenhuma";
+    else if (k === "periodos" && op.media_n) el.value = String(op.media_n);
+  });
+}
+async function enviarFluxo(ev) {
+  const el = ev && ev.target;
+  const pega = (k) => {
+    if (el && el.dataset.fluxo === k) return el.value;
+    const outro = document.querySelector(`[data-fluxo="${k}"]`);
+    return outro ? outro.value : "";
+  };
+  let periodos = Math.round(Number(pega("periodos")));
+  if (!Number.isFinite(periodos) || periodos < 2) periodos = 9;
+  periodos = Math.min(periodos, 500);
+  const args = { tipo: pega("tipo"), acumulo: pega("acumulo") || FLUXO_OP.acumulo,
+                 media: pega("media") || "nenhuma", periodos };
+  try { await invoke("mesa_set_fluxo", args); } catch (err) { $("forca-nota").textContent = "não aplicou: " + err; }
+  await atualizar();
+}
+document.querySelectorAll("[data-fluxo]").forEach(el => el.addEventListener("change", enviarFluxo));
+
+// Saldo acumulado no fim de cada vela, pelas opções da tela. Descreve o que
 // já aconteceu; não é previsão.
 function renderCvd(m, tr) {
   const box = $("ch-cvd");
-  const vel = (m.velas || []).filter(v => Number.isFinite(v.saldo_acum_sats));
+  aplicarFluxoOp(m.fluxo_op);
+  const vel = (m.velas || []).filter(v => Number.isFinite(acumVela(v)));
   if (!vel.length) return vazio(box, "sem velas processadas ainda");
   const per = m.periodo_ms || 1000;
   const [W, H] = dimGrafico(box, 1000, 190);
@@ -2295,14 +2436,13 @@ function renderCvd(m, tr) {
   const vis = vel.filter(v => !tr || interseca(v, tr, per));
   if (!vis.length) return vazio(box, "sem velas no trecho exibido");
   let lo = 0, hi = 0;
-  for (const v of vis) { lo = Math.min(lo, v.saldo_acum_sats); hi = Math.max(hi, v.saldo_acum_sats); }
+  for (const v of vis) { const a = acumVela(v); lo = Math.min(lo, a); hi = Math.max(hi, a); }
   if (hi === lo) hi = lo + 1;
   const pad = (hi - lo) * 0.08;
   lo -= pad; hi += pad;
   const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
   const Y = (q) => PT + (hi - q) / (hi - lo) * (H - PT - PB);
-  const base = ATIVO.base || "BTC";
-  const fmtQ = (q) => (q > 0 ? "+" : "") + (q / 1e8).toFixed(4);
+  const fmtQ = (q) => fmtFluxo(q, null, true);
   let s = `<clipPath id='clip-cvd'><rect x='${PL}' y='${PT - 4}' width='${W - PL - PR}' height='${H - PT - PB + 4}'/></clipPath>`;
   for (const q of [hi - pad, 0, lo + pad]) {
     s += `<line x1='${PL}' y1='${Y(q).toFixed(1)}' x2='${W - PR}' y2='${Y(q).toFixed(1)}' stroke='${q === 0 ? "#7a8699" : "#1d2733"}'` +
@@ -2315,19 +2455,299 @@ function renderCvd(m, tr) {
   for (const v of vis) {
     const xf = X(v.ini_ms + per).toFixed(1);
     const xi = X(v.ini_ms).toFixed(1);
-    const y = Y(v.saldo_acum_sats).toFixed(1);
+    const y = Y(acumVela(v)).toFixed(1);
     if (ant != null) pts += ` ${xi},${ant}`;
     pts += ` ${xi},${y} ${xf},${y}`;
     ant = y;
   }
   s += `<g clip-path='url(#clip-cvd)'><polyline points='${pts.trim()}' fill='none' stroke='#d7e0ea' stroke-width='1.4'/></g>`;
-  const ult = vis[vis.length - 1];
-  const cor = ult.saldo_acum_sats > 0 ? "#2ecc71" : ult.saldo_acum_sats < 0 ? "#e74c3c" : "#7a8699";
+  const ult = vis[vis.length - 1], ua = acumVela(ult);
+  const cor = ua > 0 ? "#2ecc71" : ua < 0 ? "#e74c3c" : "#7a8699";
+  const zera = FLUXO_OP.acumulo === "automatico"
+    ? `automático: ${NOME_ACUMULO[FLUXO_OP.acumulo_efetivo] || ""}` : NOME_ACUMULO[FLUXO_OP.acumulo] || "";
   s += `<text x='${PL}' y='${PT - 4}' fill='#7a8699' font-size='11'>acumulado no fim da última vela exibida: ` +
-       `<tspan fill='${cor}'>${fmtQ(ult.saldo_acum_sats)} ${esc(base)}</tspan>` +
-       (ult.parcial ? " (vela em formação)" : "") + ` · tracejado = zero</text>`;
-  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='saldo de agressão acumulado da sessão'>${s}</svg>`;
+       `<tspan fill='${cor}'>${fmtQ(ua)} ${esc(unidadeFluxo())}</tspan>` +
+       (ult.parcial ? " (vela em formação)" : "") + ` · ${esc(zera)} · tracejado = zero</text>`;
+  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='saldo de agressão acumulado'>${s}</svg>`;
 }
+
+// Força de Agressão: barras de compradores para cima e de vendedores para
+// baixo em cada vela, linha do saldo (compradores − vendedores) e médias.
+function renderForca(m, tr) {
+  const box = $("ch-forca");
+  aplicarFluxoOp(m.fluxo_op);
+  const vel = m.velas || [];
+  if (!vel.length) return vazio(box, "sem velas processadas ainda");
+  const per = m.periodo_ms || 1000;
+  const [W, H] = dimGrafico(box, 1000, 220);
+  const PL = 74, PR = 12, PT = 18, PB = 24;
+  const t0 = tr ? tr[0] : vel[0].ini_ms;
+  const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
+  const vis = vel.filter(v => !tr || interseca(v, tr, per));
+  if (!vis.length) return vazio(box, "sem velas no trecho exibido");
+  let mx = 1;
+  for (const v of vis) {
+    const [c, d] = ladosVela(v);
+    mx = Math.max(mx, c, d);
+    const f = v.fluxo || {};
+    for (const k of ["mc", "mv", "ms"]) if (Number.isFinite(f[k])) mx = Math.max(mx, Math.abs(f[k]));
+  }
+  mx *= 1.08;
+  const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
+  const Y = (q) => PT + (mx - q) / (2 * mx) * (H - PT - PB);
+  const fmtQ = (q) => fmtFluxo(q, null, true);
+  let s = `<clipPath id='clip-fa'><rect x='${PL}' y='${PT - 4}' width='${W - PL - PR}' height='${H - PT - PB + 4}'/></clipPath>`;
+  for (const q of [mx / 1.08, 0, -mx / 1.08]) {
+    s += `<line x1='${PL}' y1='${Y(q).toFixed(1)}' x2='${W - PR}' y2='${Y(q).toFixed(1)}' stroke='${q === 0 ? "#7a8699" : "#1d2733"}'/>`;
+    s += `<text x='${PL - 6}' y='${(Y(q) + 4).toFixed(1)}' fill='#7a8699' font-size='11' text-anchor='end'>${fmtQ(q)}</text>`;
+  }
+  const bw = Math.max(1, per / (t1 - t0) * (W - PL - PR) * 0.7);
+  let g = "";
+  const linhas = { s: [], mc: [], mv: [], ms: [] };
+  for (const v of vis) {
+    const [c, d] = ladosVela(v);
+    const xc = X(v.ini_ms + per / 2), x0 = (xc - bw / 2).toFixed(1), y0 = Y(0);
+    if (c > 0) g += `<rect x='${x0}' y='${Y(c).toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(0.5, y0 - Y(c)).toFixed(1)}' fill='#2ecc71' fill-opacity='0.75'/>`;
+    if (d > 0) g += `<rect x='${x0}' y='${y0.toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(0.5, Y(-d) - y0).toFixed(1)}' fill='#e74c3c' fill-opacity='0.75'/>`;
+    linhas.s.push(`${xc.toFixed(1)},${Y(c - d).toFixed(1)}`);
+    const f = v.fluxo || {};
+    if (Number.isFinite(f.mc)) linhas.mc.push(`${xc.toFixed(1)},${Y(f.mc).toFixed(1)}`);
+    if (Number.isFinite(f.mv)) linhas.mv.push(`${xc.toFixed(1)},${Y(-f.mv).toFixed(1)}`);
+    if (Number.isFinite(f.ms)) linhas.ms.push(`${xc.toFixed(1)},${Y(f.ms).toFixed(1)}`);
+  }
+  const lin = (pts, cor, larg, tr2) => pts.length > 1
+    ? `<polyline points='${pts.join(" ")}' fill='none' stroke='${cor}' stroke-width='${larg}'${tr2 ? ` stroke-dasharray='${tr2}'` : ""}/>` : "";
+  if ($("chk-forca-saldo").checked) g += lin(linhas.s, "#d7e0ea", 1.4);
+  g += lin(linhas.mc, "#7ee2a8", 1.2, "5 3") + lin(linhas.mv, "#ff9b8f", 1.2, "5 3") + lin(linhas.ms, "#e5c07b", 1.4, "5 3");
+  s += `<g clip-path='url(#clip-fa)'>${g}</g>`;
+  const ult = vis[vis.length - 1];
+  const [uc, ud] = ladosVela(ult);
+  const media = FLUXO_OP.media_tipo ? ` · média ${esc(NOME_MEDIA[FLUXO_OP.media_tipo] || FLUXO_OP.media_tipo)} de ${FLUXO_OP.media_n} (tracejado)` : "";
+  s += `<text x='${PL}' y='${PT - 6}' fill='#7a8699' font-size='11'>última vela: compradores <tspan fill='#2ecc71'>${fmtFluxo(uc)}</tspan>` +
+       ` · vendedores <tspan fill='#e74c3c'>${fmtFluxo(ud)}</tspan> · saldo ${fmtQ(uc - ud)} ${esc(unidadeFluxo())}` +
+       (ult.parcial ? " (em formação)" : "") + media + `</text>`;
+  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='Força de Agressão'>${s}</svg>`;
+}
+
+// ---- r57: regras de coloração dos candles. Só a cor na tela; guardado
+// no armazenamento local. Saldo e percentuais no tipo de volume em uso.
+const COR_ALTA = "#2ecc71", COR_BAIXA = "#e74c3c";
+const CAMPOS_COR = {
+  saldo: "saldo da vela (compradores − vendedores)",
+  compra_pct: "% de compradores na vela",
+  venda_pct: "% de vendedores na vela",
+  vol_media: "volume ÷ média das 20 velas anteriores",
+};
+const COLORACAO_MAX = 6;
+function limparColoracao(v) {
+  const o = v && typeof v === "object" ? v : {};
+  const modo = ["alta", "saldo", "regras"].includes(o.modo) ? o.modo : "alta";
+  const regras = (Array.isArray(o.regras) ? o.regras : []).filter(r => r && Object.hasOwn(CAMPOS_COR, r.campo)
+    && [">=", "<="].includes(r.op) && Number.isFinite(Number(r.valor)) && /^#[0-9a-fA-F]{6}$/.test(r.cor || ""))
+    .slice(0, COLORACAO_MAX).map(r => ({ campo: r.campo, op: r.op, valor: Number(r.valor), cor: r.cor }));
+  return { modo, regras };
+}
+let COLORACAO = limparColoracao(lerJson("wt-mesa.coloracao", null));
+function guardarColoracao() { guardarJson("wt-mesa.coloracao", COLORACAO); pedirRedesenho(); publicarTela(); }
+// valor do campo da regra para a vela i (null quando não dá para medir)
+function campoVela(campo, vel, i) {
+  const v = vel[i];
+  const [c, d] = ladosVela(v);
+  if (campo === "saldo") return c - d;
+  if (campo === "compra_pct" || campo === "venda_pct") {
+    if (c + d <= 0) return null;
+    return (campo === "compra_pct" ? c : d) / (c + d) * 100;
+  }
+  if (campo === "vol_media") {
+    const ant = vel.slice(Math.max(0, i - 20), i).map(x => x.vol_sats || 0);
+    if (!ant.length) return null;
+    const med = ant.reduce((a, b) => a + b, 0) / ant.length;
+    return med > 0 ? (v.vol_sats || 0) / med : null;
+  }
+  return null;
+}
+function corDaVela(vel, i, cfg) {
+  const v = vel[i];
+  const altaBaixa = v.c_micros >= v.o_micros ? COR_ALTA : COR_BAIXA;
+  const k = cfg || COLORACAO;
+  if (k.modo === "saldo") {
+    const [c, d] = ladosVela(v);
+    return c > d ? COR_ALTA : c < d ? COR_BAIXA : "#7a8699";
+  }
+  if (k.modo === "regras") {
+    for (const r of k.regras) {
+      const x = campoVela(r.campo, vel, i);
+      if (x == null) continue;
+      if (r.op === ">=" ? x >= r.valor : x <= r.valor) return r.cor;
+    }
+  }
+  return altaBaixa;
+}
+function coresDasVelas(vel) { return vel.map((_, i) => corDaVela(vel, i)); }
+function desenharColoracao() {
+  const box = $("cl-regras");
+  if (!box) return;
+  $("sel-cl-modo").value = COLORACAO.modo;
+  box.innerHTML = COLORACAO.regras.length ? COLORACAO.regras.map((r, i) =>
+    `<div class="cl-regra" data-i="${i}">${i + 1}. se <select data-c="campo">` +
+    Object.entries(CAMPOS_COR).map(([k, n]) => `<option value="${k}"${k === r.campo ? " selected" : ""}>${esc(n)}</option>`).join("") +
+    `</select><select data-c="op"><option value=">="${r.op === ">=" ? " selected" : ""}>≥</option><option value="<="${r.op === "<=" ? " selected" : ""}>≤</option></select>` +
+    `<input type="number" step="any" data-c="valor" value="${r.valor}"> pinta de <input type="color" data-c="cor" value="${r.cor}">` +
+    `<button data-c="sobe" title="mais prioridade">↑</button><button data-c="tira" title="tirar esta regra">×</button></div>`).join("")
+    : `<div class="ag-nota">nenhuma regra ainda: + regra cria uma</div>`;
+}
+$("sel-cl-modo").onchange = (ev) => { COLORACAO.modo = ev.target.value; guardarColoracao(); };
+$("btn-cl-mais").onclick = () => {
+  if (COLORACAO.regras.length >= COLORACAO_MAX) return;
+  COLORACAO.regras.push({ campo: "compra_pct", op: ">=", valor: 70, cor: "#3fb9ff" });
+  COLORACAO.modo = "regras";
+  desenharColoracao(); guardarColoracao();
+};
+$("cl-regras").addEventListener("change", (ev) => {
+  const linha = ev.target.closest(".cl-regra"); if (!linha) return;
+  const r = COLORACAO.regras[Number(linha.dataset.i)]; if (!r) return;
+  const k = ev.target.dataset.c;
+  if (k === "valor") { const n = Number(ev.target.value); if (!Number.isFinite(n)) return; r.valor = n; }
+  else if (k === "campo" || k === "op" || k === "cor") r[k] = ev.target.value;
+  COLORACAO = limparColoracao(COLORACAO); guardarColoracao();
+});
+$("cl-regras").addEventListener("click", (ev) => {
+  const k = ev.target.dataset && ev.target.dataset.c;
+  if (k !== "sobe" && k !== "tira") return;
+  const i = Number(ev.target.closest(".cl-regra").dataset.i);
+  if (k === "tira") COLORACAO.regras.splice(i, 1);
+  else if (i > 0) [COLORACAO.regras[i - 1], COLORACAO.regras[i]] = [COLORACAO.regras[i], COLORACAO.regras[i - 1]];
+  desenharColoracao(); guardarColoracao();
+});
+desenharColoracao();
+
+// ---- r57: Calculadora Pivot. Mesma regra do núcleo (indicadores_fluxo::
+// pivot): PP = (H+L+C)/3 ou (O+H+L+C)/4; R1 = 2PP−L, S1 = 2PP−H,
+// R2 = PP+(H−L), S2 = PP−(H−L), R3 = H+2(PP−L), S3 = L−2(H−PP).
+function calcPivot(o, h, l, c, comAbertura) {
+  const pp = comAbertura ? (o + h + l + c) / 4 : (h + l + c) / 3;
+  return { pp, r1: 2 * pp - l, s1: 2 * pp - h, r2: pp + (h - l), s2: pp - (h - l),
+           r3: h + 2 * (pp - l), s3: l - 2 * (h - pp) };
+}
+const chavePivot = () => `wt-pivot-${ATIVO.simbolo}`;
+let PIVOT = null; // {entrada:{o,h,l,c} em micros, formula, mostrar, niveis}
+function lerPivot() {
+  const v = lerJson(chavePivot(), null);
+  const ok = v && v.entrada && ["o", "h", "l", "c"].every(k => Number.isSafeInteger(v.entrada[k]));
+  PIVOT = ok ? { entrada: v.entrada, formula: v.formula === 4 ? 4 : 3, mostrar: !!v.mostrar } : null;
+  if (PIVOT) PIVOT.niveis = calcPivot(PIVOT.entrada.o, PIVOT.entrada.h, PIVOT.entrada.l, PIVOT.entrada.c, PIVOT.formula === 4);
+  desenharPivot();
+}
+function desenharPivot() {
+  if (!$("pv-tab")) return;
+  if (PIVOT) {
+    for (const k of ["o", "h", "l", "c"]) if (document.activeElement !== $("inp-pv-" + k)) $("inp-pv-" + k).value = px(PIVOT.entrada[k]).trim();
+    $("sel-pv-formula").value = String(PIVOT.formula);
+    $("chk-pv-grafico").checked = PIVOT.mostrar;
+  }
+  const n = PIVOT && PIVOT.niveis;
+  $("pv-tab").innerHTML = n ? "<tbody>" + [["r3", "R3", "r"], ["r2", "R2", "r"], ["r1", "R1", "r"], ["pp", "PP", "pp"],
+    ["s1", "S1", "s"], ["s2", "S2", "s"], ["s3", "S3", "s"]].map(([k, nome, cl]) =>
+      `<tr><td class="${cl}">${nome}</td><td class="${cl}">${px(Math.round(n[k]))}</td></tr>`).join("") + "</tbody>"
+    : "<tbody><tr><td class='nd'>preencha os preços e calcule</td></tr></tbody>";
+}
+function calcularPivot() {
+  const ent = {};
+  for (const k of ["o", "h", "l", "c"]) ent[k] = precoParaMicros($("inp-pv-" + k).value);
+  const formula = Number($("sel-pv-formula").value) === 4 ? 4 : 3;
+  const faltam = ["h", "l", "c"].concat(formula === 4 ? ["o"] : []).filter(k => ent[k] == null);
+  if (faltam.length) { $("pv-nota").textContent = "preço inválido ou vazio"; return; }
+  if (ent.o == null) ent.o = ent.c;
+  if (ent.l > ent.h) { $("pv-nota").textContent = "a mínima passa da máxima"; return; }
+  PIVOT = { entrada: ent, formula, mostrar: $("chk-pv-grafico").checked };
+  PIVOT.niveis = calcPivot(ent.o, ent.h, ent.l, ent.c, formula === 4);
+  guardarJson(chavePivot(), { entrada: ent, formula, mostrar: PIVOT.mostrar });
+  $("pv-nota").textContent = "Níveis de referência calculados de preços passados. Não são previsão nem sinal.";
+  desenharPivot(); pedirRedesenho(); publicarTela();
+}
+$("btn-pv-calc").onclick = calcularPivot;
+$("sel-pv-formula").onchange = () => { if (PIVOT) calcularPivot(); };
+$("chk-pv-grafico").onchange = () => { if (PIVOT) calcularPivot(); };
+$("btn-pv-sessao").onclick = () => {
+  const vel = ((e_ultimo || {}).metricas || {}).velas || [];
+  if (!vel.length) { $("pv-nota").textContent = "nada processado ainda"; return; }
+  const h = Math.max(...vel.map(v => v.h_micros)), l = Math.min(...vel.map(v => v.l_micros));
+  const vals = { o: vel[0].o_micros, h, l, c: vel[vel.length - 1].c_micros };
+  for (const k in vals) $("inp-pv-" + k).value = px(vals[k]).trim();
+  $("pv-nota").textContent = "preenchido com as velas que a mesa guarda na tela (até as últimas 900); confira antes de calcular";
+};
+function pivotSvg(X0, X1, Y, lo, hi) {
+  if (!PIVOT || !PIVOT.mostrar || !PIVOT.niveis) return "";
+  let s = "";
+  for (const [k, cor] of [["r3", "#f85149"], ["r2", "#f85149"], ["r1", "#f85149"], ["pp", "#e5c07b"], ["s1", "#3fb950"], ["s2", "#3fb950"], ["s3", "#3fb950"]]) {
+    const p = PIVOT.niveis[k];
+    if (p < lo || p > hi) continue;
+    const y = Y(p).toFixed(1);
+    s += `<line x1='${X0}' y1='${y}' x2='${X1}' y2='${y}' stroke='${cor}' stroke-dasharray='2 3' stroke-width='1' opacity='0.8'/>` +
+         `<text x='${X0 + 4}' y='${(+y - 3).toFixed(1)}' fill='${cor}' font-size='10'>${k.toUpperCase()} ${px(Math.round(p))}</text>`;
+  }
+  return s;
+}
+
+// ---- r57: alertas de preço. Cada nível marcado no gráfico é um alerta:
+// quando o último preço passa por ele, entra na lista (e toca, se o som
+// estiver ligado). Aviso da tela, não é sinal.
+let ALERTAS_PRECO = [];
+let alerta_preco_on = lerJson("wt-mesa.alerta-preco", true) !== false;
+function registrarAlertasPreco(cruz, antes, agora, ms) {
+  if (!cruz.length || !alerta_preco_on) return;
+  for (const n of cruz) ALERTAS_PRECO.unshift({ ms, preco_micros: n, sentido: agora > antes ? "subindo" : "descendo" });
+  ALERTAS_PRECO = ALERTAS_PRECO.slice(0, 50);
+  desenharAlertasPreco();
+  if (som_on) bip();
+  publicarTela();
+}
+function desenharAlertasPreco() {
+  const el = $("alertas-preco");
+  if (!el || !ALERTAS_PRECO.length) return;
+  el.innerHTML = ALERTAS_PRECO.slice(0, 15).map(a =>
+    `<li class="${a.sentido === "subindo" ? "compra" : "venda"}">${fmtH(a.ms)} <b>${a.sentido === "subindo" ? "▲" : "▼"}</b> preço passou por ${px(a.preco_micros)} ${a.sentido}</li>`).join("");
+}
+$("chk-alerta-preco").checked = alerta_preco_on;
+$("chk-alerta-preco").onchange = (ev) => { alerta_preco_on = ev.target.checked; guardarJson("wt-mesa.alerta-preco", alerta_preco_on); };
+$("chk-forca-saldo").onchange = () => pedirRedesenho();
+lerPivot();
+
+// ---- r57: o que está na tela do operador vai para o agente de IA (só
+// leitura): a mesa grava <sessão>/agente-mesa.json e o servidor MCP lê com
+// desk.snapshot. Desenhos, níveis, pivot, coloração, alertas de preço e as
+// opções do fluxo. Só a janela principal grava, e só quando algo muda.
+let tela_publicada = "";
+let tela_pendente = null;
+function retratoTela() {
+  const e = e_ultimo || {};
+  return {
+    versao: 1,
+    simbolo: ATIVO.simbolo,
+    relogio_ms: e.relogio_ms ?? null,
+    niveis_micros: NIVEIS.slice(),
+    desenhos: clonar(DESENHOS),
+    fibonacci: clonar(FIBO),
+    pivot: PIVOT ? { formula: PIVOT.formula === 4 ? "(abe+max+min+fech)/4" : "(max+min+fech)/3", entrada_micros: clonar(PIVOT.entrada),
+      niveis_micros: Object.fromEntries(Object.entries(PIVOT.niveis).map(([k, v]) => [k, Math.round(v)])), no_grafico: PIVOT.mostrar } : null,
+    coloracao: clonar(COLORACAO),
+    alertas_preco: ALERTAS_PRECO.slice(0, 50),
+    fluxo_op: clonar(FLUXO_OP),
+  };
+}
+function publicarTela() {
+  if (SOLTA || tela_pendente) return;
+  tela_pendente = setTimeout(async () => {
+    tela_pendente = null;
+    if (!e_ultimo || !e_ultimo.sessao || !e_ultimo.sessao.pasta) return;
+    const r = retratoTela();
+    const txt = JSON.stringify(r);
+    if (txt === tela_publicada) return;
+    try { await invoke("mesa_publicar_tela", { dados: r }); tela_publicada = txt; }
+    catch (err) { /* sem sessão ou pasta só de leitura: tenta na próxima mudança */ }
+  }, 800);
+}
+setInterval(publicarTela, 3000);
 
 function renderVolLiq(m, tr) {
   const box = $("ch-volliq");
@@ -2617,6 +3037,9 @@ const CATALOGO = {
   alertas:  ["sec-alertas", "Alertas de fluxo"],
   candles:  ["sec-candles", "Candles"],
   cvd:      ["sec-cvd", "Saldo acumulado"],
+  forca:    ["sec-forca", "Força de Agressão"],
+  pivot:    ["sec-pivot", "Calculadora Pivot"],
+  coloracao: ["sec-coloracao", "Regras de coloração"],
   volliq:   ["sec-volliq", "Volume e saldo"],
   perfil:   ["sec-perfil", "Perfil de volume"],
   range:    ["sec-range", "Candles de range"],
@@ -2628,7 +3051,7 @@ const CATALOGO = {
   volpreco: ["sec-volpreco", "Volume por preço"],
   bt:       ["sec-bt", "Backtest"],
 };
-const GRAFICOS = ["candles", "cvd", "volliq", "perfil", "range"];
+const GRAFICOS = ["candles", "cvd", "forca", "volliq", "perfil", "range"];
 const JAN = (x, y, w, h, ...abas) => ({ x, y, w, h, abas, ativa: abas[0] });
 const TELAS_FABRICA = [
   { id: "leitura", nome: "Leitura do fluxo", jan: [
@@ -3183,6 +3606,18 @@ $("lista-paineis").onchange = (ev) => {
   if (c.checked) abrirPainel(c.dataset.painel);
   else { tirarPainel(telaAtual(), c.dataset.painel); mudouTela(); }
 };
+// r57: Ferramentas › abrir na tela: traz para a frente se já estiver na
+// tela, senão abre numa janela nova
+function mostrarPainel(p) {
+  if (!Object.hasOwn(CATALOGO, p)) return;
+  const t = telaAtual(), i = ondeEsta(t, p);
+  if (i >= 0) { t.jan[i].ativa = p; mudouTela(); }
+  else abrirPainel(p);
+}
+document.querySelectorAll("[data-mostrar]").forEach(b => b.addEventListener("click", () => {
+  mostrarPainel(b.dataset.mostrar);
+  const m = b.closest("details.mn"); if (m) m.open = false;
+}));
 // ---- menu "+" da janela: escolhe o painel que entra como aba
 let menu_janela = null;
 function abrirMenuAba(i, botao) {
@@ -3319,7 +3754,7 @@ function pedirRedesenho() {
 if (typeof ResizeObserver === "function") {
   new ResizeObserver(() => posicionar()).observe($("painel"));
   const ro = new ResizeObserver(pedirRedesenho);
-  for (const id of ["ch-candles", "ch-cvd", "ch-volliq", "ch-perfil", "ch-range"]) ro.observe($(id));
+  for (const id of ["ch-candles", "ch-cvd", "ch-forca", "ch-volliq", "ch-perfil", "ch-range"]) ro.observe($(id));
 } else {
   window.addEventListener("resize", () => { posicionar(); pedirRedesenho(); });
 }

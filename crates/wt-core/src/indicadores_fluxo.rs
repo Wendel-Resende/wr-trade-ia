@@ -182,6 +182,15 @@ impl TipoMedia {
             _ => None,
         }
     }
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Aritmetica => "aritmetica",
+            Self::Exponencial => "exponencial",
+            Self::Wilder => "wilder",
+            Self::Ponderada => "ponderada",
+        }
+    }
 }
 
 /// Média móvel da série; `None` até juntar `n` valores. Exponencial e

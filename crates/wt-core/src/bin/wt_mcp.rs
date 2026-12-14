@@ -7,7 +7,7 @@
 //! Ferramentas:
 //!   leitura:   market.candles, market.ticks, market.book, account.info,
 //!              killswitch.get, trade.status, orders.list, flow.aggression,
-//!              flow.alerts, flow.indicators, flow.sessions
+//!              flow.alerts, flow.indicators, flow.sessions, desk.snapshot
 //!   operação:  trade.propose, trade.execute
 //!
 //! Regra de ouro: leitura irrestrita; execução sempre atrás de
@@ -106,7 +106,11 @@ fn tools_list() -> Value {
                  "until_line":{"type":"integer","description":"opcional: lê só as primeiras N linhas da fita"},
                  "max_candles":{"type":"integer","description":"velas devolvidas (as mais recentes), padrão 100, máximo 2000"}},
                "required":["session"]})),
-        tool("flow.sessions", "Sessões gravadas disponíveis para flow.aggression, flow.alerts e flow.indicators (só leitura)",
+        tool("desk.snapshot", "O que está na tela do operador nesta sessão (só leitura): desenhos e níveis do gráfico, Calculadora Pivot, regras de coloração, alertas de preço disparados e opções da Força de Agressão. Gravado pela mesa; o agente não altera. Não é ordem nem sinal",
+             json!({"type":"object","properties":{
+                 "session":{"type":"string","description":"pasta da sessão dentro da raiz --sessoes"}},
+               "required":["session"]})),
+        tool("flow.sessions", "Sessões gravadas disponíveis para flow.aggression, flow.alerts, flow.indicators e desk.snapshot (só leitura)",
              json!({"type":"object","properties":{}})),
         tool("trade.execute", "Enviar intenção já aprovada pelo operador (kill switch, roteamento e limites checados no núcleo)",
              json!({"type":"object","properties":{"intent_id":{"type":"string"}},"required":["intent_id"]})),
@@ -236,6 +240,32 @@ fn flow_indicators(raiz: &std::path::Path, args: &Value) -> Value {
         Ok(v) => v,
         Err(e) => json!({ "error": e }),
     }
+}
+
+/// Tamanho máximo aceito do retrato da tela (a mesa grava até 512 KB).
+const RETRATO_MAX: u64 = 1024 * 1024;
+
+/// `desk.snapshot`: lê `<sessão>/agente-mesa.json`, gravado pela mesa.
+fn desk_snapshot(raiz: &std::path::Path, args: &Value) -> Value {
+    let pasta = match pasta_sessao(raiz, args["session"].as_str().unwrap_or("")) {
+        Ok(p) => p,
+        Err(e) => return json!({ "error": e }),
+    };
+    let arq = pasta.join("agente-mesa.json");
+    match std::fs::symlink_metadata(&arq) {
+        Err(_) => return json!({ "error": "a mesa ainda não publicou a tela desta sessão (abra a sessão na mesa)" }),
+        Ok(m) if !m.is_file() => return json!({ "error": "retrato da tela inválido" }),
+        Ok(m) if m.len() > RETRATO_MAX => return json!({ "error": "retrato da tela grande demais" }),
+        Ok(_) => {}
+    }
+    let tela: Value = match std::fs::read_to_string(&arq).ok().and_then(|t| serde_json::from_str(&t).ok()) {
+        Some(v @ Value::Object(_)) => v,
+        _ => return json!({ "error": "retrato da tela ilegível" }),
+    };
+    json!({
+        "tela": tela,
+        "nota": "Retrato do que o operador vê na mesa, gravado pela própria mesa. Desenhos, pivot e níveis são marcações do operador; alertas de preço descrevem o que já aconteceu. Não é ordem, sinal nem previsão.",
+    })
 }
 
 /// Regras de alerta: padrão da mesa, trocando só os campos informados.
@@ -375,6 +405,7 @@ impl Server {
             "flow.aggression" => flow_aggression(&self.sessoes, &args),
             "flow.alerts" => flow_alerts(&self.sessoes, &args),
             "flow.indicators" => flow_indicators(&self.sessoes, &args),
+            "desk.snapshot" => desk_snapshot(&self.sessoes, &args),
             "flow.sessions" => match listar_sessoes(&self.sessoes) {
                 Ok(v) => json!({ "raiz": self.sessoes.display().to_string(), "sessions": v }),
                 Err(e) => json!({ "error": e }),
@@ -495,6 +526,20 @@ mod testes {
         assert!(nomes.contains(&"flow.aggression") && nomes.contains(&"flow.sessions"));
         assert!(nomes.contains(&"flow.alerts"));
         assert!(nomes.contains(&"flow.indicators"));
+        assert!(nomes.contains(&"desk.snapshot"));
+    }
+
+    #[test]
+    fn retrato_da_tela_so_leitura() {
+        let r = raiz_teste("tela");
+        assert!(desk_snapshot(&r, &json!({"session": "s1"}))["error"].as_str().unwrap().contains("ainda não publicou"));
+        std::fs::write(r.join("s1").join("agente-mesa.json"), "{\"niveis_micros\":[1]}").unwrap();
+        let v = desk_snapshot(&r, &json!({"session": "s1"}));
+        assert_eq!(v["tela"]["niveis_micros"][0], 1, "{v}");
+        assert!(v["nota"].as_str().unwrap().contains("Não é ordem"));
+        std::fs::write(r.join("s1").join("agente-mesa.json"), "[1]").unwrap();
+        assert!(desk_snapshot(&r, &json!({"session": "s1"}))["error"].is_string());
+        assert!(desk_snapshot(&r, &json!({"session": "../s1"}))["error"].is_string());
     }
 
     #[test]
