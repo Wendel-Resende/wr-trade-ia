@@ -122,8 +122,11 @@ gráficos, indicadores, ações e opções, ProfitDLL) vão usar a mesma base.
 
 ## Restrições
 
-- Sem framework e sem dependência nova: HTML, CSS e JavaScript em módulos
-  ES, servidos pelo Tauri a partir de `ui/` como hoje (`frontendDist: "ui"`,
+- Sem framework e sem dependência nova: HTML, CSS e JavaScript em
+  arquivos de script separados (clássicos, carregados em ordem fixa e
+  dividindo o mesmo escopo global, como o script único de hoje; módulos ES
+  exigiriam reescrever as importações de 4.600 linhas de uma vez), servidos
+  pelo Tauri a partir de `ui/` como hoje (`frontendDist: "ui"`,
   `withGlobalTauri: true`, `invoke` por `window.__TAURI__`).
 - As janelas soltas (`solta-*`) carregam o mesmo `index.html`; os módulos
   têm de funcionar nas duas.
