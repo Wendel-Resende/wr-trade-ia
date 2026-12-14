@@ -19,6 +19,7 @@ pub mod replay_livro;
 pub mod fita_mesa;
 pub mod ativo;
 pub mod fita_b3;
+pub mod grafico_range;
 
 #[path = "connectors/mod.rs"]
 pub mod connectors;

@@ -101,6 +101,8 @@ fn fita_filtrada<'a>(negs: &'a [LinhaNegocio], f: &FiltroFita) -> (Vec<&'a Linha
     out.reverse();
     (out, vistos, limite)
 }
+/// r47: candles de range enviados à tela (as mais recentes).
+const RANGE_EXIBIDAS: usize = 300;
 const MARCAS_EXIBIDAS: usize = 600; // marcas de rajada no gráfico de candles
 const CALOR_LINHAS: usize = 60; // r27: linhas de preço do mapa de calor
 const CALOR_COLUNAS: usize = 150; // r27: colunas de tempo do mapa de calor
@@ -440,6 +442,9 @@ struct EstadoFeed {
     fita_filtro: FiltroFita,
     /// r27: mapa de calor ligado na tela (só então entra no estado).
     calor_on: bool,
+    /// r47: candles de range (None = desligado). RefCell porque o estado é
+    /// montado com `&EstadoFeed` e o construtor é incremental.
+    range: std::cell::RefCell<Option<wt_core::grafico_range::VelasRange>>,
     velocidade_pct: i64, // 100 = tempo real; 1000 = 10x
     parar_em: Option<usize>, // pausa automática nesta linha (evidência)
     terminou: bool,
@@ -476,6 +481,7 @@ impl EstadoFeed {
             periodo_ui: 1000,
             dom_passo: dom::PASSO_PADRAO,
             fita_filtro: FiltroFita::default(),
+            range: std::cell::RefCell::new(None),
             calor_on: false,
             velocidade_pct: 1000,
             parar_em: None,
@@ -929,6 +935,28 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     let relogio_ms = st.instante_ms;
     let ini = sessao.fita.iter().take(st.pos)
         .find_map(hora_linha);
+    // r47: candles de range com os negócios já processados (só o novo é lido)
+    let range_json = match st.range.borrow_mut().as_mut() {
+        None => Value::Null,
+        Some(r) => {
+            r.atualizar(&sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())]);
+            let n = r.velas.len();
+            let ini = n.saturating_sub(RANGE_EXIBIDAS);
+            json!({
+                "passos": r.passos,
+                "faixa_micros": r.passos * r.tick_micros,
+                "total": n,
+                "velas": r.velas[ini..].iter().enumerate().map(|(i, v)| json!({
+                    "ini_ms": v.ini_ms, "fim_ms": v.fim_ms,
+                    "o": v.o, "h": v.h, "l": v.l, "c": v.c,
+                    "vol_sats": v.vol_sats, "compra_sats": v.compra_sats,
+                    "venda_sats": v.venda_sats, "desconhecido_sats": v.desconhecido_sats,
+                    "saldo_sats": v.saldo_sats(), "n": v.n,
+                    "parcial": ini + i + 1 == n,
+                })).collect::<Vec<_>>(),
+            })
+        }
+    };
     let (fita_sel, fita_varridos, fita_limite) =
         fita_filtrada(&sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())], &st.fita_filtro);
     let negocio_rows: Vec<Value> = fita_sel
@@ -1156,6 +1184,7 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     out["metricas"]["vwap_desvio_serie"] = json!(desvio_serie);
     // r32: linha do tempo do replay (início e fim da gravação; null ao vivo)
     out["ordens_sim"] = st.ordens.json();
+    out["range"] = range_json;
     out["fita_filtro"] = json!({
         "qtd_min_sats": st.fita_filtro.qtd_min_sats,
         "lado": st.fita_filtro.lado,
@@ -1915,6 +1944,11 @@ fn aplicar_ativo(st: &mut EstadoFeed) {
     st.metricas.agressao = a.leitura("mesa", st.preco_ref.unwrap_or(0));
     st.metricas.calor = calor::HistoricoCalor::com_tick(a.tick_micros);
     st.ordens.trocar_ativo(&a, st.preco_ref);
+    // r47: o tamanho em passos fica; as velas recomeçam no passo do ativo
+    let mut r = st.range.borrow_mut();
+    if let Some(passos) = r.as_ref().map(|x| x.passos) {
+        *r = wt_core::grafico_range::VelasRange::novo(passos, a.tick_micros).ok();
+    }
 }
 
 /// Zera a sessão viva mantendo o leitor (truncamento): a fita é relida do
@@ -2115,6 +2149,24 @@ fn set_fita_filtro(st: &mut EstadoFeed, qtd_min_sats: u64, lado: &str, realce_sa
     }
     st.fita_filtro = FiltroFita { qtd_min_sats, lado: lado.to_string(), realce_sats };
     Ok(())
+}
+
+/// r47: liga (passos > 0) ou desliga (0) os candles de range.
+fn set_range(st: &mut EstadoFeed, passos: i64) -> Result<(), String> {
+    let novo = if passos == 0 {
+        None
+    } else {
+        Some(wt_core::grafico_range::VelasRange::novo(passos, st.ativo.tick_micros)?)
+    };
+    *st.range.borrow_mut() = novo;
+    Ok(())
+}
+
+#[tauri::command]
+fn mesa_set_range(estado: State<'_, Arc<Mutex<EstadoFeed>>>, passos: i64) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    set_range(&mut st, passos)?;
+    Ok(estado_json(&st))
 }
 
 #[derive(serde::Deserialize)]
@@ -3281,6 +3333,7 @@ fn main() {
             mesa_set_periodo,
             mesa_set_dom_passo,
             mesa_set_fita_filtro,
+            mesa_set_range,
             mesa_set_calor,
             mesa_backtest,
             mesa_set_alertas,
@@ -4116,6 +4169,48 @@ mod testes {
         // ordem de chegada preservada (mais antigo primeiro)
         let ts: Vec<i64> = rows.iter().map(|r| r["t"].as_i64().unwrap()).collect();
         assert!(ts.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn range_segue_a_fita_e_recomeca_na_sessao_nova() {
+        let tr = |t: i64, hora: i64, p: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": p, "q": "0.10000000", "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        // sobe de 0,01 em 0,01 por 40 negócios: com 10 passos, 4 velas
+        for i in 0..40 {
+            let p = format!("{:.2}", 90001.00 + i as f64 * 0.01);
+            linhas.push(tr(i + 1, 1100 + i * 10, &p, i % 4 == 0));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 9000}));
+        let dir = sessao_sintetica("range", &linhas);
+        let mut st = estado_com(&dir);
+        assert!(estado_json(&st)["range"].is_null());
+        set_range(&mut st, 10).unwrap();
+        for _ in 0..21 {
+            processar_proxima(&mut st);
+        }
+        let meio = estado_json(&st)["range"].clone();
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        let v = e["range"]["velas"].as_array().unwrap();
+        assert_eq!(e["range"]["passos"], 10);
+        assert_eq!(v.len(), 4, "{v:?}");
+        assert!(v.iter().all(|x| x["h"].as_i64().unwrap() - x["l"].as_i64().unwrap() <= 100_000));
+        assert_eq!(v.iter().map(|x| x["n"].as_u64().unwrap()).sum::<u64>(), 40);
+        assert_eq!(v[3]["parcial"], true);
+        assert_eq!(v[0]["parcial"], false);
+        // sem futuro: no meio só os negócios já processados
+        let n_meio: u64 = meio["velas"].as_array().unwrap().iter().map(|x| x["n"].as_u64().unwrap()).sum();
+        assert_eq!(n_meio as usize, st_negocios_ate(&linhas, 21));
+        // desligar e valores inválidos
+        assert!(set_range(&mut st, -1).is_err());
+        set_range(&mut st, 0).unwrap();
+        assert!(estado_json(&st)["range"].is_null());
+    }
+
+    fn st_negocios_ate(linhas: &[Value], n: usize) -> usize {
+        linhas[..n].iter().filter(|v| v["tipo"] == "trade").count()
     }
 
     #[test]

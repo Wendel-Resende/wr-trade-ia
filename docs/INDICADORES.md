@@ -47,3 +47,27 @@ local da mesa (cada símbolo tem os seus).
 Quando o último preço passa por um nível entre um quadro e o seguinte da
 mesma sessão, a tela escreve ao lado "preço passou por ..." com a hora. É só
 um aviso visual: não cria ordem, não entra no motor de alertas e não é sinal.
+
+## Candles de range (r47)
+
+Na visão **gráficos**, o painel **candles de range** desenha velas que
+fecham pelo tamanho do movimento, não pelo relógio. Marque **ligar** e
+escolha os **passos** (1 a 100 000 passos de preço do ativo; no BTCUSDT,
+10 passos = 0,10 USDT).
+
+- Uma vela aceita negócios enquanto máxima − mínima ≤ N passos. O negócio
+  que passaria disso fecha a vela e abre a próxima no próprio preço.
+- Um salto maior que N passos vira uma vela só: nenhuma vela é desenhada
+  sem negócio.
+- A vela em formação aparece em âmbar.
+- Abaixo de cada vela, o saldo de agressão dela (compra − venda). O lado
+  desconhecido entra no volume e fica fora do saldo.
+- O eixo horizontal é a ordem das velas; passe o mouse para ver início,
+  fim, volume e saldo de cada uma.
+- São enviadas à tela as 300 velas mais recentes; o total aparece ao lado
+  dos controles. Só entram negócios já processados (sem futuro no replay).
+- Trocar de sessão ou de ativo recomeça as velas com o mesmo número de
+  passos.
+
+Teste: `cargo test -p wt-core grafico_range` e
+`cargo test -p wt-mesa range_segue_a_fita`.

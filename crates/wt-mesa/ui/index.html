@@ -128,6 +128,11 @@
   main.operacao { grid-template-rows: minmax(0, 0.7fr) minmax(0, 1.6fr); }
   .linha2.graficos.operacao { grid-template-columns: 1.7fr 1fr; }
   .linha2.operacao #sec-volliq, .linha2.operacao #sec-perfil { display: none; }
+  /* r47: candles de range em linha própria, largura toda */
+  .linha2.graficos #sec-range { grid-column: 1 / -1; min-height: 280px; }
+  .linha2.operacao #sec-range { display: none; }
+  #sec-range .ctl-range { font-size: 12px; margin-bottom: 4px; }
+  #sec-range .ctl-range input[type=number] { width: 70px; }
   .linha2.operacao #sec-dom { grid-column: auto; } /* ao lado dos candles, não embaixo */
   .linha2.operacao .dom-wrap { max-height: calc(100% - 70px); }
   #det-layout { position: relative; }
@@ -422,6 +427,15 @@
     <section id="sec-volliq">
       <h2 id="h2-volliq">volume e saldo por intervalo (1 s)</h2>
       <div class="chart" id="ch-volliq"></div>
+    </section>
+    <section id="sec-range">
+      <h2 id="h2-range">candles de range: cada vela fecha quando o preço anda N passos, não pelo relógio</h2>
+      <div class="ctl-range">
+        <label><input id="chk-range" type="checkbox"> ligar</label>
+        <label>passos <input id="inp-range-passos" type="number" min="1" max="100000" step="1" value="10"></label>
+        <span id="range-nota"></span>
+      </div>
+      <div class="chart" id="ch-range"></div>
     </section>
     <section id="sec-perfil">
       <h2>perfil de volume por preço (passos de <span class="u-tick">0,01</span> <span class="u-cot">USDT</span>)</h2>
@@ -752,6 +766,11 @@ document.addEventListener("DOMContentLoaded", () => {
   for (const id of ["inp-fita-min", "sel-fita-lado", "inp-fita-realce"]) {
     const el = document.getElementById(id);
     if (el) el.addEventListener("change", aplicarFiltroFita);
+  }
+  // r47: candles de range
+  for (const id of ["chk-range", "inp-range-passos"]) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", aplicarRange);
   }
 });
 document.addEventListener("DOMContentLoaded", () => {
@@ -1327,6 +1346,56 @@ function renderGraficos(e) {
   seguro(renderCandles, "ch-candles");
   seguro(renderVolLiq, "ch-volliq");
   seguro(renderPerfil, "ch-perfil");
+  try { renderRange(e.range); } catch (err) { vazio($("ch-range"), "erro ao desenhar: " + err); }
+}
+
+// ---- r47: candles de range. Eixo X pela ordem das velas (o tempo de cada
+// uma varia); passa o mouse para ver início, fim, volume e saldo. Saldo sem
+// o desconhecido, como no resto da mesa.
+async function aplicarRange() {
+  const lig = $("chk-range").checked;
+  const p = Math.round(Number($("inp-range-passos").value));
+  const passos = lig && Number.isFinite(p) && p >= 1 ? p : 0;
+  try { await invoke("mesa_set_range", { passos }); }
+  catch (err) { $("range-nota").textContent = "não aplicou: " + err; }
+}
+function renderRange(r) {
+  const box = $("ch-range");
+  if (!r) { $("range-nota").textContent = ""; return vazio(box, "desligado: marque ligar e escolha os passos"); }
+  const tam = px(r.faixa_micros);
+  $("range-nota").textContent = `${r.total} velas de ${r.passos} passos (${tam} ${ATIVO.cotacao})` +
+    (r.total > r.velas.length ? `, mostrando as ${r.velas.length} mais recentes` : "");
+  const v = r.velas || [];
+  if (!v.length) return vazio(box, "sem negócio processado ainda");
+  const W = 1000, H = 260, PL = 74, PR = 10, PT = 8, PB = 60, HV = 40;
+  let lo = Infinity, hi = -Infinity, vmax = 1;
+  for (const c of v) { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); vmax = Math.max(vmax, Math.abs(c.saldo_sats)); }
+  if (hi === lo) { hi += ATIVO.tick_micros; lo -= ATIVO.tick_micros; }
+  const larg = (W - PL - PR) / v.length;
+  const X = (i) => PL + i * larg + larg / 2;
+  const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
+  const base = H - PB + 10 + HV / 2;
+  let s = `<line x1='${PL}' x2='${W - PR}' y1='${base}' y2='${base}' stroke='#444'/>`;
+  s += `<text x='4' y='${PT + 10}' fill='#8b949e' font-size='11'>${px(hi)}</text>`;
+  s += `<text x='4' y='${H - PB}' fill='#8b949e' font-size='11'>${px(lo)}</text>`;
+  s += `<text x='4' y='${base + 4}' fill='#8b949e' font-size='11'>saldo</text>`;
+  v.forEach((c, i) => {
+    const cor = c.parcial ? "#e5c07b" : (c.c >= c.o ? "#3fb950" : "#f85149");
+    const x = X(i), w = Math.max(1, larg * 0.7);
+    const y1 = Y(Math.max(c.o, c.c)), y2 = Y(Math.min(c.o, c.c));
+    const tit = `${fmtH(c.ini_ms)} a ${fmtH(c.fim_ms)}: abertura ${px(c.o)}, máx. ${px(c.h)}, mín. ${px(c.l)}, ` +
+      `fech. ${px(c.c)}; ${c.n} negócios; volume ${btcTxt(c.vol_sats)} ${ATIVO.base}; saldo ` +
+      `${btcTxt(c.saldo_sats)} ${ATIVO.base}` + (c.desconhecido_sats ? ` (desconhecido ${btcTxt(c.desconhecido_sats)}, fora do saldo)` : "") +
+      (c.parcial ? "; em formação" : "");
+    s += `<g><title>${esc(tit)}</title>` +
+      `<line x1='${x}' x2='${x}' y1='${Y(c.h)}' y2='${Y(c.l)}' stroke='${cor}'/>` +
+      `<rect x='${x - w / 2}' y='${y1}' width='${w}' height='${Math.max(1, y2 - y1)}' fill='${cor}'/>`;
+    const hs = Math.abs(c.saldo_sats) / vmax * (HV / 2);
+    s += `<rect x='${x - w / 2}' y='${c.saldo_sats >= 0 ? base - hs : base}' width='${w}' height='${Math.max(0.5, hs)}' ` +
+      `fill='${c.saldo_sats >= 0 ? "#3fb950" : "#f85149"}' opacity='0.8'/></g>`;
+  });
+  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' preserveAspectRatio='none' role='img' ` +
+    `aria-label='candles de range de ${r.passos} passos'>${s}</svg>`;
 }
 
 // ---- navegação temporal: zoom/deslocamento SINCRONIZADOS entre candles
