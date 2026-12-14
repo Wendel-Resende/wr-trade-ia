@@ -39,6 +39,7 @@ use wt_core::connectors::binance_livro::{
 };
 use wt_core::replay_livro::{formatar_preco, ReplaySessao};
 
+use wt_core::agressao::alertas::{Alertas, Regras as RegrasAlerta};
 use wt_core::agressao::sessao::LeituraSessao;
 use wt_core::fita_mesa::{
     hora_linha, raw_e, validar_sessao, AcumuladorNegocios, LinhaNegocio,
@@ -164,6 +165,8 @@ struct Metricas {
     /// r21: leitura de agressão (rajadas, tipos, tendência) pelo mesmo
     /// motor do wt-core; só leitura.
     agressao: LeituraSessao,
+    /// r26: alertas de fluxo sobre a leitura acima; só leitura.
+    alertas: Alertas,
 }
 
 impl Metricas {
@@ -172,7 +175,8 @@ impl Metricas {
                    repouso: Default::default(),
                    vwap_num: 0, vwap_den: 0,
                    vol_preco: Default::default(), n_contados: 0, vwap_serie: Vec::new(),
-                   agressao: LeituraSessao::btc_spot("mesa") }
+                   agressao: LeituraSessao::btc_spot("mesa"),
+                   alertas: Alertas::default() }
     }
 
     /// Candles agregados pelo período pedido (1/5/15/60 s): os buckets de
@@ -237,6 +241,7 @@ impl Metricas {
             return; // reenvio exato: uma única vez
         }
         self.agressao.registrar(&n.para_sessao(), livro);
+        self.alertas.avaliar(&self.agressao, n.recep_ms);
         let b = n.recep_ms.div_euclid(self.periodo_ms);
         let e = self.candles.entry(b).or_insert(CandleAgg {
             o: n.preco_micros, h: n.preco_micros, l: n.preco_micros,
@@ -1001,6 +1006,8 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     });
     // r25: Super DOM com fluxo (só leitura)
     out["dom"] = dom_estado(st);
+    // r26: alertas de fluxo (só leitura; não é sinal de entrada)
+    out["alertas"] = st.metricas.alertas.json(50);
     out
 }
 
@@ -1589,7 +1596,9 @@ fn limpar_estado(st: &mut EstadoFeed) {
     st.carga_seq += 1;
     st.sessao = None;
     st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
+    let regras = st.metricas.alertas.regras(); // regras valem entre sessões
     st.metricas = Metricas::novo(1000);
+    st.metricas.alertas.definir_regras(regras);
     st.pos = 0;
     st.negocios_vistos = 0;
     st.tempo_replay_ms = 0;
@@ -1614,7 +1623,9 @@ fn reiniciar_sessao_viva(st: &mut EstadoFeed) {
     st.carga_seq += 1;
     st.sessao = None;
     st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
+    let regras = st.metricas.alertas.regras(); // regras valem entre sessões
     st.metricas = Metricas::novo(1000);
+    st.metricas.alertas.definir_regras(regras);
     st.pos = 0;
     st.negocios_vistos = 0;
     st.tempo_replay_ms = 0;
@@ -1743,6 +1754,16 @@ fn dom_estado(st: &EstadoFeed) -> Value {
         vwap_micros: vwap,
         passo_ticks: st.dom_passo,
     })
+}
+
+#[tauri::command]
+fn mesa_set_alertas(estado: State<'_, Arc<Mutex<EstadoFeed>>>, regras: RegrasAlerta) -> Result<Value, String> {
+    if !(0..=600_000).contains(&regras.intervalo_ms) {
+        return Err(format!("intervalo inválido: {} ms (0 a 600000)", regras.intervalo_ms));
+    }
+    let mut st = estado.lock().unwrap();
+    st.metricas.alertas.definir_regras(regras);
+    Ok(estado_json(&st))
 }
 
 #[tauri::command]
@@ -2696,6 +2717,7 @@ fn main() {
             mesa_velocidade,
             mesa_set_periodo,
             mesa_set_dom_passo,
+            mesa_set_alertas,
             repouso_nivel,
             mesa_config,
             mesa_ao_vivo_parar,
@@ -3205,6 +3227,11 @@ mod testes {
         assert!(d["exec_janela"]["compra_sats"].as_u64().unwrap() >= 150_000_000);
         st.dom_passo = dom::validar_passo(1).unwrap();
         assert_eq!(estado_json(&st)["dom"]["passo_micros"], 10_000);
+        // r26: a compra grande vira alerta, com o aviso de que não é sinal
+        let al = &e["alertas"];
+        assert!(al["lista"].as_array().unwrap().iter()
+            .any(|x| x["lado"] == "compra" && x["quantidade_sats"] == 150_000_000), "{al}");
+        assert!(al["aviso"].as_str().unwrap().contains("não sinal de entrada"));
         // período de 5 min aceito pela mesma rotina do seletor
         set_periodo_ui(&mut st, 300_000).unwrap();
         let e5 = estado_json(&st);

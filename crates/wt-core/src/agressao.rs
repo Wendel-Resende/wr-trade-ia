@@ -608,6 +608,7 @@ impl Leitor {
     }
 }
 
+pub mod alertas;
 pub mod sessao;
 
 #[cfg(test)]
