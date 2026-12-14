@@ -201,6 +201,14 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
   abra de novo: ela volta no mesmo lugar. **⇲** prende de volta.
 - **Detalhe:** `docs/LAYOUTS-MESA.md`.
 
+### Fita em abas
+- **Onde:** a janela da fita de negócios.
+- **Conferir:**
+  - abas Negócios, Ordem Original, Compradores, Vendedores, Saldo e Evolução;
+  - filtros de lado, regra de lote, período e corretora valem para todas;
+  - na Binance as abas agrupam pelo tamanho do negócio e a nota diz isso.
+- **Detalhe:** `docs/FITA-ABAS.md`.
+
 ### Monitor de cotações
 - **Onde:** Ferramentas › abrir na tela › Monitor de cotações.
 - **Conferir:**

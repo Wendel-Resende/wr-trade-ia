@@ -126,6 +126,7 @@ mod tests {
             linha: i, t: i as i64, preco_micros: preco_cent * TICK, qtd_sats: qtd, agressor: ag,
             e_ms: None, t_ms: None, recep_ms: 1_000 + i as i64 * 10,
             saldo_compra_sats: 0, saldo_venda_sats: 0, conta: true,
+            compradora: None, vendedora: None,
         }
     }
 

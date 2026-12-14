@@ -90,6 +90,13 @@ Cursor ou cliente próprio:
   resposta pede para abrir a sessão na mesa. Não é ordem nem sinal. Desde a r58 traz também
   `monitor` (abas do Monitor de cotações, cotações da aba aberta e a linha da
   sessão).
+- `flow.tape` — fita em abas de uma sessão gravada (r59): `tab` =
+  `ordem_original`, `compradores`, `vendedores`, `saldo` ou `evolucao`;
+  filtros `side`, `lot_rule` + `lot` (quantidade × 1e8), `window_ms`,
+  `broker`; corte `until_ms`/`until_line`; `step_ms` (evolução) e `max_rows`
+  (padrão 100, máximo 5000). Agrupa por corretora onde a fonte informa (B3) e
+  por tamanho do negócio na Binance, dizendo isso em `agrupado`. Não é
+  previsão nem sinal.
 - `market.quotes` — cotações públicas das últimas 24 h na Binance à vista (r58):
   `symbols` com 1 a 50 símbolos. Devolve último, variação, abertura,
   fechamento anterior, máxima, mínima, VWAP, melhores ofertas, volume,

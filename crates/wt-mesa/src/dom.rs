@@ -292,7 +292,7 @@ mod tests {
         LinhaNegocio {
             linha: 0, t: 0, preco_micros: preco, qtd_sats: q, agressor: ag,
             e_ms: None, t_ms: None, recep_ms: recep,
-            saldo_compra_sats: 0, saldo_venda_sats: 0, conta,
+            saldo_compra_sats: 0, saldo_venda_sats: 0, conta, compradora: None, vendedora: None,
         }
     }
 

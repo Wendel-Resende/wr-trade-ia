@@ -302,7 +302,8 @@ mod testes {
 
     fn neg(recep: i64, preco: i64, qtd: u64, agr: &'static str, conta: bool) -> LinhaNegocio {
         LinhaNegocio { linha: 0, t: recep, preco_micros: preco, qtd_sats: qtd, agressor: agr, e_ms: None, t_ms: None,
-                       recep_ms: recep, saldo_compra_sats: 0, saldo_venda_sats: 0, conta }
+                       recep_ms: recep, saldo_compra_sats: 0, saldo_venda_sats: 0, conta,
+                       compradora: None, vendedora: None }
     }
 
     fn fixture() -> Value {

@@ -69,30 +69,38 @@ struct FiltroFita {
     lado: String,
     /// Realce de negócio grande (0 = sem realce).
     realce_sats: u64,
+    /// r59: regra do lote (igual, menor, menor_igual, maior, maior_igual);
+    /// só vale com `qtd_min_sats` > 0.
+    regra: wt_core::fita_abas::RegraLote,
+    /// r59: só os últimos N ms até o relógio da mesa (0 = sessão inteira).
+    janela_ms: i64,
 }
 impl Default for FiltroFita {
     fn default() -> Self {
-        Self { qtd_min_sats: 0, lado: "todos".into(), realce_sats: 0 }
+        Self { qtd_min_sats: 0, lado: "todos".into(), realce_sats: 0,
+               regra: wt_core::fita_abas::RegraLote::MaiorIgual, janela_ms: 0 }
     }
 }
 impl FiltroFita {
     fn ativo(&self) -> bool {
-        self.qtd_min_sats > 0 || self.lado != "todos"
+        self.qtd_min_sats > 0 || self.lado != "todos" || self.janela_ms > 0
     }
-    fn passa(&self, n: &LinhaNegocio) -> bool {
-        n.qtd_sats >= self.qtd_min_sats && (self.lado == "todos" || self.lado == n.agressor)
+    fn passa(&self, n: &LinhaNegocio, agora: i64) -> bool {
+        (self.qtd_min_sats == 0 || self.regra.passa(n.qtd_sats, self.qtd_min_sats))
+            && (self.lado == "todos" || self.lado == n.agressor)
+            && (self.janela_ms == 0 || n.recep_ms > agora - self.janela_ms)
     }
 }
 
 /// Últimos `FITA_EXIBIDA` negócios vistos que passam no filtro, em ordem de
 /// chegada, e quantos negócios foram percorridos.
-fn fita_filtrada<'a>(negs: &'a [LinhaNegocio], f: &FiltroFita) -> (Vec<&'a LinhaNegocio>, usize, bool) {
+fn fita_filtrada<'a>(negs: &'a [LinhaNegocio], f: &FiltroFita, agora: i64) -> (Vec<&'a LinhaNegocio>, usize, bool) {
     let busca = if f.ativo() { FITA_BUSCA_MAX } else { FITA_EXIBIDA };
     let mut out = Vec::new();
     let mut vistos = 0;
     for n in negs.iter().rev().take(busca) {
         vistos += 1;
-        if f.passa(n) {
+        if f.passa(n, agora) {
             out.push(n);
             if out.len() == FITA_EXIBIDA {
                 break;
@@ -1018,7 +1026,8 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
         }
     };
     let (fita_sel, fita_varridos, fita_limite) =
-        fita_filtrada(&sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())], &st.fita_filtro);
+        fita_filtrada(&sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())], &st.fita_filtro,
+                      st.instante_ms.or_else(|| sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())].last().map(|n| n.recep_ms)).unwrap_or(0));
     let negocio_rows: Vec<Value> = fita_sel
         .into_iter()
         .map(|n| json!({
@@ -1030,6 +1039,8 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
             "preco": formatar_preco(n.preco_micros).trim().to_string(),
             "qtd_btc": btc_fmt(n.qtd_sats),
             "agressor": n.agressor,
+            "compradora": n.compradora,
+            "vendedora": n.vendedora,
             "saldo_compra_btc": btc_fmt(n.saldo_compra_sats),
             "saldo_venda_btc": btc_fmt(n.saldo_venda_sats),
             "saldo_liquido_btc": btc_signed(
@@ -1307,6 +1318,8 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
         "qtd_min_sats": st.fita_filtro.qtd_min_sats,
         "lado": st.fita_filtro.lado,
         "realce_sats": st.fita_filtro.realce_sats,
+        "regra": st.fita_filtro.regra.nome(),
+        "janela_ms": st.fita_filtro.janela_ms,
         "ativo": st.fita_filtro.ativo(),
         "varridos": fita_varridos,
         "limite_busca": fita_limite,
@@ -2262,11 +2275,38 @@ fn mesa_set_calor(estado: State<'_, Arc<Mutex<EstadoFeed>>>, ligado: bool) -> Va
 }
 
 fn set_fita_filtro(st: &mut EstadoFeed, qtd_min_sats: u64, lado: &str, realce_sats: u64) -> Result<(), String> {
+    set_fita_filtro_r59(st, qtd_min_sats, lado, realce_sats, "maior_igual", 0)
+}
+
+fn set_fita_filtro_r59(st: &mut EstadoFeed, qtd_min_sats: u64, lado: &str, realce_sats: u64,
+                       regra: &str, janela_ms: i64) -> Result<(), String> {
     if !matches!(lado, "todos" | "buy" | "sell" | "unknown") {
         return Err(format!("lado inválido: {lado}"));
     }
-    st.fita_filtro = FiltroFita { qtd_min_sats, lado: lado.to_string(), realce_sats };
+    let regra = wt_core::fita_abas::RegraLote::de(regra).ok_or_else(|| format!("regra de lote inválida: {regra}"))?;
+    if !(0..=86_400_000).contains(&janela_ms) {
+        return Err("período inválido".into());
+    }
+    st.fita_filtro = FiltroFita { qtd_min_sats, lado: lado.to_string(), realce_sats, regra, janela_ms };
     Ok(())
+}
+
+/// r59: uma aba da fita (Ordem Original, Compradores, Vendedores, Saldo,
+/// Evolução) com o que a mesa já processou. Só leitura.
+fn fita_abas_json(st: &EstadoFeed, aba: &str, filtro: &Value, max: usize, passo_ms: i64) -> Result<Value, String> {
+    let sessao = st.sessao.as_ref().ok_or("nenhuma sessão aberta")?;
+    let f = wt_core::fita_abas::FiltroAbas::de_json(filtro)?;
+    let negs = &sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())];
+    let faixas = wt_core::fita_abas::Faixas::padrao(&st.ativo.mercado, &st.ativo.cotacao);
+    let agora = st.instante_ms.or_else(|| negs.last().map(|n| n.recep_ms)).unwrap_or(0);
+    wt_core::fita_abas::aba_json(negs, aba, &f, agora, &faixas, max, passo_ms)
+}
+
+#[tauri::command]
+fn mesa_fita_abas(estado: State<'_, Arc<Mutex<EstadoFeed>>>, aba: String, filtro: Value,
+                  max: Option<usize>, passo: Option<i64>) -> Result<Value, String> {
+    let st = estado.lock().unwrap();
+    fita_abas_json(&st, &aba, &filtro, max.unwrap_or(300), passo.unwrap_or(60_000))
 }
 
 /// r47: liga (passos > 0) ou desliga (0) os candles de range.
@@ -2384,6 +2424,10 @@ struct ArgsFiltroFita {
     qtd_min_sats: u64,
     lado: String,
     realce_sats: u64,
+    #[serde(default)]
+    regra: Option<String>,
+    #[serde(default)]
+    janela_ms: Option<i64>,
 }
 
 #[tauri::command]
@@ -2392,7 +2436,8 @@ fn mesa_set_fita_filtro(
     filtro: ArgsFiltroFita,
 ) -> Result<Value, String> {
     let mut st = estado.lock().unwrap();
-    set_fita_filtro(&mut st, filtro.qtd_min_sats, &filtro.lado, filtro.realce_sats)?;
+    set_fita_filtro_r59(&mut st, filtro.qtd_min_sats, &filtro.lado, filtro.realce_sats,
+                        filtro.regra.as_deref().unwrap_or("maior_igual"), filtro.janela_ms.unwrap_or(0))?;
     Ok(estado_json(&st))
 }
 
@@ -3686,6 +3731,7 @@ fn main() {
             mesa_set_fluxo,
             mesa_publicar_tela,
             mesa_cotacoes,
+            mesa_fita_abas,
             mesa_estado,
             mesa_pausar,
             mesa_retomar,
@@ -4651,6 +4697,25 @@ mod testes {
         // ordem de chegada preservada (mais antigo primeiro)
         let ts: Vec<i64> = rows.iter().map(|r| r["t"].as_i64().unwrap()).collect();
         assert!(ts.windows(2).all(|w| w[0] < w[1]));
+        // r59: regra "menor que 1": nenhum dos 6 grandes; corretora vazia na Binance
+        set_fita_filtro_r59(&mut st, 100_000_000, "todos", 0, "menor", 0).unwrap();
+        let e = estado_json(&st);
+        let rows = e["negocios"].as_array().unwrap();
+        assert!(!rows.is_empty() && rows.iter().all(|r| r["agressor"] != "sell" || r["qtd_btc"] != "1.00000000"));
+        assert!(rows.iter().all(|r| r["compradora"].is_null() && r["vendedora"].is_null()));
+        assert_eq!(e["fita_filtro"]["regra"], "menor");
+        assert!(set_fita_filtro_r59(&mut st, 0, "todos", 0, "quase", 0).is_err());
+        assert!(set_fita_filtro_r59(&mut st, 0, "todos", 0, "igual", -1).is_err());
+        // período curto: só o fim da fita
+        set_fita_filtro_r59(&mut st, 0, "todos", 0, "maior_igual", 1).unwrap();
+        let n = estado_json(&st)["negocios"].as_array().unwrap().len();
+        assert!(n < FITA_EXIBIDA, "{n}");
+        // abas: Ordem Original e Saldo por faixa com o que já foi processado
+        let o = fita_abas_json(&st, "ordem_original", &json!({"side": "sell", "lot": 100_000_000}), 50, 60_000).unwrap();
+        assert_eq!(o["total"], 6, "{o}");
+        let sd = fita_abas_json(&st, "saldo", &json!({}), 50, 60_000).unwrap();
+        assert_eq!(sd["agrupado"]["por"], "faixa");
+        assert!(fita_abas_json(&st, "x", &json!({}), 50, 60_000).is_err());
     }
 
     #[test]
@@ -5443,6 +5508,7 @@ mod testes {
                 agressor: if i % 2 == 0 { "buy" } else { "sell" },
                 e_ms: None, t_ms: None, recep_ms: 1000 + i * 1000,
                 saldo_compra_sats: 0, saldo_venda_sats: 0, conta: true,
+                compradora: None, vendedora: None,
             }, None);
         }
         assert!(m.vwap_serie.len() <= 8192, "série com teto");
