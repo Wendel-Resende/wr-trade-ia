@@ -441,6 +441,7 @@
           <option value="zona">zona de preço e tempo</option>
         </select>
         <button id="btn-desenhos-limpar">limpar desenhos</button>
+        <label title="posição, preço médio, ordens abertas e execuções do simulador sobre os candles; tudo simulado, nada sai da mesa"><input id="chk-sim-grafico" type="checkbox" checked> simulador no gráfico</label>
         <span id="desenhos-lista"></span>
         <span id="desenhos-nota" class="nota-nivel"></span>
       </div>
@@ -1372,6 +1373,7 @@ function vazio(box, txt) {
 
 function renderGraficos(e) {
   const m = e.metricas || {};
+  sim_grafico = e.ordens_sim || null;
   const tr = trechoAtual(e); // MESMA janela nos dois painéis (sincronia)
   const seguro = (fn, id) => {
     try { fn(m, tr); } catch (err) { vazio($(id), "erro ao desenhar: " + err); }
@@ -1775,6 +1777,39 @@ document.addEventListener("DOMContentLoaded", () => {
   carregarDesenhos();
 });
 
+// ---- r52: o simulador sobre os candles: preço médio da posição, ordens
+// abertas e execuções. Tudo SIMULADO (nada sai da mesa); só desenho.
+let sim_grafico = null;
+function simGraficoSvg(o, X, Y, t0, t1, lo, hi, X0, X1) {
+  if (!o) return "";
+  const cor = (lado) => lado === "compra" ? "#2ecc71" : "#e74c3c";
+  let s = "";
+  for (const m of o.marcas_dom || []) {
+    if (m.preco_micros < lo || m.preco_micros > hi) continue;
+    const y = Y(m.preco_micros).toFixed(1);
+    s += `<line x1='${X0}' y1='${y}' x2='${X1}' y2='${y}' stroke='${cor(m.lado)}' stroke-dasharray='2 3' stroke-width='1'/>` +
+         `<text x='${X0 + 4}' y='${(+y - 3).toFixed(1)}' fill='${cor(m.lado)}' font-size='10'>SIM ${esc(m.lado)} ${agSats(m.restante_sats)} @ ${px(m.preco_micros)}</text>`;
+  }
+  for (const f of o.execucoes || []) {
+    if (f.ts_ms < t0 || f.ts_ms > t1 || f.preco_micros < lo || f.preco_micros > hi) continue;
+    const x = X(f.ts_ms), y = Y(f.preco_micros);
+    const pts = f.lado === "compra"
+      ? `${x.toFixed(1)},${(y - 1).toFixed(1)} ${(x - 5).toFixed(1)},${(y + 8).toFixed(1)} ${(x + 5).toFixed(1)},${(y + 8).toFixed(1)}`
+      : `${x.toFixed(1)},${(y + 1).toFixed(1)} ${(x - 5).toFixed(1)},${(y - 8).toFixed(1)} ${(x + 5).toFixed(1)},${(y - 8).toFixed(1)}`;
+    s += `<polygon points='${pts}' fill='none' stroke='${cor(f.lado)}' stroke-width='1.3'>` +
+         `<title>SIM ${esc(f.lado)} ${agSats(f.qtd_sats)} @ ${px(f.preco_micros)} às ${fmtH(f.ts_ms)}</title></polygon>`;
+  }
+  const pm = o.preco_medio_micros;
+  if (o.posicao_sats && pm != null && pm >= lo && pm <= hi) {
+    const y = Y(pm).toFixed(1);
+    const lado = o.posicao_sats > 0 ? "compra" : "venda";
+    s += `<line x1='${X0}' y1='${y}' x2='${X1}' y2='${y}' stroke='${cor(lado)}' stroke-width='1.6'/>` +
+         `<text x='${X1 - 2}' y='${(+y + 12).toFixed(1)}' fill='${cor(lado)}' font-size='11' text-anchor='end'>` +
+         `SIM posição ${o.posicao_sats > 0 ? "+" : ""}${agSats(o.posicao_sats)} preço médio ${px(pm)}</text>`;
+  }
+  return s;
+}
+
 function renderCandles(m, tr) {
   const box = $("ch-candles");
   const vel = m.velas || [];
@@ -1833,6 +1868,8 @@ function renderCandles(m, tr) {
   plot += btExecSvg(X, Y, t0, t1);
   plot += niveisSvg(PL, W - PR, Y, lo, hi);
   plot += desenhosSvg(X, Y, t1);
+  const chkSim = typeof document !== "undefined" && document.getElementById ? document.getElementById("chk-sim-grafico") : null;
+  if (!chkSim || chkSim.checked) plot += simGraficoSvg(sim_grafico, X, Y, t0, t1, lo, hi, PL, W - PR);
   ESCALA_C = { W, H, PL, PR, PT, PB, t0, t1, lo, hi };
   s += plot + `</g>`;
   s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
@@ -2692,6 +2729,7 @@ document.addEventListener("keydown", (ev) => {
   executarAtalho(acao);
 }, true);
 $("btn-ajuda").onclick = () => mostrarAjuda();
+$("chk-sim-grafico").onchange = () => { if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo); };
 $("btn-ajuda-fechar").onclick = () => mostrarAjuda(false);
 $("btn-pausar").onclick = () => invoke("mesa_pausar");
 $("btn-retomar").onclick = () => invoke("mesa_retomar");

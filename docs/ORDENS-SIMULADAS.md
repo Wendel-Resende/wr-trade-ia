@@ -91,3 +91,13 @@ texto:
 
 Os atalhos só **propõem**: a aprovação continua sendo o clique em aprovar.
 Ctrl, Alt e tecla presa não disparam nada. Tudo continua só no simulador.
+
+## Simulador no gráfico (r52)
+
+Com **simulador no gráfico** marcado (padrão, na linha de desenhos dos candles), o gráfico de candles mostra:
+
+- **Posição:** linha cheia no preço médio, verde comprado e vermelha vendido, com a quantidade.
+- **Ordens abertas:** linhas pontilhadas no preço de cada ordem limite ou stop ainda ativa, com lado e quantidade restante.
+- **Execuções:** triângulos vazados no instante e no preço de cada execução (para cima compra, para baixo venda); passe o mouse para ver os detalhes.
+
+Tudo tem o prefixo SIM. Nada disso sai da mesa: é o mesmo simulador do DOM, sem corretora e sem conta. Desmarque a caixa para esconder.
