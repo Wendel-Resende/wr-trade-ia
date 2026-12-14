@@ -555,6 +555,7 @@
     <div class="dom-wrap"><table class="bt"><thead><tr>
       <th class="txt">lado</th><th>entrada</th><th>saída</th><th><span class="u-base">BTC</span></th><th>preço entrada</th><th>preço saída</th>
       <th>bruto <span class="u-cot">USDT</span></th><th>custo <span class="u-cot">USDT</span></th><th>líquido <span class="u-cot">USDT</span></th><th class="txt">por que entrou</th><th class="txt">saída</th>
+      <th title="até onde o preço foi a favor e contra antes da saída, pelo último negócio contra o preço médio">a favor / contra <span class="u-cot">USDT</span></th>
     </tr></thead><tbody id="bt-corpo"></tbody></table></div>
     <div class="ag-nota">Resultado sobre a gravação passada: não é previsão nem recomendação. Entradas e saídas a mercado varrendo o livro gravado; fila, latência e custo são estimativas; a ordem simulada não mexe no livro. Absorção é hipótese.</div>
   </section>
@@ -2186,6 +2187,10 @@ function renderBacktest(r) {
       : `${px(s.alvo_efetivo_ticks * ATIVO.tick_micros)} / ${px(s.stop_efetivo_ticks * ATIVO.tick_micros)}`) +
     card(`custo ida e volta por ${ATIVO.base}`, s.custo_ida_volta_ticks == null ? "—"
       : px(s.custo_ida_volta_ticks * ATIVO.tick_micros)) +
+    card("saídas alvo / stop / tempo", s.saidas_por_motivo == null ? "—"
+      : `${s.saidas_por_motivo.alvo} / ${s.saidas_por_motivo.stop} / ${s.saidas_por_motivo.tempo}`) +
+    card(`avanço a favor mediano ${ATIVO.cotacao}`, s.avanco_mediano_ticks == null ? "—"
+      : px(s.avanco_mediano_ticks * ATIVO.tick_micros)) +
     `</div>` +
     (r.operacao_aberta ? `<div>operação aberta no fim (fora das operações e acertos): ${esc(r.operacao_aberta.lado)} ` +
       `${btcTxt(r.operacao_aberta.qtd_sats)} ${ATIVO.base} a ${px(r.operacao_aberta.preco_entrada_micros)}, ` +
@@ -2203,7 +2208,9 @@ function renderBacktest(r) {
     `<td>${btcTxt(o.qtd_sats)}</td><td>${px(o.preco_entrada_micros)}</td><td>${px(o.preco_saida_micros)}</td>` +
     `<td>${usdt(o.bruto_micros)}</td><td>${usdt(o.custo_micros)}</td>` +
     `<td style="color:${o.liquido_micros >= 0 ? "var(--green)" : "var(--red)"}">${usdt(o.liquido_micros)}</td>` +
-    `<td class="txt">${esc(o.motivo_entrada)}</td><td class="txt">${esc(o.motivo_saida)}</td></tr>`).join("");
+    `<td class="txt">${esc(o.motivo_entrada)}</td><td class="txt">${esc(o.motivo_saida)}</td>` +
+    `<td>${o.maior_avanco_ticks == null ? "—" : px(o.maior_avanco_ticks * ATIVO.tick_micros) + " / " +
+      px(o.maior_recuo_ticks * ATIVO.tick_micros)}</td></tr>`).join("");
 }
 $("btn-bt-rodar").onclick = async () => {
   $("btn-bt-rodar").disabled = true;

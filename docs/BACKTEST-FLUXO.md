@@ -118,3 +118,11 @@ de novo na mesma hora.
 - Um dia inteiro (milhões de negócios) pode levar alguns minutos.
 - Não há otimização automática de parâmetros, de propósito: escolher pelo
   melhor resultado da mesma gravação engana.
+
+## Por que as operações saíram (r53)
+
+O resumo traz `saidas_por_motivo` (alvo, stop, tempo, outro) e `avanco_mediano_ticks`. Cada operação traz `maior_avanco_ticks` e `maior_recuo_ticks`: até onde o preço foi a favor e contra antes da saída, medido pelo último negócio contra o preço médio, em passos do ativo. A tela mostra os dois cartões e a coluna **a favor / contra**.
+
+Quando 80% ou mais das operações (com pelo menos 5) saem pelo tempo máximo, aparece um aviso: o resultado então mede sobretudo o `tempo_max_s`, não o alvo. Foi o caso na hora gravada de 14/12 com os padrões do r46: alvo de 2× o custo de ida e volta e 60 s de tempo máximo, quase todas as saídas foram por tempo.
+
+Isso só descreve o que aconteceu na gravação. Não ajusta parâmetro nenhum sozinho.
