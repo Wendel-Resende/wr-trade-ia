@@ -28,6 +28,14 @@
   .foot th.aberta { color: var(--amber); }
   /* r25: Super DOM com fluxo (só leitura) */
   .dom-wrap { overflow: auto; max-height: 70vh; }
+  .bt-form { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 12px; margin: 6px 0; }
+  .bt-form input[type=number] { width: 76px; }
+  .bt-cards { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  .bt-cards div { background: var(--panel2); padding: 6px 10px; border-radius: 6px; font-size: 12px; }
+  .bt-cards b { display: block; font-size: 15px; }
+  table.bt { border-collapse: collapse; width: 100%; font-size: 12px; }
+  table.bt th, table.bt td { padding: 2px 8px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  table.bt td.txt, table.bt th.txt { text-align: left; }
   table.dom { border-collapse: collapse; width: 100%; font-size: 12px; }
   table.dom th, table.dom td { padding: 2px 8px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
   table.dom td.preco { text-align: center; font-weight: 600; background: var(--panel2); }
@@ -98,7 +106,7 @@
      preço e tempo fixos na rolagem, C/V distinguíveis sem cor */
   #sec-foot { grid-column: 1 / -1; min-height: 340px; padding: 8px 12px; }
   /* visões de largura inteira na segunda linha (não espremer numa coluna) */
-  #sec-dom, #sec-repouso { grid-column: 1 / -1; }
+  #sec-dom, #sec-repouso, #sec-bt { grid-column: 1 / -1; }
   #sec-foot h2 { font-size: 13px; color: var(--dim); margin: 4px 0 8px; }
   .foot-grid { overflow: auto; max-height: 56vh; }
   table.foot { border-collapse: separate; border-spacing: 0; font-size: 12px; }
@@ -221,6 +229,7 @@
   <button id="btn-graf">gráficos</button>
   <button id="btn-foot" title="volume executado por preço dentro da vela; lado desconhecido separado; com zoom/arrasto, a grade sincroniza com o recorte dos gráficos">footprint</button>
   <button id="btn-dom" title="Super DOM com fluxo: repouso por preço, variação em 10 s, agressão em 60 s e marcas de rajada; só leitura, sem ordens">DOM</button>
+  <button id="btn-bt" title="testa uma estratégia de fluxo na gravação carregada com a corretora simulada; não envia ordem, não é previsão">backtest</button>
   <button id="btn-repouso" title="ordens em repouso no livro por vela (estado na última atualização aplicada); clique num nível para drill-down da série do tempo">repouso</button>
   <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
   <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores">+</button>
@@ -350,6 +359,36 @@
       <tbody id="dom-corpo"></tbody>
     </table></div>
     <div class="ag-nota">Escada do que o livro e a fita já mostraram até o instante exibido. ▲▼ iniciativa, ○ absorvida (◎ com parede no livro), ◆ varredura; verde = compra agressora, vermelho = venda agressora. Absorção é hipótese. Não é previsão nem recomendação, e não há envio de ordem.</div>
+  </section>
+  <section id="sec-bt" style="display:none">
+    <h2>Backtest de estratégia de fluxo — corretora simulada, nada é enviado</h2>
+    <div class="bt-form">
+      <label>estratégia <select id="bt-estrategia">
+        <option value="seguir_saldo">seguir o saldo de agressão</option>
+        <option value="iniciativa">seguir a iniciativa grande</option>
+        <option value="absorcao_reversao">contra a agressão absorvida</option>
+      </select></label>
+      <label>quantidade BTC <input id="bt-qtd" type="number" step="0.001" min="0.00001" value="0.01"></label>
+      <label class="bt-saldo">janela s <input id="bt-janela" type="number" min="1" max="600" value="10"></label>
+      <label class="bt-saldo">saldo mínimo BTC <input id="bt-limiar" type="number" step="0.1" min="0.01" value="5"></label>
+      <label class="bt-marca"><input id="bt-grande" type="checkbox" checked> só rajada grande</label>
+      <label class="bt-abs"><input id="bt-parede" type="checkbox"> só com parede no livro</label>
+      <label>alvo USDT <input id="bt-alvo" type="number" step="0.5" min="0.01" value="10"></label>
+      <label>stop USDT <input id="bt-stop" type="number" step="0.5" min="0.01" value="10"></label>
+      <label>tempo máx. s <input id="bt-tempo" type="number" min="1" value="60"></label>
+      <label>pausa s <input id="bt-pausa" type="number" min="0" value="5"></label>
+      <label>latência ms <input id="bt-lat" type="number" min="0" max="5000" value="20"></label>
+      <label>custo por lado bps <input id="bt-taxa" type="number" min="0" max="100" value="10"></label>
+      <button id="btn-bt-rodar" class="primary">rodar na gravação</button>
+      <label><input id="bt-no-grafico" type="checkbox" checked> execuções no gráfico</label>
+    </div>
+    <div id="bt-saida" class="ag-nota">Escolha a estratégia e rode. Usa a gravação carregada inteira, linha a linha, sem olhar o futuro.</div>
+    <div id="bt-curva"></div>
+    <div class="dom-wrap"><table class="bt"><thead><tr>
+      <th class="txt">lado</th><th>entrada</th><th>saída</th><th>BTC</th><th>preço entrada</th><th>preço saída</th>
+      <th>bruto USDT</th><th>custo USDT</th><th>líquido USDT</th><th class="txt">por que entrou</th><th class="txt">saída</th>
+    </tr></thead><tbody id="bt-corpo"></tbody></table></div>
+    <div class="ag-nota">Resultado sobre a gravação passada: não é previsão nem recomendação. Entradas e saídas a mercado varrendo o livro gravado; fila, latência e custo são estimativas; a ordem simulada não mexe no livro. Absorção é hipótese.</div>
   </section>
   <section id="sec-repouso" style="display:none">
     <h2 id="repouso-titulo">repouso — ordens em repouso no livro por vela</h2>
@@ -559,6 +598,7 @@ async function atualizar() {
     if (e.carga_seq !== undefined && e.carga_seq !== ultima_carga_seq) {
       ultima_carga_seq = e.carga_seq;
       view = null;
+      bt_res = null; // backtest de outra gravação não vale para esta
       foot_sel = null;
       esconderTooltip();
       $("foot-det").textContent =
@@ -1054,6 +1094,7 @@ function renderCandles(m, tr) {
     if (k.recep_ms < t0 || k.recep_ms > t1) continue;
     plot += marcaSvg(k, +X(k.recep_ms).toFixed(1), +Y(k.preco_micros).toFixed(1));
   }
+  plot += btExecSvg(X, Y, t0, t1);
   s += plot + `</g>`;
   s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
        `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial` +
@@ -1169,6 +1210,8 @@ function setVisao(v) {
   $("sec-foot").style.display = v === "footprint" ? "block" : "none";
   $("sec-repouso").style.display = v === "repouso" ? "block" : "none";
   $("sec-dom").style.display = v === "dom" ? "block" : "none";
+  $("sec-bt").style.display = v === "bt" ? "block" : "none";
+  $("btn-bt").className = v === "bt" ? "primary" : "";
   $("btn-dom").className = v === "dom" ? "primary" : "";
   $("btn-tab").className = v === "tabelas" ? "primary" : "";
   $("btn-graf").className = v === "graficos" ? "primary" : "";
@@ -1213,6 +1256,115 @@ $("btn-calor").onclick = async () => {
   try { await invoke("mesa_set_calor", { ligado: calor_on }); } catch (e) { /* sem efeito */ }
   await atualizar();
 };
+$("btn-bt").onclick = () => setVisao("bt");
+// r28: backtest de estratégia de fluxo na gravação carregada
+let bt_res = null;
+function usdt(micros) {
+  if (micros == null) return "—";
+  return (micros / 1e6).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function btcTxt(sats) {
+  return (sats / 1e8).toLocaleString("pt-BR", { minimumFractionDigits: 4, maximumFractionDigits: 8 });
+}
+function btParams() {
+  const n = (id) => Number($(id).value);
+  return {
+    estrategia: $("bt-estrategia").value,
+    quantidade_sats: Math.round(n("bt-qtd") * 1e8),
+    janela_s: Math.round(n("bt-janela")),
+    limiar_sats: Math.round(n("bt-limiar") * 1e8),
+    so_grande: $("bt-grande").checked,
+    so_parede: $("bt-parede").checked,
+    alvo_ticks: Math.max(1, Math.round(n("bt-alvo") * 100)),
+    stop_ticks: Math.max(1, Math.round(n("bt-stop") * 100)),
+    tempo_max_s: Math.round(n("bt-tempo")),
+    pausa_s: Math.round(n("bt-pausa")),
+    latencia_ms: Math.round(n("bt-lat")),
+    taxa_bps: Math.round(n("bt-taxa")),
+  };
+}
+function btCampos() {
+  const e = $("bt-estrategia").value;
+  document.querySelectorAll(".bt-saldo").forEach(x => x.style.display = e === "seguir_saldo" ? "" : "none");
+  document.querySelectorAll(".bt-marca").forEach(x => x.style.display = e === "seguir_saldo" ? "none" : "");
+  document.querySelectorAll(".bt-abs").forEach(x => x.style.display = e === "absorcao_reversao" ? "" : "none");
+}
+$("bt-estrategia").onchange = btCampos;
+btCampos();
+function curvaSvg(c) {
+  if (!c || c.length < 2) return "";
+  const W = 1000, H = 160, PL = 74, PR = 12, PT = 10, PB = 22;
+  const t0 = c[0][0], t1 = c[c.length - 1][0] || t0 + 1;
+  let lo = Infinity, hi = -Infinity;
+  for (const [, e] of c) { lo = Math.min(lo, e); hi = Math.max(hi, e); }
+  if (hi === lo) { hi += 1e6; lo -= 1e6; }
+  const base = c[0][1];
+  const X = (t) => PL + (t - t0) / Math.max(1, t1 - t0) * (W - PL - PR);
+  const Y = (e) => PT + (hi - e) / (hi - lo) * (H - PT - PB);
+  const pts = c.map(([t, e]) => `${X(t).toFixed(1)},${Y(e).toFixed(1)}`).join(" ");
+  const cor = c[c.length - 1][1] >= base ? "#2ecc71" : "#e74c3c";
+  let s = `<line x1='${PL}' y1='${Y(base).toFixed(1)}' x2='${W - PR}' y2='${Y(base).toFixed(1)}' stroke='#7a8699' stroke-dasharray='3 3'/>`;
+  s += `<text x='${PL - 6}' y='${(Y(hi) + 10).toFixed(1)}' fill='#7a8699' font-size='11' text-anchor='end'>${usdt(hi - base)}</text>`;
+  s += `<text x='${PL - 6}' y='${(Y(lo)).toFixed(1)}' fill='#7a8699' font-size='11' text-anchor='end'>${usdt(lo - base)}</text>`;
+  s += `<text x='${PL}' y='${H - 6}' fill='#7a8699' font-size='11'>${fmtH(t0)}</text>`;
+  s += `<text x='${W - PR}' y='${H - 6}' fill='#7a8699' font-size='11' text-anchor='end'>${fmtH(t1)}</text>`;
+  s += `<polyline points='${pts}' fill='none' stroke='${cor}' stroke-width='1.6'/>`;
+  return `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='resultado acumulado do backtest em USDT'>${s}</svg>`;
+}
+function renderBacktest(r) {
+  const out = $("bt-saida"), corpo = $("bt-corpo");
+  if (!r) return;
+  if (r.estado !== "ok") {
+    out.textContent = "não rodou: " + (r.erro || "erro desconhecido");
+    $("bt-curva").innerHTML = ""; corpo.innerHTML = "";
+    return;
+  }
+  const s = r.resumo;
+  const card = (t, v) => `<div>${esc(t)}<b>${esc(v)}</b></div>`;
+  out.innerHTML = `<div class="bt-cards">` +
+    card("operações", String(s.operacoes)) +
+    card("acertos", `${s.acertos} (${String(s.taxa_acerto_pct).replace(".", ",")}%)`) +
+    card("líquido USDT", usdt(s.resultado_liquido_micros)) +
+    card("bruto USDT", usdt(s.resultado_bruto_micros)) +
+    card("custos USDT", usdt(s.custos_micros)) +
+    card("maior queda USDT", usdt(s.maior_queda_micros)) +
+    card("fator de lucro", s.fator_lucro == null ? "—" : String(s.fator_lucro).replace(".", ",")) +
+    card("posição no fim BTC", btcTxt(s.posicao_final_sats)) +
+    `</div>` +
+    (s.bloqueios ? `<div>${s.bloqueios} pedido(s) barrado(s) pelo executor ou pelo risco: ${esc((r.bloqueios || []).slice(0, 3).join("; "))}</div>` : "") +
+    (s.conflitos ? `<div>conflitos na máquina de estados: ${s.conflitos}</div>` : "") +
+    `<div>${esc(r.aviso)}</div>`;
+  $("bt-curva").innerHTML = curvaSvg(r.curva);
+  corpo.innerHTML = (r.operacoes || []).slice().reverse().map(o =>
+    `<tr><td class="txt">${o.lado}</td><td>${fmtH(o.entrada_ms)}</td><td>${fmtH(o.saida_ms)}</td>` +
+    `<td>${btcTxt(o.qtd_sats)}</td><td>${usdt(o.preco_entrada_micros)}</td><td>${usdt(o.preco_saida_micros)}</td>` +
+    `<td>${usdt(o.bruto_micros)}</td><td>${usdt(o.custo_micros)}</td>` +
+    `<td style="color:${o.liquido_micros >= 0 ? "var(--green)" : "var(--red)"}">${usdt(o.liquido_micros)}</td>` +
+    `<td class="txt">${esc(o.motivo_entrada)}</td><td class="txt">${esc(o.motivo_saida)}</td></tr>`).join("");
+}
+$("btn-bt-rodar").onclick = async () => {
+  $("btn-bt-rodar").disabled = true;
+  $("bt-saida").textContent = "rodando na gravação…";
+  try { bt_res = await invoke("mesa_backtest", { params: btParams() }); }
+  catch (err) { bt_res = { estado: "erro", erro: String(err) }; }
+  $("btn-bt-rodar").disabled = false;
+  renderBacktest(bt_res);
+};
+$("bt-no-grafico").onchange = () => { if (e_ultimo && visao === "graficos") renderGraficos(e_ultimo); };
+// execuções do backtest no gráfico de candles (mesmo eixo: recepção local)
+function btExecSvg(X, Y, t0, t1) {
+  if (!bt_res || bt_res.estado !== "ok" || !$("bt-no-grafico").checked) return "";
+  let s = "";
+  for (const f of bt_res.execucoes || []) {
+    if (f.ts_ms < t0 || f.ts_ms > t1) continue;
+    const x = X(f.ts_ms), y = Y(f.preco_micros);
+    const pts = f.lado === "compra"
+      ? `${x},${y + 2} ${x - 6},${y + 12} ${x + 6},${y + 12}`
+      : `${x},${y - 2} ${x - 6},${y - 12} ${x + 6},${y - 12}`;
+    s += `<polygon points='${pts}' fill='#f1c40f' stroke='#000' stroke-width='0.6'><title>backtest: ${f.lado} ${btcTxt(f.qtd_sats)} BTC a ${usdt(f.preco_micros)} às ${fmtH(f.ts_ms)}</title></polygon>`;
+  }
+  return s;
+}
 $("btn-graf").onclick = () => setVisao("graficos");
 $("btn-foot").onclick = () => setVisao("footprint");
 $("btn-repouso").onclick = () => setVisao("repouso");
