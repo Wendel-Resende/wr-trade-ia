@@ -458,6 +458,7 @@
       <div class="sim-faixa">SIMULADO — nenhuma ordem sai daqui: sem corretora, sem conta, sem envio real. Cada proposta só vai ao simulador depois de você aprovar.</div>
       <div class="sim-boleta">
         <label><input type="checkbox" id="chk-sim-dom" /> propor clicando no DOM</label>
+        <label title="com o Super DOM na tela e fora de um campo de texto: C propõe compra a mercado, V propõe venda, Z propõe zerar, Esc cancela todas. Toda proposta ainda espera a sua aprovação."><input type="checkbox" id="chk-sim-atalhos" /> atalhos C/V/Z/Esc</label>
         qtd <input id="inp-sim-qtd" type="number" min="0.00001" step="0.001" value="0.01" /> <span class="u-base">BTC</span>
         tipo <select id="sel-sim-tipo" title="clique na coluna de repouso de compra (compra) ou de venda (venda)">
           <option value="limite" selected>limite</option><option value="stop">stop</option>
@@ -1132,6 +1133,24 @@ $("btn-sim-limites").onclick = (ev) => {
   simChamar("mesa_ordem_limites", { limites: { max_ordem_sats: s("inp-sim-lim-ordem"), max_posicao_sats: s("inp-sim-lim-pos") } });
 };
 $("chk-sim-dom").onchange = () => { if (e_ultimo) renderDom(e_ultimo.dom); };
+// Atalhos de teclado do simulador: só propõem (a aprovação continua no
+// clique), só com o DOM na tela, ligados pela caixa e fora de campos de texto.
+function atalhoSim(ev, ligado, domVisivel) {
+  if (!ligado || !domVisivel || ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat) return null;
+  const alvo = ev.target && ev.target.tagName;
+  if (alvo === "INPUT" || alvo === "SELECT" || alvo === "TEXTAREA") return null;
+  const k = (ev.key || "").toLowerCase();
+  return k === "c" ? "compra" : k === "v" ? "venda" : k === "z" ? "zerar" : k === "escape" ? "cancelar" : null;
+}
+document.addEventListener("keydown", (ev) => {
+  const chk = document.getElementById("chk-sim-atalhos");
+  const acao = atalhoSim(ev, chk && chk.checked, vendoDom());
+  if (!acao) return;
+  ev.preventDefault();
+  if (acao === "compra" || acao === "venda") simPropor(acao, "mercado");
+  else if (acao === "zerar") simChamar("mesa_ordem_zerar");
+  else simChamar("mesa_ordem_cancelar", { ordem: null });
+});
 
 // ---- gráficos (SVG inline; mesmo motor, só dados já processados) ----
 let visao = "tabelas";
