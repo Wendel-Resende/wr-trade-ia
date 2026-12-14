@@ -85,3 +85,14 @@ Cada ponto vira tempo (ms) e preço no passo do ativo. Clique fora da área úti
 Os desenhos ficam guardados por ativo no armazenamento local da mesa (até 30). A lista ao lado da caixa mostra cada um; clique para remover, ou use **limpar desenhos**. Trocar de ativo carrega os desenhos daquele ativo.
 
 São só desenho na tela: não viram ordem, não viram alerta e não entram no backtest nem no MCP.
+
+## Saldo de agressão acumulado (r50)
+
+Painel **saldo de agressão acumulado da sessão** na visão gráficos, na mesma escala de tempo e no mesmo zoom dos candles. Cada degrau é o saldo (compra agressora menos venda agressora) somado desde o início da sessão até o fim daquela vela. É o que outras plataformas chamam de delta cumulativo.
+
+- Conta desde o início da sessão, não do começo da janela exibida: as velas que saíram da janela continuam no acumulado.
+- Agressor desconhecido fica fora, como no saldo da tela; reenvio exato não conta duas vezes.
+- O valor da última vela exibida aparece no topo; se a vela ainda está em formação, o painel avisa.
+- `velas.csv` da exportação traz a mesma coluna (`saldo_acumulado`, `saldo_acumulado_sats`).
+
+Descreve o que já aconteceu na fita. Preço subindo com acumulado caindo (ou o contrário) é uma divergência para conferir no livro, não um sinal.

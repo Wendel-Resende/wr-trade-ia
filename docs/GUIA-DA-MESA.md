@@ -90,6 +90,8 @@ Cada linha diz onde fica, o que conferir na tela e onde está o detalhe.
   - **Desenhos:** escolha linha, linha estendida ou zona na caixa
     **desenho** e clique dois pontos no gráfico. Ficam guardados por ativo;
     clique na lista para remover.
+  - **Saldo acumulado:** painel abaixo dos candles com o saldo de agressão
+    somado desde o início da sessão, no mesmo zoom.
   - **Candles de range:** no painel de baixo, marque **ligar** e escolha
     os passos. Cada vela fecha quando o preço anda esse tanto, com o saldo
     de agressão da vela embaixo.

@@ -988,10 +988,14 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     // legível sem carregar sessões longas inteiras; o acumulado da sessão
     // (VWAP num/den, n_contados) permanece completo no estado.
     let velas_all_owned = st.metricas.candles_periodo(st.periodo_ui);
-    let velas_all: &[(i64, CandleAgg)] =
-        &velas_all_owned[velas_all_owned.len().saturating_sub(900)..];
+    let corte = velas_all_owned.len().saturating_sub(900);
+    let velas_all: &[(i64, CandleAgg)] = &velas_all_owned[corte..];
+    // r50: saldo de agressão acumulado da SESSÃO no fim de cada vela (delta
+    // cumulativo): parte do que ficou antes da janela exibida, não de zero.
+    let mut acum: i128 = velas_all_owned[..corte].iter().map(|(_, c)| c.liq).sum();
     let velas: Vec<Value> = velas_all.iter().map(|(b, c)| {
             let parcial = agora_ms.map_or(true, |a| (b + 1) * st.periodo_ui > a);
+            acum += c.liq;
             json!({
                 "ini_ms": b * st.periodo_ui,
                 "o": formatar_preco(c.o).trim().to_string(),
@@ -1008,6 +1012,7 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
                 "vol_sell_sats": c.vol_sell_sats,
                 "liq_btc": btc_signed(c.liq),
                 "liq_sats": c.liq,
+                "saldo_acum_sats": acum,
                 "n": c.n,
                 "parcial": parcial,
             })
@@ -4286,6 +4291,33 @@ mod testes {
         // segunda exportação no mesmo instante vai para outra pasta
         let r2 = exportar_csv(&st, 1_765_674_123_004).unwrap();
         assert_ne!(r["pasta"], r2["pasta"]);
+    }
+
+    #[test]
+    fn saldo_acumulado_parte_da_sessao_nao_da_janela() {
+        let tr = |t: i64, hora: i64, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": "90001.00", "q": "0.10000000", "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        // 1000 velas de 1 s: compra nas 100 primeiras, depois alterna
+        for i in 0..1000i64 {
+            linhas.push(tr(i + 1, 2_000 + i * 1000, i >= 100 && i % 2 == 1));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 2_000_000}));
+        let dir = sessao_sintetica("cvd", &linhas);
+        let mut st = estado_com(&dir);
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        let v = e["metricas"]["velas"].as_array().unwrap();
+        assert_eq!(v.len(), 900);
+        let soma: i128 = v.iter().map(|x| x["liq_sats"].as_i64().unwrap() as i128).sum();
+        let ult = v.last().unwrap()["saldo_acum_sats"].as_i64().unwrap() as i128;
+        // 100 compras fora da janela entram no acumulado
+        assert_eq!(ult, soma + 100 * 10_000_000);
+        assert_eq!(ult, (100 + 450 - 450) * 10_000_000);
+        let pri = &v[0];
+        assert_eq!(pri["saldo_acum_sats"].as_i64().unwrap() as i128,
+                   100 * 10_000_000 + pri["liq_sats"].as_i64().unwrap() as i128);
     }
 
     fn st_negocios_ate(linhas: &[Value], n: usize) -> usize {

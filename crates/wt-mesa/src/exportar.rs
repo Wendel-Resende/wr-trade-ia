@@ -76,14 +76,17 @@ pub fn csv_negocios(negocios: &[LinhaNegocio], hora: &dyn Fn(i64) -> String) -> 
 pub fn csv_velas(velas: &[VelaCsv], periodo_ms: i64, hora: &dyn Fn(i64) -> String) -> String {
     let mut s = String::from(
         "ini_ms,ini_utc,periodo_ms,abertura,maxima,minima,fechamento,volume,compra,venda,\
-         desconhecido,saldo,saldo_sats,negocios\n",
+         desconhecido,saldo,saldo_sats,saldo_acumulado,saldo_acumulado_sats,negocios\n",
     );
+    // velas desde o início da sessão: o acumulado é o delta cumulativo
+    let mut acum: i128 = 0;
     for v in velas {
         let desc = v.vol_sats.saturating_sub(v.compra_sats + v.venda_sats);
         let saldo = v.compra_sats as i128 - v.venda_sats as i128;
+        acum += saldo;
         let _ = writeln!(
             s,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             v.ini_ms,
             hora(v.ini_ms),
             periodo_ms,
@@ -97,6 +100,8 @@ pub fn csv_velas(velas: &[VelaCsv], periodo_ms: i64, hora: &dyn Fn(i64) -> Strin
             decimal(desc as i128, 8),
             decimal(saldo, 8),
             saldo,
+            decimal(acum, 8),
+            acum,
             v.n,
         );
     }
@@ -197,10 +202,13 @@ mod testes {
     fn velas_separam_desconhecido_do_saldo() {
         let h = |_: i64| "x".to_string();
         let v = [VelaCsv { ini_ms: 1000, o: 1_000_000, h: 3_000_000, l: 1_000_000, c: 2_000_000,
-                           vol_sats: 10, compra_sats: 6, venda_sats: 3, n: 4 }];
+                           vol_sats: 10, compra_sats: 6, venda_sats: 3, n: 4 },
+                 VelaCsv { ini_ms: 2000, o: 2_000_000, h: 2_000_000, l: 2_000_000, c: 2_000_000,
+                           vol_sats: 5, compra_sats: 0, venda_sats: 5, n: 1 }];
         let c = csv_velas(&v, 1000, &h);
         let l: Vec<&str> = c.lines().collect();
-        assert_eq!(l[1], "1000,x,1000,1,3,1,2,0.0000001,0.00000006,0.00000003,0.00000001,0.00000003,3,4");
+        assert_eq!(l[1], "1000,x,1000,1,3,1,2,0.0000001,0.00000006,0.00000003,0.00000001,0.00000003,3,0.00000003,3,4");
+        assert!(l[2].ends_with(",-0.00000005,-5,-0.00000002,-2,1"), "{}", l[2]);
         assert_eq!(l[0].split(',').count(), l[1].split(',').count());
     }
 

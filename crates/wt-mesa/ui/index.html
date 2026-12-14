@@ -131,6 +131,8 @@
   /* r47: candles de range em linha própria, largura toda */
   .linha2.graficos #sec-range { grid-column: 1 / -1; min-height: 280px; }
   .linha2.operacao #sec-range { display: none; }
+  .linha2.graficos #sec-cvd { grid-column: 1 / -1; }
+  .linha2.operacao #sec-cvd { display: none; }
   #sec-range .ctl-range { font-size: 12px; margin-bottom: 4px; }
   #sec-range .ctl-range input[type=number] { width: 70px; }
   .linha2.operacao #sec-dom { grid-column: auto; } /* ao lado dos candles, não embaixo */
@@ -442,6 +444,10 @@
     <section id="sec-volliq">
       <h2 id="h2-volliq">volume e saldo por intervalo (1 s)</h2>
       <div class="chart" id="ch-volliq"></div>
+    </section>
+    <section id="sec-cvd">
+      <h2 id="h2-cvd">saldo de agressão acumulado da sessão (delta cumulativo) no fim de cada vela; desconhecido fora</h2>
+      <div class="chart" id="ch-cvd"></div>
     </section>
     <section id="sec-range">
       <h2 id="h2-range">candles de range: cada vela fecha quando o preço anda N passos, não pelo relógio</h2>
@@ -1362,6 +1368,7 @@ function renderGraficos(e) {
   seguro(renderCandles, "ch-candles");
   seguro(renderVolLiq, "ch-volliq");
   seguro(renderPerfil, "ch-perfil");
+  seguro(renderCvd, "ch-cvd");
   try { renderRange(e.range); } catch (err) { vazio($("ch-range"), "erro ao desenhar: " + err); }
 }
 
@@ -1824,6 +1831,55 @@ function renderCandles(m, tr) {
        indLegenda() +
        `</text>`;
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles de ${per / 1000} s e VWAP cumulativo'>${s}</svg>`;
+}
+
+// ---- r50: saldo de agressão acumulado da sessão (delta cumulativo), na
+// mesma escala de tempo dos candles. Cada ponto é o acumulado no fim da
+// vela, contado desde o início da sessão (não da janela). Descreve o que
+// já aconteceu; não é previsão.
+function renderCvd(m, tr) {
+  const box = $("ch-cvd");
+  const vel = (m.velas || []).filter(v => Number.isFinite(v.saldo_acum_sats));
+  if (!vel.length) return vazio(box, "sem velas processadas ainda");
+  const per = m.periodo_ms || 1000;
+  const W = 1000, H = 190, PL = 74, PR = 12, PT = 16, PB = 24;
+  const t0 = tr ? tr[0] : vel[0].ini_ms;
+  const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
+  const vis = vel.filter(v => !tr || interseca(v, tr, per));
+  if (!vis.length) return vazio(box, "sem velas no trecho exibido");
+  let lo = 0, hi = 0;
+  for (const v of vis) { lo = Math.min(lo, v.saldo_acum_sats); hi = Math.max(hi, v.saldo_acum_sats); }
+  if (hi === lo) hi = lo + 1;
+  const pad = (hi - lo) * 0.08;
+  lo -= pad; hi += pad;
+  const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
+  const Y = (q) => PT + (hi - q) / (hi - lo) * (H - PT - PB);
+  const base = ATIVO.base || "BTC";
+  const fmtQ = (q) => (q > 0 ? "+" : "") + (q / 1e8).toFixed(4);
+  let s = `<clipPath id='clip-cvd'><rect x='${PL}' y='${PT - 4}' width='${W - PL - PR}' height='${H - PT - PB + 4}'/></clipPath>`;
+  for (const q of [hi - pad, 0, lo + pad]) {
+    s += `<line x1='${PL}' y1='${Y(q).toFixed(1)}' x2='${W - PR}' y2='${Y(q).toFixed(1)}' stroke='${q === 0 ? "#7a8699" : "#1d2733"}'` +
+         (q === 0 ? ` stroke-dasharray='4 3'` : "") + `/>`;
+    s += `<text x='${PL - 6}' y='${(Y(q) + 4).toFixed(1)}' fill='#7a8699' font-size='11' text-anchor='end'>${fmtQ(q)}</text>`;
+  }
+  // degraus: o acumulado vale do fim de uma vela até o fim da próxima
+  let pts = "";
+  let ant = null;
+  for (const v of vis) {
+    const xf = X(v.ini_ms + per).toFixed(1);
+    const xi = X(v.ini_ms).toFixed(1);
+    const y = Y(v.saldo_acum_sats).toFixed(1);
+    if (ant != null) pts += ` ${xi},${ant}`;
+    pts += ` ${xi},${y} ${xf},${y}`;
+    ant = y;
+  }
+  s += `<g clip-path='url(#clip-cvd)'><polyline points='${pts.trim()}' fill='none' stroke='#d7e0ea' stroke-width='1.4'/></g>`;
+  const ult = vis[vis.length - 1];
+  const cor = ult.saldo_acum_sats > 0 ? "#2ecc71" : ult.saldo_acum_sats < 0 ? "#e74c3c" : "#7a8699";
+  s += `<text x='${PL}' y='${PT - 4}' fill='#7a8699' font-size='11'>acumulado no fim da última vela exibida: ` +
+       `<tspan fill='${cor}'>${fmtQ(ult.saldo_acum_sats)} ${esc(base)}</tspan>` +
+       (ult.parcial ? " (vela em formação)" : "") + ` · tracejado = zero</text>`;
+  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='saldo de agressão acumulado da sessão'>${s}</svg>`;
 }
 
 function renderVolLiq(m, tr) {
