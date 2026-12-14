@@ -110,7 +110,7 @@ fn tools_list() -> Value {
                  "until_line":{"type":"integer","description":"opcional: lê só as primeiras N linhas da fita"},
                  "max_candles":{"type":"integer","description":"velas devolvidas (as mais recentes), padrão 100, máximo 2000"}},
                "required":["session"]})),
-        tool("desk.snapshot", "O que está na tela do operador nesta sessão (só leitura): desenhos e níveis do gráfico, Calculadora Pivot, regras de coloração, alertas de preço disparados e opções da Força de Agressão. Gravado pela mesa; o agente não altera. Não é ordem nem sinal",
+        tool("desk.snapshot", "O que está na tela do operador nesta sessão (só leitura): desenhos e níveis do gráfico, Calculadora Pivot, regras de coloração, alertas de preço disparados, opções da Força de Agressão e os indicadores que o operador adicionou ao gráfico (o gráfico abre sem nenhum). Gravado pela mesa; o agente não altera. Não é ordem nem sinal",
              json!({"type":"object","properties":{
                  "session":{"type":"string","description":"pasta da sessão dentro da raiz --sessoes"}},
                "required":["session"]})),

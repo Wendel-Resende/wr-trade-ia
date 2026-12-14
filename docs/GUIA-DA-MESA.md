@@ -87,9 +87,13 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
 ### Candles, indicadores, níveis e desenhos
 - **Onde:** telas **Leitura do fluxo**, **Gráficos** e **Operação**.
 - **Conferir:**
-  - **Indicadores:** MME, MMA, Bollinger e bandas da VWAP pelo menu
-    **indicadores**.
-  - **Marcas de agressão:** botão **marcas de agressão**.
+  - **Gráfico limpo:** ao abrir, nenhum indicador, nenhuma VWAP e nenhuma
+    marca de agressão.
+  - **Indicadores:** botão **indicadores** acima dos candles (ou
+    **Ferramentas › indicadores**): adicione MME, MMA, Bollinger, VWAP ou
+    bandas da VWAP; mude períodos, desvios e cor; **remover** tira. A lista
+    fica no layout do desktop. Detalhe em `docs/INDICADORES.md`.
+  - **Marcas de agressão:** botão **marcas de agressão** (desligado ao abrir).
   - **Navegação:** zoom e arrasto, e **voltar ao mais recente**.
   - **Níveis de preço:** digite um preço e clique em **+ nível**. A linha
     aparece no gráfico, fica guardada por ativo neste computador e avisa
