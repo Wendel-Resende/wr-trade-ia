@@ -9,7 +9,7 @@ Os arquivos vão para `<pasta da sessão>/exportacoes/AAAAMMDD-HHMMSS-mmm/` (hor
 | Arquivo | Uma linha por | Colunas |
 |---|---|---|
 | `negocios.csv` | negócio processado | linha da fita, recepção (ms e UTC), execução na bolsa (ms), preço, quantidade, agressor (`buy`, `sell`, `unknown`), `conta`, saldo acumulado de compra, venda e líquido |
-| `velas.csv` | vela do período escolhido na tela (1, 5, 15 ou 60 s) | início (ms e UTC), abertura, máxima, mínima, fechamento, volume, compra, venda, desconhecido, saldo, negócios |
+| `velas.csv` | vela do período escolhido na tela (1, 5, 15 ou 60 s) | início (ms e UTC), abertura, máxima, mínima, fechamento, volume, compra, venda, desconhecido, saldo, saldo acumulado da sessão, negócios |
 | `volume_preco.csv` | preço com negócio | preço, volume, compra, venda, desconhecido, saldo |
 
 Regras, as mesmas da tela:
