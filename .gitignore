@@ -7,3 +7,5 @@ data/
 .env
 crates/wt-ui/gen/
 crates/wt-mesa/gen/
+conferencia*.json
+conferencia*.txt
