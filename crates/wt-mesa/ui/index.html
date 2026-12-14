@@ -230,7 +230,11 @@
   #ch-candles.desenhando svg { cursor: crosshair; }
   .graf-linha { flex: 1 1 auto; min-height: 0; display: flex; gap: 4px; }
   .graf-linha .chart { flex: 1 1 auto; min-width: 0; }
-  .ferramentas { flex: none; display: flex; flex-direction: column; gap: 3px; padding-top: 4px; }
+  .ferramentas { flex: none; display: flex; flex-direction: column; gap: 3px; padding-top: 4px; overflow-y: auto; max-height: 100%; }
+  #btn-ima.on { color: #ffd866; border-color: #ffd866; background: #2a2614; }
+  .dz.sel { color: #ffd866; border-color: #ffd866; }
+  #inp-desenho-texto { width: 120px; }
+  .fibo-cfg input[type=text] { width: 190px; }
   .ferramentas button { width: 28px; height: 26px; padding: 0; font-size: 14px; color: var(--dim); }
   .ferramentas button.on { color: #ff79c6; border-color: #ff79c6; background: #2a1624; }
   .ferramentas .sep { height: 1px; background: var(--line); margin: 3px 2px; }
@@ -342,8 +346,18 @@
     </div>
   </details>
   <details class="menu mn" id="mn-ferramentas">
-    <summary title="indicadores do gráfico e aviso sonoro dos alertas">Ferramentas</summary>
+    <summary title="indicadores do gráfico, Fibonacci e aviso sonoro dos alertas">Ferramentas</summary>
     <div class="layout-menu">
+  <details id="det-fibo" class="menu sub">
+    <summary class="sub" title="níveis do Fibonacci de preço e da projeção">Fibonacci</summary>
+    <div class="layout-menu fibo-cfg">
+      <div>preço (%): <input type="text" id="inp-fibo-ret"></div>
+      <div>projeção (%): <input type="text" id="inp-fibo-proj"></div>
+      <div>texto na linha: <select id="sel-fibo-texto"><option value="direita">à direita</option><option value="esquerda">à esquerda</option><option value="nenhum">não mostrar</option></select>
+        <button id="btn-fibo-padrao">padrão</button></div>
+      <div class="ag-nota">Níveis separados por espaço, de −500 a 1000, até 12. No Fibonacci de preço, 0% fica no ponto final e 100% no inicial. A projeção sai do 3º ponto com a distância do 1º ao 2º. Desenho na tela, não é previsão.</div>
+    </div>
+  </details>
   <details id="det-ind" class="menu sub">
     <summary class="sub" title="médias, Bollinger e bandas da VWAP sobre os candles; descrevem o que já aconteceu, não são previsão">indicadores</summary>
     <div class="layout-menu">
@@ -523,23 +537,50 @@
         <span id="desenhos-lista"></span>
         <span id="niveis-nota" class="nota-nivel"></span>
         <span id="desenhos-nota" class="nota-nivel"></span>
+        <input id="inp-desenho-texto" type="text" maxlength="80" placeholder="texto do desenho" title="texto da ferramenta T; com um texto selecionado, mudar aqui edita ele">
+        <label title="sem marcar, depois de cada desenho a barra volta ao cursor"><input id="chk-desenho-manter" type="checkbox"> manter ferramenta</label>
         <select id="sel-desenho" hidden>
           <option value="">nenhum</option>
           <option value="nivel">nível de preço (1 clique)</option>
-          <option value="linha">linha (2 cliques)</option>
+          <option value="linha">segmento (2 cliques)</option>
           <option value="raio">linha estendida à direita</option>
+          <option value="vertical">linha vertical</option>
           <option value="zona">zona de preço e tempo</option>
+          <option value="elipse">elipse</option>
+          <option value="texto">texto</option>
+          <option value="seta_c">seta para cima</option>
+          <option value="seta_v">seta para baixo</option>
+          <option value="fibo">Fibonacci de preço</option>
+          <option value="projecao">projeção de Fibonacci</option>
+          <option value="canal">canal</option>
+          <option value="regressao">regressão linear</option>
+          <option value="desvio">canal de desvio padrão</option>
+          <option value="pitchfork">pitchfork</option>
         </select>
       </div>
       <div class="graf-linha">
         <div class="ferramentas" role="toolbar" aria-label="ferramentas de desenho">
-          <button data-ferr="" class="on" title="cursor: arrastar e dar zoom no gráfico">↖</button>
-          <button data-ferr="nivel" title="nível de preço: um clique no gráfico marca uma linha horizontal">─</button>
-          <button data-ferr="linha" title="linha: dois cliques no gráfico">╱</button>
-          <button data-ferr="raio" title="linha estendida à direita: dois cliques, segue até a borda">↗</button>
-          <button data-ferr="zona" title="zona de preço e tempo: dois cliques nos cantos">▭</button>
+          <button data-ferr="" class="on" title="cursor: arrastar e dar zoom no gráfico; clique num desenho seleciona, arrastar move, Delete apaga, Esc solta">↖</button>
+          <button id="btn-ima" title="ímã: o ponto gruda na máxima, mínima, abertura ou fechamento da vela">∩</button>
           <span class="sep"></span>
-          <button id="btn-desenhos-limpar" title="apaga as linhas e zonas deste ativo (os níveis ficam)">⌫</button>
+          <button data-ferr="nivel" title="nível de preço: um clique no gráfico marca uma linha horizontal">─</button>
+          <button data-ferr="linha" title="segmento de reta: dois cliques">╱</button>
+          <button data-ferr="raio" title="linha estendida à direita: dois cliques, segue até a borda">↗</button>
+          <button data-ferr="vertical" title="linha vertical: um clique no instante">│</button>
+          <button data-ferr="zona" title="zona de preço e tempo (retângulo): dois cliques nos cantos">▭</button>
+          <button data-ferr="elipse" title="elipse: dois cliques nos cantos">◯</button>
+          <button data-ferr="texto" title="texto: escreva no campo acima do gráfico e clique onde ele vai">T</button>
+          <button data-ferr="seta_c" title="seta para cima: um clique">▲</button>
+          <button data-ferr="seta_v" title="seta para baixo: um clique">▼</button>
+          <span class="sep"></span>
+          <button data-ferr="fibo" title="Fibonacci de preço: dois cliques (início e fim do movimento); níveis no menu Ferramentas">F%</button>
+          <button data-ferr="projecao" title="projeção de Fibonacci: três cliques (A, B, C); a projeção sai de C com a distância de A a B">Fp</button>
+          <button data-ferr="canal" title="canal: dois cliques na reta e um terceiro na paralela">⫽</button>
+          <button data-ferr="regressao" title="regressão linear do fechamento das velas entre dois instantes">R</button>
+          <button data-ferr="desvio" title="canal de desvio padrão: regressão ± 2 desvios dos fechamentos entre dois instantes">σ</button>
+          <button data-ferr="pitchfork" title="pitchfork (tridente): três cliques; a mediana sai do 1º pelo meio do 2º e do 3º">Ψ</button>
+          <span class="sep"></span>
+          <button id="btn-desenhos-limpar" title="apaga os desenhos deste ativo (os níveis ficam)">⌫</button>
         </div>
         <div class="chart" id="ch-candles"></div>
       </div>
@@ -1744,26 +1785,67 @@ document.addEventListener("DOMContentLoaded", () => {
   carregarNiveis();
 });
 
-// ---- desenhos no gráfico de candles (r48): linhas, linhas estendidas e
-// zonas, marcadas com dois cliques. Só desenho na tela, guardado por ativo
-// no armazenamento local; não é ordem, não é sinal, não alimenta nada.
-let DESENHOS = [];        // {tipo, a:{t,p}, b:{t,p}} com t em ms e p em micros
-let desenhoModo = "";     // "", "nivel", "linha", "raio", "zona"
-let desenhoPonto = null;  // primeiro clique, à espera do segundo
+// ---- desenhos no gráfico de candles (r48; barra completa desde r56).
+// Só desenho na tela, guardado por ativo no armazenamento local; não é
+// ordem, não é sinal, não alimenta nada. Pontos em {t (ms), p (micros)}.
+let DESENHOS = [];        // {tipo, a, b?, c?, texto?}
+let desenhoModo = "";     // "" (cursor) ou um tipo de TIPOS_DESENHO / "nivel"
+let desenhoPonto = null;  // pontos já marcados do desenho em andamento
+let desenhoSel = -1;      // desenho selecionado (Delete apaga, arrastar move)
 let ESCALA_C = null;      // escala do último desenho dos candles
-const DESENHOS_MAX = 30;
-const TIPOS_DESENHO = ["linha", "raio", "zona"];
+let ima_on = false;       // modo magnético: o preço gruda na máxima, mínima, abertura ou fechamento da vela
+const DESENHOS_MAX = 60;
+// quantos cliques cada ferramenta pede
+const PONTOS_DESENHO = {
+  linha: 2, raio: 2, zona: 2, vertical: 1, elipse: 2, texto: 1, seta_c: 1, seta_v: 1,
+  fibo: 2, projecao: 3, canal: 3, regressao: 2, desvio: 2, pitchfork: 3,
+};
+const TIPOS_DESENHO = Object.keys(PONTOS_DESENHO);
+const NOME_DESENHO = {
+  linha: "segmento", raio: "linha estendida", zona: "zona", vertical: "linha vertical", elipse: "elipse",
+  texto: "texto", seta_c: "seta para cima", seta_v: "seta para baixo", fibo: "Fibonacci de preço",
+  projecao: "projeção de Fibonacci", canal: "canal", regressao: "regressão linear",
+  desvio: "canal de desvio padrão", pitchfork: "pitchfork",
+};
+// níveis de Fibonacci (em %) e onde vai o texto da linha; configuráveis
+const FIBO_PADRAO = { ret: [0, 38.2, 50, 61.8, 100], proj: [0, 38.2, 50, 61.8, 100, 161.8], texto: "direita" };
+function limparNiveisFibo(v, padrao) {
+  if (!Array.isArray(v)) return padrao.slice();
+  const ok = [...new Set(v.map(Number).filter(x => Number.isFinite(x) && x >= -500 && x <= 1000)
+    .map(x => Math.round(x * 100) / 100))].sort((a, b) => a - b).slice(0, 12);
+  return ok.length ? ok : padrao.slice();
+}
+function limparFibo(f) {
+  const o = f && typeof f === "object" ? f : {};
+  return { ret: limparNiveisFibo(o.ret, FIBO_PADRAO.ret), proj: limparNiveisFibo(o.proj, FIBO_PADRAO.proj),
+           texto: ["direita", "esquerda", "nenhum"].includes(o.texto) ? o.texto : FIBO_PADRAO.texto };
+}
+let FIBO = limparFibo(lerJson("wt-mesa.fibo", null));
 const chaveDesenhos = () => `wt-desenhos-${ATIVO.simbolo}`;
+const escD = (t) => String(t).replace(/[&<>'"]/g, (c) => `&#${c.charCodeAt(0)};`);
+const pontoOk = (q) => q && Number.isSafeInteger(q.t) && q.t >= 0 && Number.isSafeInteger(q.p) && q.p > 0;
+const pontosDe = (d) => [d.a, d.b, d.c].slice(0, PONTOS_DESENHO[d.tipo] || 0);
 function desenhoValido(d) {
   if (!d || !TIPOS_DESENHO.includes(d.tipo)) return false;
-  const ok = (q) => q && Number.isSafeInteger(q.t) && q.t >= 0 &&
-                    Number.isSafeInteger(q.p) && q.p > 0;
-  return ok(d.a) && ok(d.b) && !(d.a.t === d.b.t && d.a.p === d.b.p);
+  const ps = pontosDe(d);
+  if (!ps.every(pontoOk)) return false;
+  if (ps.length >= 2 && ps[0].t === ps[1].t && ps[0].p === ps[1].p) return false;
+  if (d.tipo === "texto" && (typeof d.texto !== "string" || !d.texto.trim() || d.texto.length > 80)) return false;
+  if ((d.tipo === "regressao" || d.tipo === "desvio") && d.a.t === d.b.t) return false;
+  return true;
+}
+// só os campos que o tipo usa (nada estranho vai para o armazenamento)
+function soDesenho(d) {
+  const o = { tipo: d.tipo, a: { t: d.a.t, p: d.a.p } };
+  if (PONTOS_DESENHO[d.tipo] >= 2) o.b = { t: d.b.t, p: d.b.p };
+  if (PONTOS_DESENHO[d.tipo] >= 3) o.c = { t: d.c.t, p: d.c.p };
+  if (d.tipo === "texto") o.texto = d.texto.trim();
+  return o;
 }
 function carregarDesenhos() {
   const v = lerJson(chaveDesenhos(), []);
-  DESENHOS = Array.isArray(v) ? v.filter(desenhoValido).slice(-DESENHOS_MAX) : [];
-  desenhoPonto = null;
+  DESENHOS = Array.isArray(v) ? v.filter(desenhoValido).map(soDesenho).slice(-DESENHOS_MAX) : [];
+  desenhoPonto = null; desenhoSel = -1;
   desenharListaDesenhos();
 }
 function guardarDesenhos() {
@@ -1771,89 +1853,242 @@ function guardarDesenhos() {
   desenharListaDesenhos();
 }
 // ponto da tela (coordenadas do viewBox) → tempo e preço no passo do ativo;
-// null fora da área útil
+// null fora da área útil. Com o ímã, o preço vai para o OHLC mais perto da
+// vela daquele instante.
 function pontoDaTela(esc, x, y) {
   if (!esc) return null;
   const { W, H, PL, PR, PT, PB, t0, t1, lo, hi } = esc;
   if (x < PL || x > W - PR || y < PT || y > H - PB) return null;
   const t = Math.round(t0 + (x - PL) / (W - PL - PR) * (t1 - t0));
-  const bruto = hi - (y - PT) / (H - PT - PB) * (hi - lo);
+  let bruto = hi - (y - PT) / (H - PT - PB) * (hi - lo);
+  if (ima_on && Array.isArray(esc.vel) && esc.per > 0) {
+    const v = esc.vel.find(k => t >= k.ini_ms && t < k.ini_ms + esc.per);
+    if (v) bruto = [v.o_micros, v.h_micros, v.l_micros, v.c_micros].reduce((m, p) => Math.abs(p - bruto) < Math.abs(m - bruto) ? p : m);
+  }
   const tick = ATIVO.tick_micros || 1;
   const p = Math.round(bruto / tick) * tick;
   return p > 0 ? { t, p } : null;
 }
-// clique no gráfico com um modo ligado: 1º clique guarda o ponto, 2º cria
-function cliqueDesenho(q) {
-  if (!desenhoModo || !q) return null;
-  if (!desenhoPonto) {
-    desenhoPonto = q;
-    notaDesenho("primeiro ponto em " + px(q.p) + " às " + fmtH(q.t) + "; clique o segundo");
+// clique no gráfico com uma ferramenta ligada: junta os pontos até o número
+// que ela pede e então cria o desenho
+function cliqueDesenho(q, texto) {
+  const n = PONTOS_DESENHO[desenhoModo];
+  if (!n || !q) return null;
+  const pts = [...(desenhoPonto || []), q];
+  if (pts.length < n) {
+    desenhoPonto = pts;
+    const falta = n - pts.length;
+    notaDesenho(`ponto ${pts.length} em ${px(q.p)} às ${fmtH(q.t)}; clique ${falta === 1 ? "o último" : `mais ${falta}`}` +
+      (desenhoModo === "projecao" ? " (A, B e C: a projeção sai de C com a distância de A a B)" : ""));
     return null;
   }
-  const d = { tipo: desenhoModo, a: desenhoPonto, b: q };
   desenhoPonto = null;
-  if (!desenhoValido(d)) { notaDesenho("os dois pontos são iguais; nada criado"); return null; }
-  DESENHOS = [...DESENHOS, d].slice(-DESENHOS_MAX);
+  const d = { tipo: desenhoModo, a: pts[0], b: pts[1], c: pts[2] };
+  if (desenhoModo === "texto") d.texto = String(texto || "").trim().slice(0, 80);
+  if (!desenhoValido(d)) {
+    notaDesenho(desenhoModo === "texto" ? "escreva o texto no campo ao lado antes do clique" : "pontos repetidos; nada criado");
+    return null;
+  }
+  DESENHOS = [...DESENHOS, soDesenho(d)].slice(-DESENHOS_MAX);
+  desenhoSel = DESENHOS.length - 1;
   guardarDesenhos();
   notaDesenho("");
-  return d;
+  return DESENHOS[desenhoSel];
 }
 function removerDesenho(i) {
   DESENHOS = DESENHOS.filter((_, k) => k !== i);
+  if (desenhoSel === i) desenhoSel = -1; else if (desenhoSel > i) desenhoSel--;
   guardarDesenhos();
+}
+// move todos os pontos do desenho pelo mesmo tempo e preço
+function moverDesenho(i, dt, dp) {
+  const d = DESENHOS[i];
+  if (!d) return false;
+  const m = { ...d, a: { t: d.a.t + dt, p: d.a.p + dp } };
+  if (d.b) m.b = { t: d.b.t + dt, p: d.b.p + dp };
+  if (d.c) m.c = { t: d.c.t + dt, p: d.c.p + dp };
+  if (!desenhoValido(m)) return false;
+  DESENHOS = DESENHOS.map((x, k) => k === i ? soDesenho(m) : x);
+  return true;
 }
 function notaDesenho(t) {
   const el = document.getElementById("desenhos-nota");
   if (el) el.textContent = t;
 }
-const NOME_DESENHO = { linha: "linha", raio: "linha estendida", zona: "zona" };
 function desenharListaDesenhos() {
   const el = document.getElementById("desenhos-lista");
   if (!el) return;
   el.replaceChildren();
   DESENHOS.forEach((d, i) => {
     const b = document.createElement("span");
-    b.className = "dz";
+    b.className = "dz" + (i === desenhoSel ? " sel" : "");
     b.title = "clique para remover";
-    b.textContent = `${NOME_DESENHO[d.tipo]} ${px(d.a.p)}→${px(d.b.p)} ×`;
+    b.textContent = d.tipo === "texto" ? `texto "${d.texto.slice(0, 16)}" ×` :
+      PONTOS_DESENHO[d.tipo] === 1 ? `${NOME_DESENHO[d.tipo]} ${px(d.a.p)} ×` : `${NOME_DESENHO[d.tipo]} ${px(d.a.p)}→${px(d.b.p)} ×`;
     b.onclick = () => removerDesenho(i);
     el.appendChild(b);
   });
 }
+// reta por dois pontos (tempo → preço); null se vertical
+const retaDe = (p, q) => p.t === q.t ? null : (t) => p.p + (q.p - p.p) * (t - p.t) / (q.t - p.t);
+// regressão linear do fechamento das velas entre os dois instantes
+function regressaoVelas(vel, per, ta, tb) {
+  const [i0, i1] = ta < tb ? [ta, tb] : [tb, ta];
+  const xs = [], ys = [];
+  for (const v of vel || []) {
+    const t = v.ini_ms + per / 2;
+    if (t >= i0 && t <= i1) { xs.push(t); ys.push(v.c_micros); }
+  }
+  const n = xs.length;
+  if (n < 2) return null;
+  const mx = xs.reduce((a, b) => a + b, 0) / n, my = ys.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0, sxx = 0;
+  for (let k = 0; k < n; k++) { sxy += (xs[k] - mx) * (ys[k] - my); sxx += (xs[k] - mx) ** 2; }
+  const b = sxx ? sxy / sxx : 0, a = my - b * mx;
+  let r2 = 0;
+  for (let k = 0; k < n; k++) r2 += (ys[k] - (a + b * xs[k])) ** 2;
+  return { f: (t) => a + b * t, sd: Math.sqrt(r2 / n), t0: i0, t1: i1, n };
+}
+// formas de um desenho na escala do gráfico: l (linha), r (retângulo),
+// e (elipse), x (texto), s (seta). As mesmas formas servem para desenhar
+// e para achar o desenho sob o mouse.
+function formasDesenho(d, X, Y, t1, vel, per) {
+  const f = [], L = (ta, pa, tb, pb, k) => f.push({ l: [X(ta), Y(pa), X(tb), Y(pb)], k });
+  const fim = (q) => Math.max(t1, q.t);
+  const { a, b, c } = d;
+  switch (d.tipo) {
+    case "linha": L(a.t, a.p, b.t, b.p); break;
+    case "raio": {
+      const [p, q] = a.t <= b.t ? [a, b] : [b, a], r = retaDe(p, q);
+      if (r) L(p.t, p.p, fim(q), r(fim(q))); else L(a.t, a.p, b.t, b.p);
+      break;
+    }
+    case "vertical": f.push({ v: X(a.t) }); break;
+    case "zona": f.push({ r: [Math.min(X(a.t), X(b.t)), Math.min(Y(a.p), Y(b.p)), Math.abs(X(b.t) - X(a.t)), Math.abs(Y(b.p) - Y(a.p))] }); break;
+    case "elipse": f.push({ e: [(X(a.t) + X(b.t)) / 2, (Y(a.p) + Y(b.p)) / 2, Math.abs(X(b.t) - X(a.t)) / 2, Math.abs(Y(b.p) - Y(a.p)) / 2] }); break;
+    case "texto": f.push({ x: [X(a.t), Y(a.p), d.texto] }); break;
+    case "seta_c": f.push({ s: [X(a.t), Y(a.p), 1] }); break;
+    case "seta_v": f.push({ s: [X(a.t), Y(a.p), -1] }); break;
+    case "fibo": { // 0% no ponto final, 100% no inicial
+      const ti = Math.min(a.t, b.t), tf = fim({ t: Math.max(a.t, b.t) });
+      L(a.t, a.p, b.t, b.p, "guia");
+      for (const lv of FIBO.ret) { const p = b.p + (a.p - b.p) * lv / 100; L(ti, p, tf, p, "nivel"); f[f.length - 1].rot = `${String(lv).replace(".", ",")}% ${px(Math.round(p))}`; }
+      break;
+    }
+    case "projecao": { // sai de C com a distância de A a B
+      L(a.t, a.p, b.t, b.p, "guia"); L(b.t, b.p, c.t, c.p, "guia");
+      for (const lv of FIBO.proj) { const p = c.p + (b.p - a.p) * lv / 100; L(c.t, p, fim(c), p, "nivel"); f[f.length - 1].rot = `${String(lv).replace(".", ",")}% ${px(Math.round(p))}`; }
+      break;
+    }
+    case "canal": { // reta A-B e a paralela que passa por C
+      const r = retaDe(a, b);
+      L(a.t, a.p, b.t, b.p);
+      if (r) { const off = c.p - r(c.t); L(a.t, a.p + off, b.t, b.p + off); }
+      break;
+    }
+    case "pitchfork": { // mediana de A pelo meio de B e C; paralelas por B e C
+      const m = { t: (b.t + c.t) / 2, p: (b.p + c.p) / 2 }, r = retaDe(a, m);
+      if (!r || m.t < a.t) { L(a.t, a.p, m.t, m.p); L(b.t, b.p, c.t, c.p, "guia"); break; }
+      const tf = fim(m), dp = r(tf) - m.p, dt = tf - m.t;
+      L(a.t, a.p, tf, r(tf)); L(b.t, b.p, c.t, c.p, "guia");
+      L(b.t, b.p, b.t + dt, b.p + dp); L(c.t, c.p, c.t + dt, c.p + dp);
+      break;
+    }
+    case "regressao": case "desvio": {
+      const g = regressaoVelas(vel, per, a.t, b.t);
+      if (!g) { L(a.t, a.p, b.t, b.p, "guia"); f[f.length - 1].rot = "sem velas no trecho"; break; }
+      L(g.t0, g.f(g.t0), g.t1, g.f(g.t1));
+      if (d.tipo === "desvio") for (const k of [2, -2]) L(g.t0, g.f(g.t0) + k * g.sd, g.t1, g.f(g.t1) + k * g.sd, "nivel");
+      break;
+    }
+  }
+  return f;
+}
+const COR_D = "#ff79c6", COR_SEL = "#ffd866";
 // SVG dos desenhos na escala atual; a linha estendida segue até a borda
 // direita pela mesma inclinação (tempo × preço), sem inventar dado
-function desenhosSvg(X, Y, t1) {
+function desenhosSvg(X, Y, t1, vel, per, H) {
   let s = "";
-  const all = desenhoPonto ? [...DESENHOS, { tipo: "ponto", a: desenhoPonto }] : DESENHOS;
-  for (const d of all) {
-    if (d.tipo === "ponto") {
-      s += `<circle cx='${X(d.a.t).toFixed(1)}' cy='${Y(d.a.p).toFixed(1)}' r='4' fill='none' stroke='#ff79c6'/>`;
-      continue;
+  const n = (v) => v.toFixed(1);
+  DESENHOS.forEach((d, i) => {
+    const cor = i === desenhoSel ? COR_SEL : COR_D;
+    for (const g of formasDesenho(d, X, Y, t1, vel, per)) {
+      if (g.l) {
+        const [x1, y1, x2, y2] = g.l;
+        s += `<line x1='${n(x1)}' y1='${n(y1)}' x2='${n(x2)}' y2='${n(y2)}' stroke='${cor}' stroke-width='${g.k === "nivel" ? 1 : 1.4}'` +
+             (g.k === "guia" ? ` stroke-dasharray='4 3' stroke-opacity='0.6'` : "") + `/>`;
+        if (g.rot && FIBO.texto !== "nenhum") {
+          const dir = FIBO.texto === "direita";
+          s += `<text x='${n(dir ? Math.max(x1, x2) - 2 : Math.min(x1, x2) + 2)}' y='${n((y1 + y2) / 2 - 2)}' fill='${cor}' font-size='10' text-anchor='${dir ? "end" : "start"}'>${escD(g.rot)}</text>`;
+        }
+      } else if (g.v != null) {
+        s += `<line x1='${n(g.v)}' y1='0' x2='${n(g.v)}' y2='${H || 2000}' stroke='${cor}' stroke-width='1.2'/>`;
+      } else if (g.r) {
+        s += `<rect x='${n(g.r[0])}' y='${n(g.r[1])}' width='${n(Math.max(1, g.r[2]))}' height='${n(Math.max(1, g.r[3]))}' fill='${cor}' fill-opacity='0.12' stroke='${cor}' stroke-width='1'/>`;
+      } else if (g.e) {
+        s += `<ellipse cx='${n(g.e[0])}' cy='${n(g.e[1])}' rx='${n(Math.max(1, g.e[2]))}' ry='${n(Math.max(1, g.e[3]))}' fill='${cor}' fill-opacity='0.08' stroke='${cor}' stroke-width='1.2'/>`;
+      } else if (g.x) {
+        s += `<text x='${n(g.x[0])}' y='${n(g.x[1])}' fill='${cor}' font-size='12'>${escD(g.x[2])}</text>`;
+      } else if (g.s) {
+        const [x, y, up] = g.s, c2 = up > 0 ? "#2ecc71" : "#e74c3c", y0 = y + up * 4; // a ponta encosta no preço
+        s += `<polygon points='${n(x)},${n(y0)} ${n(x - 6)},${n(y0 + up * 10)} ${n(x + 6)},${n(y0 + up * 10)}' fill='${i === desenhoSel ? COR_SEL : c2}'/>`;
+      }
     }
-    const xa = X(d.a.t), ya = Y(d.a.p), xb = X(d.b.t), yb = Y(d.b.p);
-    if (d.tipo === "zona") {
-      const x = Math.min(xa, xb), y = Math.min(ya, yb);
-      s += `<rect x='${x.toFixed(1)}' y='${y.toFixed(1)}' width='${Math.max(1, Math.abs(xb - xa)).toFixed(1)}' ` +
-           `height='${Math.max(1, Math.abs(yb - ya)).toFixed(1)}' fill='#ff79c6' fill-opacity='0.12' stroke='#ff79c6' stroke-width='1'/>`;
-      continue;
-    }
-    let ex = xb, ey = yb;
-    if (d.tipo === "raio" && d.a.t !== d.b.t) {
-      const [p, q] = d.a.t < d.b.t ? [d.a, d.b] : [d.b, d.a];
-      const fim = Math.max(t1, q.t);
-      const pf = q.p + (q.p - p.p) * (fim - q.t) / (q.t - p.t);
-      s += `<line x1='${X(p.t).toFixed(1)}' y1='${Y(p.p).toFixed(1)}' x2='${X(fim).toFixed(1)}' y2='${Y(pf).toFixed(1)}' stroke='#ff79c6' stroke-width='1.4'/>`;
-      continue;
-    }
-    s += `<line x1='${xa.toFixed(1)}' y1='${ya.toFixed(1)}' x2='${ex.toFixed(1)}' y2='${ey.toFixed(1)}' stroke='#ff79c6' stroke-width='1.4'/>`;
-  }
+  });
+  for (const q of desenhoPonto || []) s += `<circle cx='${n(X(q.t))}' cy='${n(Y(q.p))}' r='4' fill='none' stroke='${COR_D}'/>`;
   return s;
+}
+// desenho sob o ponto (coordenadas do viewBox), o de cima primeiro; -1 se nenhum
+function distSeg(px_, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1, l2 = dx * dx + dy * dy;
+  const k = l2 ? Math.min(Math.max(((px_ - x1) * dx + (py - y1) * dy) / l2, 0), 1) : 0;
+  return Math.hypot(px_ - (x1 + k * dx), py - (y1 + k * dy));
+}
+function desenhoEm(esc, x, y, tol) {
+  if (!esc) return -1;
+  const { W, H, PL, PR, PT, PB, t0, t1, lo, hi } = esc;
+  const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR), Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
+  const r = tol || 6;
+  for (let i = DESENHOS.length - 1; i >= 0; i--) {
+    for (const g of formasDesenho(DESENHOS[i], X, Y, t1, esc.vel, esc.per)) {
+      if (g.l && distSeg(x, y, ...g.l) <= r) return i;
+      if (g.v != null && Math.abs(x - g.v) <= r) return i;
+      if (g.r && x >= g.r[0] - r && x <= g.r[0] + g.r[2] + r && y >= g.r[1] - r && y <= g.r[1] + g.r[3] + r) return i;
+      if (g.e && ((x - g.e[0]) / (g.e[2] + r)) ** 2 + ((y - g.e[1]) / (g.e[3] + r)) ** 2 <= 1) return i;
+      if (g.x && x >= g.x[0] - r && x <= g.x[0] + 7 * g.x[2].length + r && y >= g.x[1] - 14 && y <= g.x[1] + r) return i;
+      if (g.s && Math.abs(x - g.s[0]) <= 8 && Math.abs(y - g.s[1] - g.s[2] * 9) <= 10) return i;
+    }
+  }
+  return -1;
 }
 function coordViewBox(svg, ev) {
   const r = svg.getBoundingClientRect();
   const vb = svg.viewBox && svg.viewBox.baseVal;
   if (!r.width || !r.height || !vb) return null;
   return { x: (ev.clientX - r.left) / r.width * vb.width, y: (ev.clientY - r.top) / r.height * vb.height };
+}
+const redesenharCandles = () => { if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo); };
+// cursor: um clique sobre um desenho o seleciona e começa a arrastá-lo (o
+// gráfico não rola); devolve true quando pegou um desenho
+let arrastoDesenho = null;
+function pegarDesenho(ev) {
+  const box = document.getElementById("ch-candles"), svg = box && box.querySelector("svg");
+  const c = svg && coordViewBox(svg, ev);
+  const i = c ? desenhoEm(ESCALA_C, c.x, c.y) : -1;
+  if (i !== desenhoSel) { desenhoSel = i; desenharListaDesenhos(); textoDoSelecionado(); redesenharCandles(); }
+  if (i < 0) return false;
+  arrastoDesenho = { i, q0: pontoDaTela(ESCALA_C, c.x, c.y), d0: DESENHOS[i] };
+  return !!arrastoDesenho.q0;
+}
+function textoDoSelecionado() {
+  const inp = document.getElementById("inp-desenho-texto"), d = DESENHOS[desenhoSel];
+  if (inp && d && d.tipo === "texto") inp.value = d.texto;
+}
+function escolherFerramenta(modo) {
+  const sel = document.getElementById("sel-desenho");
+  if (!sel) return;
+  sel.value = modo;
+  sel.dispatchEvent(new Event("change"));
 }
 document.addEventListener("DOMContentLoaded", () => {
   const sel = document.getElementById("sel-desenho");
@@ -1864,8 +2099,10 @@ document.addEventListener("DOMContentLoaded", () => {
     desenhoPonto = null;
     box.classList.toggle("desenhando", !!desenhoModo);
     document.querySelectorAll(".ferramentas [data-ferr]").forEach(b => b.classList.toggle("on", b.dataset.ferr === desenhoModo));
-    notaDesenho(desenhoModo === "nivel" ? "clique no preço do nível" : desenhoModo ? "clique o primeiro ponto no gráfico" : "");
-    if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
+    const n = PONTOS_DESENHO[desenhoModo];
+    notaDesenho(desenhoModo === "nivel" ? "clique no preço do nível" : desenhoModo === "texto" ? "escreva o texto e clique no gráfico" :
+      n ? `${NOME_DESENHO[desenhoModo]}: ${n === 1 ? "um clique" : `${n} cliques`} no gráfico` : "");
+    redesenharCandles();
   });
   box.addEventListener("click", (ev) => {
     if (!desenhoModo) return;
@@ -1876,18 +2113,64 @@ document.addEventListener("DOMContentLoaded", () => {
     if (desenhoModo === "nivel") {
       if (!adicionarNivel(q.p)) notaDesenho("esse nível já existe");
       else notaDesenho("");
-    } else cliqueDesenho(q);
-    if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
+    } else if (cliqueDesenho(q, (document.getElementById("inp-desenho-texto") || {}).value)) {
+      // um desenho por vez: volta ao cursor, com o novo selecionado
+      if (!(document.getElementById("chk-desenho-manter") || {}).checked) escolherFerramenta("");
+    }
+    redesenharCandles();
   });
+  addEventListener("mousemove", (ev) => {
+    if (!arrastoDesenho) return;
+    const svg = box.querySelector("svg"), c = svg && coordViewBox(svg, ev);
+    const q = c && pontoDaTela(ESCALA_C, c.x, c.y);
+    if (!q) return;
+    const { i, q0, d0 } = arrastoDesenho;
+    DESENHOS[i] = d0;
+    if (moverDesenho(i, q.t - q0.t, q.p - q0.p)) redesenharCandles();
+  });
+  addEventListener("mouseup", () => {
+    if (!arrastoDesenho) return;
+    arrastoDesenho = null;
+    guardarDesenhos();
+  });
+  // Delete apaga o selecionado; Esc cancela o desenho em andamento e solta a seleção
+  // (antes dos atalhos do simulador: Esc aqui não cancela ordem simulada)
+  document.addEventListener("keydown", (ev) => {
+    const alvo = ev.target && ev.target.tagName;
+    if (alvo === "INPUT" || alvo === "SELECT" || alvo === "TEXTAREA") return;
+    if ((ev.key === "Delete" || ev.key === "Backspace") && desenhoSel >= 0) {
+      removerDesenho(desenhoSel); ev.preventDefault(); ev.stopImmediatePropagation(); redesenharCandles();
+    } else if (ev.key === "Escape" && (desenhoPonto || desenhoModo || desenhoSel >= 0)) {
+      ev.preventDefault(); ev.stopImmediatePropagation();
+      desenhoSel = -1; desenharListaDesenhos(); escolherFerramenta("");
+    }
+  }, true);
   // barra lateral: cada botão escolhe o modo pelo mesmo seletor (um caminho só)
-  document.querySelectorAll(".ferramentas [data-ferr]").forEach(b => b.addEventListener("click", () => {
-    sel.value = b.dataset.ferr;
-    sel.dispatchEvent(new Event("change"));
-  }));
-  document.getElementById("btn-desenhos-limpar").addEventListener("click", () => {
-    DESENHOS = []; desenhoPonto = null; guardarDesenhos(); notaDesenho("");
-    if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
+  document.querySelectorAll(".ferramentas [data-ferr]").forEach(b => b.addEventListener("click", () => escolherFerramenta(b.dataset.ferr)));
+  const ima = document.getElementById("btn-ima");
+  if (ima) ima.addEventListener("click", () => { ima_on = !ima_on; ima.classList.toggle("on", ima_on); });
+  const inpT = document.getElementById("inp-desenho-texto");
+  if (inpT) inpT.addEventListener("change", () => { // edita o texto selecionado
+    const d = DESENHOS[desenhoSel], t = inpT.value.trim().slice(0, 80);
+    if (d && d.tipo === "texto" && t) { DESENHOS[desenhoSel] = { ...d, texto: t }; guardarDesenhos(); redesenharCandles(); }
   });
+  document.getElementById("btn-desenhos-limpar").addEventListener("click", () => {
+    DESENHOS = []; desenhoPonto = null; desenhoSel = -1; guardarDesenhos(); notaDesenho("");
+    redesenharCandles();
+  });
+  // Fibonacci: níveis e texto da linha (menu Ferramentas)
+  const fr = document.getElementById("inp-fibo-ret"), fp = document.getElementById("inp-fibo-proj"), ft = document.getElementById("sel-fibo-texto");
+  const mostrarFibo = () => { if (fr) { fr.value = FIBO.ret.join(" "); fp.value = FIBO.proj.join(" "); ft.value = FIBO.texto; } };
+  const lerCampo = (el) => el.value.replace(/,/g, ".").split(/[\s;]+/).filter(Boolean);
+  const mudouFibo = () => {
+    FIBO = limparFibo({ ret: lerCampo(fr), proj: lerCampo(fp), texto: ft.value });
+    guardarJson("wt-mesa.fibo", FIBO); mostrarFibo(); redesenharCandles();
+  };
+  if (fr) {
+    fr.addEventListener("change", mudouFibo); fp.addEventListener("change", mudouFibo); ft.addEventListener("change", mudouFibo);
+    document.getElementById("btn-fibo-padrao").addEventListener("click", () => { fr.value = FIBO_PADRAO.ret.join(" "); fp.value = FIBO_PADRAO.proj.join(" "); ft.value = FIBO_PADRAO.texto; mudouFibo(); });
+    mostrarFibo();
+  }
   carregarDesenhos();
 });
 
@@ -1982,10 +2265,10 @@ function renderCandles(m, tr) {
   }
   plot += btExecSvg(X, Y, t0, t1);
   plot += niveisSvg(PL, W - PR, Y, lo, hi);
-  plot += desenhosSvg(X, Y, t1);
+  plot += desenhosSvg(X, Y, t1, vel, per, H);
   const chkSim = typeof document !== "undefined" && document.getElementById ? document.getElementById("chk-sim-grafico") : null;
   if (!chkSim || chkSim.checked) plot += simGraficoSvg(sim_grafico, X, Y, t0, t1, lo, hi, PL, W - PR);
-  ESCALA_C = { W, H, PL, PR, PT, PB, t0, t1, lo, hi };
+  ESCALA_C = { W, H, PL, PR, PT, PB, t0, t1, lo, hi, vel, per };
   s += plot + `</g>`;
   s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
        `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial` +
@@ -3254,7 +3537,8 @@ function ligarNavegacao(id, W0, PL, PR) {
   }, { passive: false });
   let arrasto = null;
   box.addEventListener("mousedown", (ev) => {
-    if (id === "ch-candles" && desenhoModo) return; // desenhando: clique não arrasta
+    // desenhando, ou pegou um desenho com o cursor: clique não rola o gráfico
+    if (id === "ch-candles" && (desenhoModo || pegarDesenho(ev))) return;
     const v = trechoAtual(e_ultimo);
     if (!v) return; // sem dados: arrasto protegido
     const r0 = box.getBoundingClientRect();
@@ -3560,6 +3844,8 @@ function mostrarAjuda(abrir) {
   if (ab && !$("ajuda-tabela").innerHTML) {
     $("ajuda-tabela").innerHTML = ATALHOS_MESA.filter(a => a[2]).map(([k, , d]) =>
       `<tr><td><kbd>${esc(k === "1" ? "1 a 9" : NOME_TECLA[k] || k.toUpperCase())}</kbd></td><td>${esc(d)}</td></tr>`).join("") +
+      `<tr><td><kbd>Delete</kbd></td><td>gráfico: apaga o desenho selecionado</td></tr>` +
+      `<tr><td><kbd>Esc</kbd></td><td>gráfico: cancela o desenho em andamento e volta ao cursor (antes do simulador)</td></tr>` +
       `<tr><td><kbd>C</kbd> <kbd>V</kbd> <kbd>Z</kbd> <kbd>Esc</kbd></td><td>simulador: propor compra, venda, zerar, cancelar</td></tr>`;
   }
   el.style.display = ab ? "" : "none";

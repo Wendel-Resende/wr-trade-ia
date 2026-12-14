@@ -93,10 +93,12 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
   - **Níveis de preço:** digite um preço e clique em **+ nível**. A linha
     aparece no gráfico, fica guardada por ativo neste computador e avisa
     quando o preço cruza.
-  - **Desenhos:** na barra de ferramentas à esquerda do gráfico, escolha
-    nível (─, um clique), linha (╱), linha estendida (↗) ou zona (▭) e
-    clique dois pontos. ↖ volta ao cursor e ⌫ limpa os desenhos. Ficam
-    guardados por ativo; clique na lista para remover.
+  - **Desenhos:** barra à esquerda do gráfico com nível, segmento, linha
+    estendida, vertical, zona, elipse, texto, setas, Fibonacci de preço e
+    projeção, canal, regressão, canal de desvio padrão e pitchfork, mais o
+    ímã (∩). Com o cursor (↖), clique num desenho para selecionar, arraste
+    para mover, **Delete** apaga. Níveis do Fibonacci em **Ferramentas ›
+    Fibonacci**. Ficam guardados por ativo.
   - **Simulador no gráfico:** posição, ordens abertas e execuções do
     simulador aparecem nos candles com o prefixo SIM; a caixa
     **simulador** acima do gráfico esconde.
