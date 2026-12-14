@@ -4067,7 +4067,7 @@ mod testes {
         let st = estado_com(&dir);
         assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
         let (fita, meta) = backtest_sessao(&st).unwrap();
-        let p = ParamsBacktest { limiar_sats: 500_000_000, latencia_ms: 0, ..Default::default() };
+        let p = ParamsBacktest { limiar_sats: 500_000_000, latencia_ms: 0, sem_entrada_no_fim: false, ..Default::default() };
         let r = backtest_fita(&fita, &meta, None, &p).unwrap();
         // saldo comprador de 5 BTC: uma compra a mercado no ask da gravação
         assert_eq!(r["resumo"]["propostas"], 1, "{r}");
@@ -4132,9 +4132,9 @@ mod testes {
         let pasta = dir.to_str().unwrap();
         let st = estado_com(&dir);
         let (fita, meta) = backtest_sessao(&st).unwrap();
-        let p = ParamsBacktest { limiar_sats: 500_000_000, latencia_ms: 0, ..Default::default() };
+        let p = ParamsBacktest { limiar_sats: 500_000_000, latencia_ms: 0, sem_entrada_no_fim: false, ..Default::default() };
         let tela = backtest_fita(&fita, &meta, None, &p).unwrap();
-        let cli = backtest_pasta(pasta, Some(r#"{"limiar_sats":500000000,"latencia_ms":0}"#)).unwrap();
+        let cli = backtest_pasta(pasta, Some(r#"{"limiar_sats":500000000,"latencia_ms":0,"sem_entrada_no_fim":false}"#)).unwrap();
         assert_eq!(cli, tela);
         assert_eq!(cli["resumo"]["propostas"], 1);
         // campo desconhecido ou JSON inválido: erro, sem rodar

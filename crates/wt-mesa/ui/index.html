@@ -504,6 +504,8 @@
       <label>pausa s <input id="bt-pausa" type="number" min="0" value="5"></label>
       <label>latência ms <input id="bt-lat" type="number" min="0" max="5000" value="20"></label>
       <label>custo por lado bps <input id="bt-taxa" type="number" min="0" max="100" value="10"></label>
+      <label title="o alvo usado fica em pelo menos 2× o custo de ida e volta e o stop em pelo menos 1×; desmarque para usar os valores como digitados"><input id="bt-piso-custo" type="checkbox" checked> alvo e stop acima do custo</label>
+      <label title="não abre posição quando falta menos que o tempo máximo para o fim da gravação"><input id="bt-fim" type="checkbox" checked> sem entrada perto do fim</label>
       <button id="btn-bt-rodar" class="primary">rodar na gravação</button>
       <label><input id="bt-no-grafico" type="checkbox" checked> execuções no gráfico</label>
     </div>
@@ -1779,12 +1781,15 @@ function btParams() {
     limiar_sats: Math.round(n("bt-limiar") * 1e8),
     so_grande: $("bt-grande").checked,
     so_parede: $("bt-parede").checked,
-    alvo_ticks: Math.max(1, Math.round(n("bt-alvo") * 100)),
-    stop_ticks: Math.max(1, Math.round(n("bt-stop") * 100)),
+    alvo_ticks: Math.max(1, Math.round(n("bt-alvo") * 1e6 / ATIVO.tick_micros)),
+    stop_ticks: Math.max(1, Math.round(n("bt-stop") * 1e6 / ATIVO.tick_micros)),
     tempo_max_s: Math.round(n("bt-tempo")),
     pausa_s: Math.round(n("bt-pausa")),
     latencia_ms: Math.round(n("bt-lat")),
     taxa_bps: Math.round(n("bt-taxa")),
+    alvo_min_custo_pct: $("bt-piso-custo").checked ? 200 : 0,
+    stop_min_custo_pct: $("bt-piso-custo").checked ? 100 : 0,
+    sem_entrada_no_fim: $("bt-fim").checked,
   };
 }
 function btCampos() {
@@ -1834,7 +1839,18 @@ function renderBacktest(r) {
     card(`maior queda ${ATIVO.cotacao}`, usdt(s.maior_queda_micros)) +
     card("fator de lucro", s.fator_lucro == null ? "—" : String(s.fator_lucro).replace(".", ",")) +
     card(`posição no fim ${ATIVO.base}`, btcTxt(s.posicao_final_sats)) +
+    card(`alvo / stop usados ${ATIVO.cotacao}`, s.alvo_efetivo_ticks == null ? "—"
+      : `${px(s.alvo_efetivo_ticks * ATIVO.tick_micros)} / ${px(s.stop_efetivo_ticks * ATIVO.tick_micros)}`) +
+    card(`custo ida e volta por ${ATIVO.base}`, s.custo_ida_volta_ticks == null ? "—"
+      : px(s.custo_ida_volta_ticks * ATIVO.tick_micros)) +
     `</div>` +
+    (r.operacao_aberta ? `<div>operação aberta no fim (fora das operações e acertos): ${esc(r.operacao_aberta.lado)} ` +
+      `${btcTxt(r.operacao_aberta.qtd_sats)} ${ATIVO.base} a ${px(r.operacao_aberta.preco_entrada_micros)}, ` +
+      `a mercado ${r.operacao_aberta.liquido_micros == null ? "sem negócio para avaliar"
+        : "líquido " + usdt(r.operacao_aberta.liquido_micros) + " " + ATIVO.cotacao}; ` +
+      `líquido total com ela ${s.resultado_liquido_com_aberta_micros == null ? "—"
+        : usdt(s.resultado_liquido_com_aberta_micros) + " " + ATIVO.cotacao}</div>` : "") +
+    ((r.avisos || []).length ? `<div>${r.avisos.map(esc).join("<br>")}</div>` : "") +
     (s.bloqueios ? `<div>${s.bloqueios} pedido(s) barrado(s) pelo executor ou pelo risco: ${esc((r.bloqueios || []).slice(0, 3).join("; "))}</div>` : "") +
     (s.conflitos ? `<div>conflitos na máquina de estados: ${s.conflitos}</div>` : "") +
     `<div>${esc(r.aviso)}</div>`;

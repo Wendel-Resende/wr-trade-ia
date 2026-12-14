@@ -42,10 +42,34 @@ objeto JSON (no PowerShell 5, escape as aspas: `--params '{\"alvo_ticks\":500}'`
 `--params` aceita só os campos da tela (`estrategia` = `seguir_saldo`,
 `iniciativa` ou `absorcao_reversao`, `quantidade_sats`, `janela_s`,
 `limiar_sats`, `so_grande`, `so_parede`, `alvo_ticks`, `stop_ticks`,
-`tempo_max_s`, `pausa_s`, `latencia_ms`, `taxa_bps`); campo desconhecido é
+`tempo_max_s`, `pausa_s`, `latencia_ms`, `taxa_bps`, `alvo_min_custo_pct`,
+`stop_min_custo_pct`, `sem_entrada_no_fim`); campo desconhecido é
 erro. A saída é o mesmo JSON do botão da mesa (teste garante que são iguais).
 O arquivo diário da Binance só tem negócios, sem livro, então não serve para
 este backtest: a estratégia executa contra o livro gravado.
+
+## Custo e posição aberta no fim (r46)
+
+A primeira hora gravada no PC (14/12, BTCUSDT, 274 mil negócios) mostrou que
+com alvo e stop de 10 USDT por BTC nenhuma operação dava lucro líquido: em
+0,01 BTC o alvo rendia 0,10 USDT e a ida e volta custava perto de 1 USDT.
+Duas mudanças tratam isso:
+
+- **Alvo e stop acima do custo.** O custo de ida e volta em passos de preço
+  é 2 × taxa por lado × preço do primeiro negócio. O alvo usado fica em pelo
+  menos `alvo_min_custo_pct` desse custo (padrão 200, ou seja 2×) e o stop
+  em pelo menos `stop_min_custo_pct` (padrão 100). Com 0 o valor digitado
+  vale como está. O resumo traz `custo_ida_volta_ticks`, `alvo_efetivo_ticks`
+  e `stop_efetivo_ticks`, e a lista `avisos` diz quando o alvo subiu ou
+  quando ele não cobre o custo. Na tela: caixa **alvo e stop acima do custo**.
+- **Fim da gravação.** Com `sem_entrada_no_fim` (padrão ligado; caixa **sem
+  entrada perto do fim**), a estratégia não abre posição quando falta menos
+  que `tempo_max_s` para o fim da gravação. Se mesmo assim sobrar posição,
+  ela sai em `operacao_aberta`, avaliada no último negócio com o custo de
+  saída estimado, fora de `operacoes` e de `acertos`. O resumo traz também
+  `resultado_liquido_com_aberta_micros`.
+
+Isto só corrige a conta; não diz que alguma estratégia ganha dinheiro.
 
 ## Estratégias
 
