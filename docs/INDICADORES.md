@@ -45,8 +45,11 @@ lista para remover. Até 20 níveis por ativo, guardados no armazenamento
 local da mesa (cada símbolo tem os seus).
 
 Quando o último preço passa por um nível entre um quadro e o seguinte da
-mesma sessão, a tela escreve ao lado "preço passou por ..." com a hora. É só
-um aviso visual: não cria ordem, não entra no motor de alertas e não é sinal.
+mesma sessão, a tela escreve ao lado "preço passou por ..." com a hora. Desde
+a r57 isso vira um **alerta de preço**: entra na lista "alertas de preço" do
+painel Alertas (com subindo ou descendo) e toca o aviso curto se o som estiver
+ligado. A caixa "avisar" desliga. Não cria ordem, não entra no motor de
+alertas de fluxo e não é sinal.
 
 ## Candles de range (r47)
 
@@ -121,9 +124,9 @@ São só desenho na tela: não viram ordem, não viram alerta e não entram no
 backtest nem no MCP. Fibonacci, canais e regressão descrevem o que já
 aconteceu; não são previsão.
 
-## Saldo de agressão acumulado (r50)
+## Saldo de agressão acumulado (r50, opções em r57)
 
-Painel **saldo de agressão acumulado da sessão** na visão gráficos, na mesma escala de tempo e no mesmo zoom dos candles. Cada degrau é o saldo (compra agressora menos venda agressora) somado desde o início da sessão até o fim daquela vela. É o que outras plataformas chamam de delta cumulativo.
+Painel **saldo de agressão acumulado** na visão gráficos, na mesma escala de tempo e no mesmo zoom dos candles. Cada degrau é o saldo (compra agressora menos venda agressora) somado desde o início da sessão até o fim daquela vela. É o que outras plataformas chamam de delta cumulativo.
 
 - Conta desde o início da sessão, não do começo da janela exibida: as velas que saíram da janela continuam no acumulado.
 - Agressor desconhecido fica fora, como no saldo da tela; reenvio exato não conta duas vezes.
@@ -131,3 +134,49 @@ Painel **saldo de agressão acumulado da sessão** na visão gráficos, na mesma
 - `velas.csv` da exportação traz a mesma coluna (`saldo_acumulado`, `saldo_acumulado_sats`).
 
 Descreve o que já aconteceu na fita. Preço subindo com acumulado caindo (ou o contrário) é uma divergência para conferir no livro, não um sinal.
+
+### Opções do saldo acumulado (r57)
+
+No topo do painel:
+
+- **tipo de volume**: quantidade (padrão), financeiro (preço × quantidade, na moeda de cotação) ou negócios (contagem).
+- **zerar**: automático (padrão), todo dia, todo ano ou nunca. O delta de cada vela é compradores menos vendedores; o acumulado começa no delta da primeira vela e soma os seguintes, voltando ao delta da vela quando o dia (ou o ano) muda. No automático, velas menores que um dia zeram por dia e velas de um dia ou mais zeram por ano. O dia vira no fuso do mercado: B3 em −3 h, Binance em UTC.
+
+"Nunca" é o antigo saldo da sessão inteira. As velas que saíram da janela continuam na conta. O cálculo é do núcleo (`wt_core::indicadores_fluxo`), o mesmo que a IA lê em `flow.indicators`.
+
+## Força de Agressão (r57)
+
+Painel **Força de Agressão** (Ferramentas › abrir na tela, ou Janela). Em cada vela, barra verde para cima com o que os compradores agressores negociaram e barra vermelha para baixo com o que os vendedores agressores negociaram; a linha clara é o saldo da vela (compradores − vendedores).
+
+- **tipo de volume**: o mesmo do saldo acumulado (quantidade, financeiro ou negócios).
+- **média**: nenhuma, aritmética, exponencial, Welles Wilder ou ponderada, com 2 a 500 períodos (padrão 9). Aparecem três linhas tracejadas: média dos compradores, dos vendedores e do saldo. A média só aparece depois de juntar o número de velas pedido; exponencial e Wilder começam pela média aritmética das primeiras.
+- Agressor desconhecido entra no volume da vela mas fica fora dos dois lados.
+
+Descreve o que já foi negociado em cada vela. Não é previsão.
+
+## Calculadora Pivot (r57)
+
+Painel **Calculadora Pivot**: abertura, máxima, mínima e fechamento de um pregão. **usar a sessão até agora** preenche com as velas que a mesa guarda na tela (até as últimas 900). Fórmulas:
+
+| nível | cálculo |
+|---|---|
+| PP | (máx + mín + fech) / 3, ou (abe + máx + mín + fech) / 4 |
+| R1 / S1 | 2·PP − mín / 2·PP − máx |
+| R2 / S2 | PP + (máx − mín) / PP − (máx − mín) |
+| R3 / S3 | máx + 2·(PP − mín) / mín − 2·(máx − PP) |
+
+**mostrar no gráfico** desenha as sete linhas pontilhadas nos candles (resistências em vermelho, PP em amarelo, suportes em verde). Guardado por ativo. São níveis de referência calculados de preços passados, não previsão.
+
+## Regras de coloração dos candles (r57)
+
+Painel **Regras de coloração**, colorir por:
+
+- **alta e baixa** (padrão): verde quando fecha acima ou igual à abertura, vermelho abaixo.
+- **saldo de agressão da vela**: verde quando os compradores passam os vendedores, vermelho no contrário, cinza no empate.
+- **regras**: até 6 regras na ordem da lista; a primeira que bater pinta a vela, e sem nenhuma vale alta e baixa. Cada regra compara um campo com ≥ ou ≤ e um valor: saldo da vela, % de compradores, % de vendedores ou volume dividido pela média das 20 velas anteriores. ↑ sobe a prioridade, × tira.
+
+Saldo e percentuais usam o tipo de volume da Força de Agressão. Só muda a cor na tela.
+
+## A IA lê a mesma tela (r57)
+
+A mesa grava `agente-mesa.json` na pasta da sessão sempre que níveis, desenhos, Fibonacci, pivot, coloração, alertas de preço ou opções do fluxo mudam (só a janela principal grava, até 512 KB). O servidor MCP entrega esse retrato em `desk.snapshot`, e os indicadores em `flow.indicators`. A IA só lê: nada disso cria ordem.

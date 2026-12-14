@@ -80,7 +80,8 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
 - **Onde:** painel **alertas de fluxo**, com o botão **som** (desligado por
   padrão).
 - **Conferir:** um alerta novo a cada rajada resolvida que passa dos
-  limites; com o som ligado, um aviso curto.
+  limites; com o som ligado, um aviso curto. Embaixo, **alertas de preço**:
+  cada nível marcado no gráfico avisa quando o preço passa por ele.
 - **Detalhe:** `docs/ALERTAS-FLUXO.md`.
 
 ### Candles, indicadores, níveis e desenhos
@@ -102,8 +103,17 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
   - **Simulador no gráfico:** posição, ordens abertas e execuções do
     simulador aparecem nos candles com o prefixo SIM; a caixa
     **simulador** acima do gráfico esconde.
-  - **Saldo acumulado:** painel abaixo dos candles com o saldo de agressão
-    somado desde o início da sessão, no mesmo zoom.
+  - **Saldo acumulado:** painel com o saldo de agressão somado vela a vela,
+    no mesmo zoom. Escolha o tipo de volume (quantidade, financeiro ou
+    negócios) e quando zera (automático, todo dia, todo ano ou nunca).
+  - **Força de Agressão:** em **Ferramentas › abrir na tela**. Compradores
+    para cima, vendedores para baixo e o saldo de cada vela, com média
+    opcional (aritmética, exponencial, Welles Wilder ou ponderada).
+  - **Calculadora Pivot:** em **Ferramentas › abrir na tela**. Preencha ou
+    use **usar a sessão até agora**, calcule e marque **mostrar no gráfico**.
+  - **Regras de coloração:** em **Ferramentas › abrir na tela**. Pinte os
+    candles pelo saldo da vela ou por regras (saldo, % de compradores, % de
+    vendedores, volume contra a média).
   - **Candles de range:** na aba **candles de range**, marque **ligar** e escolha
     os passos. Cada vela fecha quando o preço anda esse tanto, com o saldo
     de agressão da vela embaixo.
@@ -200,7 +210,9 @@ abas. **painéis desta tela** liga e desliga cada painel. Detalhe em
 
 ### Ligar sua IA local (MCP)
 - **Onde:** o servidor `target\release\wt_mcp.exe` dá à IA as ferramentas
-  de leitura de fluxo e alertas das sessões gravadas.
+  de leitura de fluxo, alertas e indicadores (Força de Agressão, saldo
+  acumulado) das sessões gravadas, e o retrato do que está na sua tela
+  (níveis, desenhos, pivot, coloração, alertas de preço).
 - **Detalhe:** `docs/CONECTAR-IA-LOCAL.md`.
 
 ## 4. Testes automáticos

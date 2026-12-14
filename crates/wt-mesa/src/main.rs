@@ -26,6 +26,7 @@
 //!   wt_mesa verificar --pasta P [--pontos "166,500"] [--profundidade N]
 //!     (modo headless para testes: estado da mesa em pontos da
 //!     gravação, em JSON)
+#![recursion_limit = "256"]
 
 mod calor;
 mod dom;
@@ -163,6 +164,39 @@ struct SessaoCarregada {
     ativo: Ativo,
 }
 
+/// r57: opções da Força de Agressão e do saldo acumulado na tela.
+#[derive(Clone, Copy)]
+struct FluxoOpcoes {
+    tipo: wt_core::indicadores_fluxo::TipoVolume,
+    acumulo: wt_core::indicadores_fluxo::Acumulo,
+    media: Option<(wt_core::indicadores_fluxo::TipoMedia, usize)>,
+}
+
+impl Default for FluxoOpcoes {
+    fn default() -> Self {
+        // padrão do estudo de referência: quantidade, acúmulo automático
+        // (zera por dia em velas menores que um dia)
+        Self { tipo: wt_core::indicadores_fluxo::TipoVolume::Quantidade,
+               acumulo: wt_core::indicadores_fluxo::Acumulo::Automatico, media: None }
+    }
+}
+
+fn fluxo_opcoes(tipo: &str, acumulo: &str, media_tipo: &str, media_n: i64) -> Result<FluxoOpcoes, String> {
+    use wt_core::indicadores_fluxo::{Acumulo, TipoMedia, TipoVolume};
+    let tipo = TipoVolume::de(tipo).ok_or_else(|| format!("tipo de volume desconhecido: {tipo}"))?;
+    let acumulo = Acumulo::de(acumulo).ok_or_else(|| format!("acúmulo desconhecido: {acumulo}"))?;
+    let media = if media_tipo.is_empty() || media_tipo == "nenhuma" {
+        None
+    } else {
+        let t = TipoMedia::de(media_tipo).ok_or_else(|| format!("média desconhecida: {media_tipo}"))?;
+        if !(2..=500).contains(&media_n) {
+            return Err("períodos da média: de 2 a 500".into());
+        }
+        Some((t, media_n as usize))
+    };
+    Ok(FluxoOpcoes { tipo, acumulo, media })
+}
+
 /// Vela temporal agregada (OHLCV + saldo do intervalo), por bucket de tempo.
 #[derive(Default)]
 struct CandleAgg {
@@ -175,6 +209,10 @@ struct CandleAgg {
     vol_sell_sats: u64,
     liq: i128,          // saldo líquido do intervalo (desconhecido fora)
     n: u64,
+    n_buy: u64,         // negócios por lado (r57: Força de Agressão)
+    n_sell: u64,
+    fin_buy: i128,      // financeiro por lado, em micros da moeda de cotação
+    fin_sell: i128,
 }
 
 /// Métricas dos negócios JÁ PROCESSADOS: cada negócio conta UMA vez
@@ -295,11 +333,17 @@ impl Metricas {
                     lc.vol_sell_sats += c.vol_sell_sats;
                     lc.liq += c.liq;
                     lc.n += c.n;
+                    lc.n_buy += c.n_buy;
+                    lc.n_sell += c.n_sell;
+                    lc.fin_buy += c.fin_buy;
+                    lc.fin_sell += c.fin_sell;
                 }
                 _ => out.push((bucket, CandleAgg {
                     o: c.o, h: c.h, l: c.l, c: c.c,
                     vol_sats: c.vol_sats, vol_buy_sats: c.vol_buy_sats,
-                    vol_sell_sats: c.vol_sell_sats, liq: c.liq, n: c.n })),
+                    vol_sell_sats: c.vol_sell_sats, liq: c.liq, n: c.n,
+                    n_buy: c.n_buy, n_sell: c.n_sell,
+                    fin_buy: c.fin_buy, fin_sell: c.fin_sell })),
             }
         }
         out
@@ -350,9 +394,20 @@ impl Metricas {
         e.c = n.preco_micros;
         e.vol_sats += n.qtd_sats;
         e.n += 1;
+        let fin = (n.preco_micros as i128) * (n.qtd_sats as i128) / 100_000_000;
         let delta = match n.agressor {
-            "buy" => { e.vol_buy_sats += n.qtd_sats; n.qtd_sats as i128 }
-            "sell" => { e.vol_sell_sats += n.qtd_sats; -(n.qtd_sats as i128) }
+            "buy" => {
+                e.vol_buy_sats += n.qtd_sats;
+                e.n_buy += 1;
+                e.fin_buy += fin;
+                n.qtd_sats as i128
+            }
+            "sell" => {
+                e.vol_sell_sats += n.qtd_sats;
+                e.n_sell += 1;
+                e.fin_sell += fin;
+                -(n.qtd_sats as i128)
+            }
             _ => 0, // desconhecido: entra no volume e no VWAP, fora do saldo
         };
         e.liq += delta;
@@ -443,6 +498,9 @@ struct EstadoFeed {
     fita_filtro: FiltroFita,
     /// r27: mapa de calor ligado na tela (só então entra no estado).
     calor_on: bool,
+    /// r57: opções da Força de Agressão e do saldo acumulado (tipo de
+    /// volume, quando zera, média). Só mudam a tela.
+    fluxo_op: FluxoOpcoes,
     /// r47: candles de range (None = desligado). RefCell porque o estado é
     /// montado com `&EstadoFeed` e o construtor é incremental.
     range: std::cell::RefCell<Option<wt_core::grafico_range::VelasRange>>,
@@ -484,6 +542,7 @@ impl EstadoFeed {
             fita_filtro: FiltroFita::default(),
             range: std::cell::RefCell::new(None),
             calor_on: false,
+            fluxo_op: FluxoOpcoes::default(),
             velocidade_pct: 1000,
             parar_em: None,
             terminou: false,
@@ -993,7 +1052,39 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     // r50: saldo de agressão acumulado da SESSÃO no fim de cada vela (delta
     // cumulativo): parte do que ficou antes da janela exibida, não de zero.
     let mut acum: i128 = velas_all_owned[..corte].iter().map(|(_, c)| c.liq).sum();
+    // r57: Força de Agressão e saldo acumulado pelas opções da tela, com as
+    // mesmas funções do núcleo que o MCP usa (flow.indicators).
+    let fop = st.fluxo_op;
+    let fuso_ms = if st.ativo.eh_b3() { -3 * 3_600_000 } else { 0 };
+    let vf: Vec<wt_core::indicadores_fluxo::VelaFluxo> = velas_all_owned.iter().map(|(b, c)| {
+        wt_core::indicadores_fluxo::VelaFluxo {
+            ini_ms: b * st.periodo_ui, o: c.o, h: c.h, l: c.l, c: c.c, qtd_total: c.vol_sats,
+            compra_qtd: c.vol_buy_sats, venda_qtd: c.vol_sell_sats,
+            compra_fin: c.fin_buy, venda_fin: c.fin_sell, compra_n: c.n_buy, venda_n: c.n_sell, n: c.n,
+        }
+    }).collect();
+    let f_acc = wt_core::indicadores_fluxo::saldo_acumulado(&vf, fop.tipo, fop.acumulo, st.periodo_ui, fuso_ms);
+    let (f_c, f_v): (Vec<f64>, Vec<f64>) = vf.iter()
+        .map(|v| { let (a, b) = wt_core::indicadores_fluxo::lados(v, fop.tipo); (a as f64, b as f64) }).unzip();
+    let f_s: Vec<f64> = f_c.iter().zip(&f_v).map(|(a, b)| a - b).collect();
+    let f_med = fop.media.map(|(t, n)| (
+        wt_core::indicadores_fluxo::media_movel(&f_c, t, n),
+        wt_core::indicadores_fluxo::media_movel(&f_v, t, n),
+        wt_core::indicadores_fluxo::media_movel(&f_s, t, n)));
+    let fluxo_op_json = json!({
+        "tipo": fop.tipo.nome(), "acumulo": fop.acumulo.nome(),
+        "acumulo_efetivo": fop.acumulo.efetivo(st.periodo_ui).nome(),
+        "media_tipo": fop.media.map(|m| m.0.nome()), "media_n": fop.media.map(|m| m.1),
+        "fuso_ms": fuso_ms,
+    });
+    let mut idx_f = corte;
     let velas: Vec<Value> = velas_all.iter().map(|(b, c)| {
+        let i = idx_f;
+        idx_f += 1;
+        let mut fx = json!({"c": f_c[i], "v": f_v[i], "acum": f_acc[i] as f64});
+        if let Some((mc, mv, ms)) = &f_med {
+            fx["mc"] = json!(mc[i]); fx["mv"] = json!(mv[i]); fx["ms"] = json!(ms[i]);
+        }
             let parcial = agora_ms.map_or(true, |a| (b + 1) * st.periodo_ui > a);
             acum += c.liq;
             json!({
@@ -1014,6 +1105,12 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
                 "liq_sats": c.liq,
                 "saldo_acum_sats": acum,
                 "n": c.n,
+                // r57: negócios e financeiro por lado (Força de Agressão,
+                // saldo por tipo de volume). Financeiro em micros.
+                "n_buy": c.n_buy, "n_sell": c.n_sell,
+                "fin_buy_micros": c.fin_buy as i64,
+                "fin_sell_micros": c.fin_sell as i64,
+                "fluxo": fx,
                 "parcial": parcial,
             })
         }).collect();
@@ -1181,6 +1278,8 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
             "vwap": vwap_micros.map(|x| formatar_preco(i64::try_from(x).unwrap_or(0)).trim().to_string()),
             "n_contados": st.metricas.n_contados,
             "velas": velas,
+            // r57: opções em uso da Força de Agressão / saldo acumulado
+            "fluxo_op": fluxo_op_json,
             "vwap_serie": serie,
             "volume_preco": vol_preco,
             "marcas_agressao": marcas_agressao,
@@ -2166,6 +2265,48 @@ fn set_range(st: &mut EstadoFeed, passos: i64) -> Result<(), String> {
     };
     *st.range.borrow_mut() = novo;
     Ok(())
+}
+
+/// r57: tamanho máximo do retrato da tela para o agente.
+const TELA_AGENTE_MAX: usize = 512 * 1024;
+
+/// r57: grava `<sessão>/agente-mesa.json` com o que está na tela do
+/// operador (desenhos, níveis, pivot, coloração, alertas de preço, opções do
+/// fluxo), para o servidor MCP ler com `desk.snapshot`. Só a mesa grava; o
+/// agente só lê. Troca atômica (arquivo temporário e rename).
+fn publicar_tela(st: &EstadoFeed, dados: &Value) -> Result<std::path::PathBuf, String> {
+    let sessao = st.sessao.as_ref().ok_or("nenhuma sessão carregada")?;
+    if !dados.is_object() {
+        return Err("retrato da tela inválido".into());
+    }
+    let mut v = dados.clone();
+    v["escrito_por"] = json!("wt-mesa: tela do operador (só leitura para o agente)");
+    v["sessao_simbolo"] = json!(sessao.simbolo);
+    v["gravado_em_ms"] = json!(wall_ms());
+    let texto = v.to_string();
+    if texto.len() > TELA_AGENTE_MAX {
+        return Err(format!("retrato da tela passa de {} KB", TELA_AGENTE_MAX / 1024));
+    }
+    let pasta = std::path::Path::new(&sessao.pasta);
+    let tmp = pasta.join("agente-mesa.json.tmp");
+    let dest = pasta.join("agente-mesa.json");
+    std::fs::write(&tmp, texto).map_err(|e| format!("não gravou o retrato: {e}"))?;
+    std::fs::rename(&tmp, &dest).map_err(|e| format!("não gravou o retrato: {e}"))?;
+    Ok(dest)
+}
+
+#[tauri::command]
+fn mesa_publicar_tela(estado: State<'_, Arc<Mutex<EstadoFeed>>>, dados: Value) -> Result<(), String> {
+    let st = estado.lock().unwrap();
+    publicar_tela(&st, &dados).map(|_| ())
+}
+
+#[tauri::command]
+fn mesa_set_fluxo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, tipo: String, acumulo: String,
+                  media: String, periodos: i64) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    st.fluxo_op = fluxo_opcoes(&tipo, &acumulo, &media, periodos)?;
+    Ok(estado_json(&st))
 }
 
 #[tauri::command]
@@ -3522,6 +3663,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             mesa_carregar,
+            mesa_set_fluxo,
+            mesa_publicar_tela,
             mesa_estado,
             mesa_pausar,
             mesa_retomar,
@@ -3974,6 +4117,89 @@ mod testes {
         let e = estado_json(&st);
         assert_eq!(e["ordens_sim"]["posicao_sats"], 0);
         assert!(e["ordens_sim"]["propostas"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn forca_de_agressao_segue_as_opcoes_da_tela() {
+        let dir = sessao_sintetica("fluxo", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            trade(2, 1500, "90000.50", "0.25000000", Some(true)),
+            trade(3, 2100, "90001.00", "0.10000000", Some(false)),
+            trade(4, 2200, "90001.00", "1.00000000", None), // desconhecido
+            json!({"tipo": "fim_coleta", "received_local_ms": 3000}),
+        ]);
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        for _ in 0..6 { processar_proxima(&mut st); }
+        let e = estado_json(&st);
+        let v = e["metricas"]["velas"].as_array().unwrap();
+        assert_eq!(v.len(), 2, "{v:?}");
+        // padrão: quantidade, automático (diário em velas de 1 s); na
+        // mesma data é igual ao saldo antigo da sessão
+        assert_eq!(e["metricas"]["fluxo_op"]["acumulo"], "automatico");
+        assert_eq!(e["metricas"]["fluxo_op"]["acumulo_efetivo"], "diario");
+        assert_eq!(v[1]["fluxo"]["acum"].as_f64().unwrap() as i64, v[1]["saldo_acum_sats"].as_i64().unwrap());
+        assert_eq!(v[0]["n_buy"], 1);
+        assert_eq!(v[0]["n_sell"], 1);
+        assert_eq!(v[0]["fin_buy_micros"], 45_000_250_000i64);
+        assert_eq!(v[1]["n_buy"], 1);
+        assert_eq!(v[1]["n_sell"], 0, "desconhecido fora dos lados");
+        st.fluxo_op = fluxo_opcoes("negocios", "diario", "aritmetica", 2).unwrap();
+        let e = estado_json(&st);
+        let v = e["metricas"]["velas"].as_array().unwrap();
+        assert_eq!(v[0]["fluxo"]["acum"], 0.0);
+        assert_eq!(v[1]["fluxo"]["acum"], 1.0);
+        assert!(v[0]["fluxo"]["ms"].is_null());
+        assert_eq!(v[1]["fluxo"]["ms"], 0.5);
+        assert_eq!(e["metricas"]["fluxo_op"]["media_n"], 2);
+        assert_eq!(e["metricas"]["fluxo_op"]["fuso_ms"], 0);
+        for (t, a, m, n) in [("x", "total", "", 0), ("quantidade", "semanal", "", 0),
+                             ("quantidade", "total", "wilder", 1), ("quantidade", "total", "?", 9)] {
+            assert!(fluxo_opcoes(t, a, m, n).is_err(), "{t} {a} {m} {n}");
+        }
+    }
+
+    #[test]
+    fn retrato_da_tela_vai_para_a_pasta_da_sessao() {
+        let dir = sessao_sintetica("retrato", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 3000}),
+        ]);
+        let st = estado_com(&dir);
+        let dest = publicar_tela(&st, &json!({"versao": 1, "niveis_micros": [90000000000i64]})).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&dest).unwrap()).unwrap();
+        assert_eq!(v["niveis_micros"][0], 90_000_000_000i64);
+        assert!(v["escrito_por"].as_str().unwrap().contains("só leitura"));
+        assert!(!dir.join("agente-mesa.json.tmp").exists());
+        assert!(publicar_tela(&st, &json!([1, 2])).is_err());
+        let grande = json!({"x": "a".repeat(TELA_AGENTE_MAX + 1)});
+        assert!(publicar_tela(&st, &grande).is_err());
+        assert!(publicar_tela(&EstadoFeed::novo(), &json!({})).is_err());
+        // a sessão continua válida com o arquivo novo na pasta
+        let st2 = estado_com(&dir);
+        assert!(st2.bloqueios.is_empty(), "{:?}", st2.bloqueios);
+    }
+
+    /// Gera o estado da tela de uma sessão gravada para os testes da página
+    /// (fora do repositório). Uso: WT_SESSAO=<pasta> WT_ESTADO_SAIDA=<arq>
+    /// [WT_FLUXO=tipo,acumulo,media,n] cargo test -- --ignored gerar_estado
+    #[test]
+    #[ignore]
+    fn gerar_estado_para_testes_da_tela() {
+        let pasta = std::env::var("WT_SESSAO").expect("WT_SESSAO");
+        let saida = std::env::var("WT_ESTADO_SAIDA").expect("WT_ESTADO_SAIDA");
+        let mut st = estado_com(std::path::Path::new(&pasta));
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        if let Ok(f) = std::env::var("WT_FLUXO") {
+            let p: Vec<&str> = f.split(',').collect();
+            st.fluxo_op = fluxo_opcoes(p[0], p[1], p.get(2).copied().unwrap_or(""),
+                                       p.get(3).and_then(|x| x.parse().ok()).unwrap_or(0)).unwrap();
+        }
+        let total = st.sessao.as_ref().unwrap().fita.len();
+        for _ in 0..total + 1 { processar_proxima(&mut st); }
+        std::fs::write(saida, estado_json(&st).to_string()).unwrap();
     }
 
     fn fita_doge() -> Vec<Value> {
