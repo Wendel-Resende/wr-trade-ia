@@ -30,17 +30,35 @@ struct Amostra {
     faixas: Vec<(i64, u64, u64)>,
 }
 
-#[derive(Default)]
 pub struct HistoricoCalor {
     amostras: VecDeque<Amostra>,
     ultimo_slot: Option<i64>,
+    /// r34: passo de preço do ativo e faixa = 100 passos.
+    tick: i64,
+    banda: i64,
 }
 
-fn faixa(p: i64) -> i64 {
-    p.div_euclid(BANDA) * BANDA
+impl Default for HistoricoCalor {
+    fn default() -> Self {
+        Self::com_tick(TICK)
+    }
 }
 
 impl HistoricoCalor {
+    /// Histórico com faixas de 100 passos do ativo (BTCUSDT: 1 USDT).
+    pub fn com_tick(tick: i64) -> Self {
+        let tick = tick.max(1);
+        HistoricoCalor { amostras: VecDeque::new(), ultimo_slot: None, tick, banda: 100 * tick }
+    }
+
+    pub fn banda(&self) -> i64 {
+        self.banda
+    }
+
+    fn faixa(&self, p: i64) -> i64 {
+        p.div_euclid(self.banda) * self.banda
+    }
+
     /// Chamar depois de cada atualização de livro aplicada, com a recepção
     /// da linha. Amostra no máximo uma vez por `AMOSTRA_MS`.
     pub fn registrar(&mut self, livro: &Livro, recep_ms: i64) {
@@ -59,7 +77,7 @@ impl HistoricoCalor {
         let mut faixas: std::collections::BTreeMap<i64, (u64, u64)> = Default::default();
         // compra: do topo para baixo, só faixas inteiras conhecidas
         for &(p, q) in &bids {
-            let f = faixa(p);
+            let f = self.faixa(p);
             if f < pior_c {
                 break; // a faixa do pior nível vai além do que se conhece
             }
@@ -70,8 +88,8 @@ impl HistoricoCalor {
         }
         let n_compra = faixas.len();
         for &(p, q) in &asks {
-            let f = faixa(p);
-            if f + BANDA - TICK > pior_v {
+            let f = self.faixa(p);
+            if f + self.banda - self.tick > pior_v {
                 break;
             }
             if faixas.len() - n_compra >= BANDAS_LADO && !faixas.contains_key(&f) {
@@ -102,11 +120,11 @@ impl HistoricoCalor {
         let linhas = linhas.clamp(1, MAX_LINHAS);
         let colunas = colunas.clamp(1, MAX_COLUNAS);
         let base = json!({
-            "banda_micros": BANDA,
+            "banda_micros": self.banda,
             "amostra_ms": AMOSTRA_MS,
             "amostras_guardadas": self.amostras.len(),
             "fonte_horario": "recepcao_local",
-            "nota": "ordens em repouso por faixa de 1 USDT; vazio = fora do livro conhecido, não zero",
+            "nota": "ordens em repouso por faixa de 100 passos de preço; vazio = fora do livro conhecido, não zero",
         });
         if t1 <= t0 || hi <= lo {
             let mut v = base;
@@ -114,8 +132,8 @@ impl HistoricoCalor {
             return v;
         }
         // altura da linha: múltiplo de BANDA que cobre a faixa em `linhas`
-        let por_linha = linhas as i64 * BANDA;
-        let altura = (((hi - lo) + por_linha - 1) / por_linha).max(1) * BANDA;
+        let por_linha = linhas as i64 * self.banda;
+        let altura = (((hi - lo) + por_linha - 1) / por_linha).max(1) * self.banda;
         let lo_a = lo.div_euclid(altura) * altura;
         // amostras que valem dentro da janela: a última antes de t0 também
         let ini = self.amostras.partition_point(|a| a.recep_ms < t0).saturating_sub(1);

@@ -19,6 +19,7 @@ use std::task::{Context, Poll, Waker};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use wt_core::ativo::Ativo;
 use wt_core::backtest::{Level, SimBroker, SimConfig};
 use wt_core::governance::types::Side;
 use wt_core::orders::{Broker, OrderReport, OrderRequest, OrderSpec, OrderStatus, OrderType};
@@ -86,16 +87,40 @@ impl Default for Limites {
     }
 }
 
-/// Limites vindos da tela: positivos e no máximo 100 BTC.
-pub fn validar_limites(l: Limites) -> Result<Limites, String> {
-    let teto = 100 * SATS;
+/// r34: limites positivos e no máximo `teto` (100 vezes o limite padrão
+/// por ordem do ativo), com o nome da moeda base nas mensagens.
+pub fn validar_limites_com(l: Limites, teto: i64, base: &str) -> Result<Limites, String> {
     if l.max_ordem_sats <= 0 || l.max_posicao_sats <= 0 {
         return Err("limites precisam ser maiores que zero".into());
     }
     if l.max_ordem_sats > teto || l.max_posicao_sats > teto {
-        return Err("limite acima de 100 BTC".into());
+        return Err(format!("limite acima de {} {base}", fmt_qtd(teto)));
     }
     Ok(l)
+}
+
+/// Cotações em dólar: nelas o limite padrão é o equivalente em valor a
+/// 1 BTC a 90 mil (referência fixa, não preço do dia).
+const COTACOES_DOLAR: [&str; 4] = ["USDT", "FDUSD", "USDC", "TUSD"];
+const VALOR_REF_MICROS: i128 = 90_000_000_000;
+
+/// r34: limites padrão do ativo. BTCUSDT (ou sem preço de referência, ou
+/// cotação fora do dólar): 1 e 2 unidades da base. Outro ativo em dólar:
+/// a quantidade que vale o mesmo que 1 BTC a 90 mil, arredondada para
+/// baixo em um algarismo significativo.
+pub fn limites_padrao(ativo: &Ativo, preco_ref: Option<i64>) -> Limites {
+    let um = match preco_ref {
+        Some(p) if p > 0 && !ativo.eh_btcusdt() && COTACOES_DOLAR.contains(&ativo.cotacao.as_str()) => {
+            let q = (VALOR_REF_MICROS * SATS as i128 / p as i128).clamp(1, i64::MAX as i128 / 200) as i64;
+            let mut mag = 1i64;
+            while q / mag >= 10 {
+                mag *= 10;
+            }
+            (q / mag).max(1) * mag
+        }
+        _ => SATS,
+    };
+    Limites { max_ordem_sats: um, max_posicao_sats: 2 * um }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +157,10 @@ struct Proposta {
 
 pub struct OrdensSim {
     simbolo: String,
+    /// r34: moedas do ativo (mensagens e painel) e teto dos limites.
+    base: String,
+    cotacao: String,
+    teto_sats: i64,
     broker: SimBroker,
     propostas: Vec<Proposta>,
     seq: u64,
@@ -172,7 +201,32 @@ fn status_nome(s: OrderStatus) -> &'static str {
 }
 
 impl OrdensSim {
-    pub fn novo(simbolo: &str, tick: i64) -> Self {
+    pub fn novo(ativo: &Ativo) -> Self {
+        let mut o = OrdensSim::novo_cru(&ativo.simbolo, ativo.tick_micros);
+        o.base = ativo.base.clone();
+        o.cotacao = ativo.cotacao.clone();
+        o
+    }
+
+    /// r34: troca de ativo (ou chegada do preço de referência ao vivo).
+    /// Zera as ordens; mesmo ativo mantém os limites da tela, ativo novo
+    /// recebe os limites padrão dele.
+    pub fn trocar_ativo(&mut self, ativo: &Ativo, preco_ref: Option<i64>) {
+        let mesmo = ativo.simbolo == self.simbolo;
+        let limites = self.limites;
+        let teto_antigo = self.teto_sats;
+        *self = OrdensSim::novo(ativo);
+        let padrao = limites_padrao(ativo, preco_ref);
+        self.teto_sats = 100 * padrao.max_ordem_sats;
+        self.limites = if mesmo && teto_antigo == self.teto_sats { limites } else { padrao };
+    }
+
+    pub fn definir_limites(&mut self, l: Limites) -> Result<(), String> {
+        self.limites = validar_limites_com(l, self.teto_sats, &self.base)?;
+        Ok(())
+    }
+
+    fn novo_cru(simbolo: &str, tick: i64) -> Self {
         let cfg = SimConfig {
             symbol: simbolo.to_string(),
             latency_ms: 5,
@@ -183,6 +237,9 @@ impl OrdensSim {
         };
         OrdensSim {
             simbolo: simbolo.to_string(),
+            base: "BTC".into(),
+            cotacao: "USDT".into(),
+            teto_sats: 100 * SATS,
             broker: SimBroker::new(cfg),
             propostas: Vec::new(),
             seq: 0,
@@ -195,8 +252,12 @@ impl OrdensSim {
     /// Zera tudo (sessão nova ou volta no tempo); limites ficam.
     pub fn zerar(&mut self) {
         let limites = self.limites;
-        *self = OrdensSim::novo(&self.simbolo.clone(), self.tick);
+        let (base, cotacao, teto) = (self.base.clone(), self.cotacao.clone(), self.teto_sats);
+        *self = OrdensSim::novo_cru(&self.simbolo.clone(), self.tick);
         self.limites = limites;
+        self.base = base;
+        self.cotacao = cotacao;
+        self.teto_sats = teto;
     }
 
     pub fn livro(&mut self, ts: i64, valido: bool, bids: &[(i64, u64)], asks: &[(i64, u64)]) {
@@ -251,13 +312,13 @@ impl OrdensSim {
 
     fn conferir_limites(&self, lado: Side, qtd: i64) -> Result<(), String> {
         if qtd > self.limites.max_ordem_sats {
-            return Err(format!("quantidade acima do limite por ordem ({} BTC)",
-                               fmt_btc(self.limites.max_ordem_sats)));
+            return Err(format!("quantidade acima do limite por ordem ({} {})",
+                               fmt_qtd(self.limites.max_ordem_sats), self.base));
         }
         let (alta, baixa) = self.exposicao_com(lado, qtd);
         if alta.abs() > self.limites.max_posicao_sats || baixa.abs() > self.limites.max_posicao_sats {
-            return Err(format!("passaria da posição máxima ({} BTC), contando as ordens abertas",
-                               fmt_btc(self.limites.max_posicao_sats)));
+            return Err(format!("passaria da posição máxima ({} {}), contando as ordens abertas",
+                               fmt_qtd(self.limites.max_posicao_sats), self.base));
         }
         Ok(())
     }
@@ -431,6 +492,9 @@ impl OrdensSim {
             "simulado": true,
             "aviso": "SIMULADO: nenhuma ordem sai daqui. Sem corretora, sem conta, sem envio real.",
             "simbolo": self.simbolo,
+            "base": self.base,
+            "cotacao": self.cotacao,
+            "teto_sats": self.teto_sats,
             "limites": self.limites,
             "posicao_sats": net,
             "preco_medio_micros": pm,
@@ -446,7 +510,7 @@ impl OrdensSim {
     }
 }
 
-fn fmt_btc(sats: i64) -> String {
+fn fmt_qtd(sats: i64) -> String {
     let s = format!("{:.8}", sats as f64 / SATS as f64);
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
@@ -467,7 +531,7 @@ mod testes {
 
     #[test]
     fn proposta_nao_executa_sem_aprovacao() {
-        let mut o = OrdensSim::novo("BTCUSDT", T);
+        let mut o = OrdensSim::novo(&Ativo::btcusdt());
         livro(&mut o, 1_000, 90_000_000_000, 90_000_010_000);
         let id = o.propor(&pedido("compra", 10_000_000, Tipo::Mercado, None)).unwrap();
         livro(&mut o, 2_000, 90_000_000_000, 90_000_010_000);
@@ -489,7 +553,7 @@ mod testes {
 
     #[test]
     fn recusar_descarta_e_limite_fica_na_fila() {
-        let mut o = OrdensSim::novo("BTCUSDT", T);
+        let mut o = OrdensSim::novo(&Ativo::btcusdt());
         livro(&mut o, 1_000, 90_000_000_000, 90_000_010_000);
         let a = o.propor(&pedido("compra", 10_000_000, Tipo::Limite, Some(89_999_990_000))).unwrap();
         o.recusar(a).unwrap();
@@ -513,7 +577,7 @@ mod testes {
 
     #[test]
     fn limites_barram_na_proposta_e_na_aprovacao() {
-        let mut o = OrdensSim::novo("BTCUSDT", T);
+        let mut o = OrdensSim::novo(&Ativo::btcusdt());
         livro(&mut o, 1_000, 90_000_000_000, 90_000_010_000);
         assert!(o.propor(&pedido("compra", 2 * SATS, Tipo::Mercado, None)).is_err());
         assert!(o.propor(&pedido("compra", 1, Tipo::Limite, Some(90_000_000_001))).is_err());
@@ -537,7 +601,7 @@ mod testes {
 
     #[test]
     fn resultado_e_zerar_por_proposta() {
-        let mut o = OrdensSim::novo("BTCUSDT", T);
+        let mut o = OrdensSim::novo(&Ativo::btcusdt());
         livro(&mut o, 1_000, 90_000_000_000, 90_000_010_000);
         let a = o.propor(&pedido("compra", SATS / 2, Tipo::Mercado, None)).unwrap();
         o.aprovar(a).unwrap();
@@ -560,12 +624,35 @@ mod testes {
 
     #[test]
     fn livro_invalido_nao_executa() {
-        let mut o = OrdensSim::novo("BTCUSDT", T);
+        let mut o = OrdensSim::novo(&Ativo::btcusdt());
         livro(&mut o, 1_000, 90_000_000_000, 90_000_010_000);
         o.livro(1_001, false, &[], &[]);
         let a = o.propor(&pedido("compra", 1_000_000, Tipo::Mercado, None)).unwrap();
         o.aprovar(a).unwrap();
         o.livro(1_100, false, &[], &[]);
         assert_eq!(o.json()["posicao_sats"], 0);
+    }
+
+    #[test]
+    fn limites_padrao_por_ativo() {
+        let btc = Ativo::btcusdt();
+        assert_eq!(limites_padrao(&btc, Some(90_000_000_000)).max_ordem_sats, SATS);
+        let eth = Ativo::novo("ETHUSDT", Some("0.01"), None, None).unwrap();
+        // 90 mil / 3 mil = 30 ETH
+        let l = limites_padrao(&eth, Some(3_000_000_000));
+        assert_eq!(l.max_ordem_sats, 30 * SATS);
+        assert_eq!(l.max_posicao_sats, 60 * SATS);
+        // sem preço de referência: 1 e 2 unidades
+        assert_eq!(limites_padrao(&eth, None).max_ordem_sats, SATS);
+        let mut o = OrdensSim::novo(&eth);
+        o.trocar_ativo(&eth, Some(3_000_000_000));
+        let e = o.propor(&pedido("compra", 31 * SATS, Tipo::Mercado, None)).unwrap_err();
+        assert!(e.contains("30 ETH"), "{e}");
+        // mesmo ativo: limites da tela ficam
+        o.definir_limites(Limites { max_ordem_sats: 5 * SATS, max_posicao_sats: 5 * SATS }).unwrap();
+        o.trocar_ativo(&eth, Some(3_000_000_000));
+        assert_eq!(o.limites.max_ordem_sats, 5 * SATS);
+        // teto: 100 vezes o padrão
+        assert!(o.definir_limites(Limites { max_ordem_sats: 3001 * SATS, max_posicao_sats: SATS }).is_err());
     }
 }

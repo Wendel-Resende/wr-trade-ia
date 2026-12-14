@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 
 use crate::agressao::alertas::{Alertas, Regras};
 use crate::agressao::sessao::{LeituraSessao, NegocioSessao};
-use crate::connectors::binance_livro::{parse_preco_micros, parse_qtd_sats};
+use crate::ativo::Ativo;
+use crate::connectors::binance_livro::{parse_preco_micros_tick, parse_qtd_sats, TICK_MICROS};
 use crate::replay_livro::ReplaySessao;
 
 /// Um negócio da gravação, com agressor oficial e saldo acumulado até ele.
@@ -156,10 +157,17 @@ pub struct AcumuladorNegocios {
     por_id: std::collections::HashMap<i64, (i64, u64, Option<bool>, usize)>,
     sc: u64,
     ss: u64,
+    /// r34: passo de preço do ativo (0 = BTCUSDT, 0,01).
+    tick: i64,
 }
 
 impl AcumuladorNegocios {
     pub fn novo() -> Self { Self::default() }
+
+    /// Acumulador com o passo de preço do ativo da sessão.
+    pub fn com_tick(tick_micros: i64) -> Self {
+        Self { tick: tick_micros, ..Self::default() }
+    }
 
     /// Saldos acumulados (compra, venda) em satoshis até o último negócio.
     pub fn saldos(&self) -> (u64, u64) { (self.sc, self.ss) }
@@ -185,7 +193,8 @@ impl AcumuladorNegocios {
             Some(Value::Bool(b)) => Some(*b),
             _ => None,
         };
-        let preco = parse_preco_micros(p_str).filter(|x| *x > 0);
+        let tick = if self.tick > 0 { self.tick } else { TICK_MICROS };
+        let preco = parse_preco_micros_tick(p_str, tick).filter(|x| *x > 0);
         let qtd = parse_qtd_sats(q_str).filter(|x| *x > 0);
         let recep = v.get("received_local_ms").and_then(|x| x.as_i64());
         if t.is_none() || preco.is_none() || qtd.is_none() || recep.is_none() {
@@ -336,15 +345,17 @@ struct Lida {
 fn percorrer(fita: &[Value], meta: &Value, corte: Corte,
              regras: Option<Regras>) -> Result<Lida, String> {
     let mut bloqueios = validar_sessao(fita, meta);
-    let mut acc = AcumuladorNegocios::novo();
+    let ativo = Ativo::da_meta(meta).map_err(|e| format!("sessão bloqueada: {e}"))?;
+    let mut acc = AcumuladorNegocios::com_tick(ativo.tick_micros);
     let negocios: Vec<Option<LinhaNegocio>> = fita.iter().enumerate()
         .map(|(n, v)| acc.acumular(v, n + 1, &mut bloqueios))
         .collect();
     if !bloqueios.is_empty() {
         return Err(format!("sessão bloqueada: {}", bloqueios.join("; ")));
     }
-    let mut replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE);
-    let mut leitura = LeituraSessao::btc_spot("mesa");
+    let preco_ref = negocios.iter().flatten().map(|n| n.preco_micros).next().unwrap_or(0);
+    let mut leitura = ativo.leitura("mesa", preco_ref);
+    let mut replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE).com_ativo(ativo);
     let mut alertas = regras.map(Alertas::novo);
     let mut linhas = 0u64;
     let mut ultima_hora: Option<i64> = None;
@@ -478,5 +489,36 @@ mod testes_alertas {
         let r = alertas_fluxo_fita(&f, &meta(&f), Corte::default(), mudo, 50).unwrap();
         assert_eq!(r["total"], 0, "{r}");
         assert!(alertas_fluxo_fita(&[], &Value::Null, Corte::default(), Regras::default(), 5).is_err());
+    }
+
+    #[test]
+    fn outro_ativo_le_com_o_passo_gravado() {
+        // DOGEUSDT, passo 0,00001: a mesma rajada grande em outro ativo
+        let (f0, _, _) = fita();
+        let f: Vec<Value> = f0.iter().map(|v| {
+            let mut v = v.clone();
+            if v["tipo"] == "snapshot" {
+                v["bids"] = json!([["0.12344", "100000.0"]]);
+                v["asks"] = json!([["0.12345", "100000.0"]]);
+            }
+            if v["tipo"] == "trade" {
+                let p = if v["raw"]["p"] == "90000.00" { "0.12345" } else { "0.12344" };
+                v["raw"]["p"] = json!(p);
+            }
+            v
+        }).collect();
+        let mut m = meta(&f);
+        // sem símbolo é BTCUSDT: preços fora da grade de 0,01 bloqueiam
+        assert!(alertas_fluxo_fita(&f, &m, Corte::default(), Regras::default(), 50).is_err());
+        m["simbolo"] = json!("DOGEUSDT");
+        let e = alertas_fluxo_fita(&f, &m, Corte::default(), Regras::default(), 50).unwrap_err();
+        assert!(e.contains("passo de preço"), "{e}");
+        m["tick"] = json!("0.00001000");
+        let r = alertas_fluxo_fita(&f, &m, Corte::default(), Regras::default(), 50).unwrap();
+        let grandes: Vec<&Value> = r["lista"].as_array().unwrap().iter()
+            .filter(|a| a["tipo"] != "tendencia").collect();
+        assert_eq!(grandes.len(), 1, "{r}");
+        assert_eq!(grandes[0]["lado"], "compra");
+        assert_eq!(r["fonte"]["simbolo"], "DOGEUSDT");
     }
 }

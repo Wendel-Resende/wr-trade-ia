@@ -18,6 +18,7 @@ use super::feed::{ReplayFeed, SimEvent};
 use super::runner::{Action, Backtest};
 use super::sim::{SimConfig, SimFill};
 use crate::agressao::sessao::{LeituraLivro, LeituraSessao};
+use crate::ativo::Ativo;
 use crate::fita_mesa::{hora_linha, raw_e, validar_sessao, AcumuladorNegocios, LinhaNegocio};
 use crate::governance::limits::ExecutionLimits;
 use crate::governance::types::Side;
@@ -153,12 +154,16 @@ struct Motor {
     pendente: Option<(i64, i64)>, // (desde, posição na hora do pedido)
     ultima_saida_ms: Option<i64>,
     pedidos: Vec<Pedido>,
+    /// r34: ativo da sessão.
+    simbolo: String,
+    tick: i64,
+    base: String,
 }
 
 impl Motor {
     fn novo(p: Params) -> Self {
         Self { p, janela: VecDeque::new(), saldo: 0, marcas_vistas: 0, pendente: None,
-               ultima_saida_ms: None, pedidos: Vec::new() }
+               ultima_saida_ms: None, pedidos: Vec::new(), simbolo: SIMBOLO.into(), tick: TICK, base: "BTC".into() }
     }
 
     fn negocio(&mut self, n: &LinhaNegocio) {
@@ -197,13 +202,13 @@ impl Motor {
             }
             match (self.p.estrategia, m.tipo) {
                 (Estrategia::Iniciativa, Some("iniciativa")) => {
-                    sinal = Some((lado, format!("iniciativa de {} {} BTC", lado_txt(lado), fmt_btc(m.quantidade_sats as i64))));
+                    sinal = Some((lado, format!("iniciativa de {} {} {}", lado_txt(lado), fmt_btc(m.quantidade_sats as i64), self.base)));
                 }
                 (Estrategia::AbsorcaoReversao, Some("absorvida")) => {
                     if self.p.so_parede && m.livro != Some(LeituraLivro::Parede) {
                         continue;
                     }
-                    sinal = Some((oposto(lado), format!("{} {} BTC absorvida", lado_txt(lado), fmt_btc(m.quantidade_sats as i64))));
+                    sinal = Some((oposto(lado), format!("{} {} {} absorvida", lado_txt(lado), fmt_btc(m.quantidade_sats as i64), self.base)));
                 }
                 _ => {}
             }
@@ -211,19 +216,19 @@ impl Motor {
         self.marcas_vistas = total;
         if self.p.estrategia == Estrategia::SeguirSaldo && self.saldo.abs() >= self.p.limiar_sats {
             let lado = if self.saldo > 0 { Side::Buy } else { Side::Sell };
-            sinal = Some((lado, format!("saldo de {} BTC em {} s", fmt_btc(self.saldo), self.p.janela_s)));
+            sinal = Some((lado, format!("saldo de {} {} em {} s", fmt_btc(self.saldo), self.base, self.p.janela_s)));
         }
         sinal
     }
 }
 
-fn limites(p: &Params) -> ExecutionLimits {
+fn limites(p: &Params, simbolo: &str) -> ExecutionLimits {
     ExecutionLimits {
         max_qty_per_order: p.quantidade_sats,
         max_position_per_symbol: p.quantidade_sats,
         max_daily_loss_micros: i64::MAX / 4,
         max_orders_per_minute: u32::MAX,
-        allowed_symbols: vec![SIMBOLO.into()],
+        allowed_symbols: vec![simbolo.into()],
         session_start: "00:00".into(),
         session_end: "23:59".into(),
         utc_offset_minutes: 0,
@@ -236,7 +241,8 @@ fn limites(p: &Params) -> ExecutionLimits {
 pub fn backtest_fita(fita: &[Value], meta: &Value, ate: Option<usize>, p: &Params) -> Result<Value, String> {
     p.validar()?;
     let mut bloqueios = validar_sessao(fita, meta);
-    let mut acc = AcumuladorNegocios::novo();
+    let ativo = Ativo::da_meta(meta).map_err(|e| format!("sessão bloqueada: {e}"))?;
+    let mut acc = AcumuladorNegocios::com_tick(ativo.tick_micros);
     let negocios: Vec<Option<LinhaNegocio>> = fita
         .iter()
         .enumerate()
@@ -252,24 +258,27 @@ pub fn backtest_fita(fita: &[Value], meta: &Value, ate: Option<usize>, p: &Param
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .map_err(|e| format!("backtest: {e}"))?;
-    rt.block_on(rodar(fita, &negocios, ate, p.clone(), custo_por_btc))
+    rt.block_on(rodar(fita, &negocios, ate, p.clone(), custo_por_btc, ativo, preco_ref.unwrap_or(0)))
 }
 
 async fn rodar(fita: &[Value], negocios: &[Option<LinhaNegocio>], ate: usize, p: Params,
-               custo_por_btc: i64) -> Result<Value, String> {
+               custo_por_btc: i64, ativo: Ativo, preco_ref: i64) -> Result<Value, String> {
     let cfg = SimConfig {
-        symbol: SIMBOLO.into(),
+        symbol: ativo.simbolo.clone(),
         latency_ms: p.latencia_ms,
         value_per_point: 1.0,
         qty_scale: SATS,
         fee_per_contract_micros: custo_por_btc,
         initial_equity_micros: 100_000_000_000, // 100 mil USDT simulados
     };
-    let mut bt = Backtest::new(cfg, limites(&p)).map_err(|e| e.to_string())?;
-    let mut feed = ReplayFeed::new(PROF_LIVRO);
-    let mut replay = ReplaySessao::novo(usize::MAX, 12);
-    let mut leitura = LeituraSessao::btc_spot("backtest");
+    let mut bt = Backtest::new(cfg, limites(&p, &ativo.simbolo)).map_err(|e| e.to_string())?;
+    let mut feed = ReplayFeed::new(PROF_LIVRO).com_ativo(ativo.clone());
+    let mut replay = ReplaySessao::novo(usize::MAX, 12).com_ativo(ativo.clone());
+    let mut leitura = ativo.leitura("backtest", preco_ref);
     let mut motor = Motor::novo(p.clone());
+    motor.simbolo = ativo.simbolo.clone();
+    motor.tick = ativo.tick_micros;
+    motor.base = ativo.base.clone();
     let mut curva: Vec<[i64; 2]> = Vec::new();
     let mut ultimo_seg: Option<i64> = None;
     let mut agora = 0i64;
@@ -313,7 +322,7 @@ async fn rodar(fita: &[Value], negocios: &[Option<LinhaNegocio>], ate: usize, p:
 
 async fn decidir(bt: &mut Backtest, motor: &mut Motor, leitura: &LeituraSessao, agora: i64,
                  ultimo: Option<i64>) -> Result<(), String> {
-    let pos = bt.broker.position(SIMBOLO).await.map_err(|e| e.to_string())?;
+    let pos = bt.broker.position(&motor.simbolo).await.map_err(|e| e.to_string())?;
     if let Some((desde, pos_pedido)) = motor.pendente {
         if pos.net_qty == pos_pedido && agora - desde < PENDENTE_MAX_MS {
             // ainda esperando a ordem; marcas que resolverem aqui são
@@ -335,7 +344,8 @@ async fn decidir(bt: &mut Backtest, motor: &mut Motor, leitura: &LeituraSessao, 
     if pos.net_qty != 0 {
         let (Some(avg), Some(px)) = (pos.avg_price_micros, ultimo) else { return Ok(()) };
         let longo = pos.net_qty > 0;
-        let ticks = if longo { (px - avg) / TICK } else { (avg - px) / TICK };
+        let tick = motor.tick;
+        let ticks = if longo { (px - avg) / tick } else { (avg - px) / tick };
         let desde = motor.pedidos.last().map(|x| x.entrada_ms).unwrap_or(agora);
         let motivo = if ticks >= motor.p.alvo_ticks {
             Some("alvo")

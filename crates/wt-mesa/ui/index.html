@@ -263,7 +263,9 @@
     <option value="300000">5 min</option>
   </select>
   <button id="btn-marcas" class="primary" title="marca no gráfico de candles as rajadas já resolvidas: iniciativa, absorvida, varredura e grandes; absorção é hipótese, não é previsão">marcas de agressão</button>
-  <button id="btn-calor" title="mapa de calor do livro por baixo dos candles: ordens em repouso por faixa de 1 USDT ao longo do tempo (verde compra, vermelho venda); vazio = fora do livro conhecido, não zero">mapa de calor</button>
+  <button id="btn-calor" title="mapa de calor do livro por baixo dos candles: ordens em repouso por faixa de 100 passos de preço ao longo do tempo (verde compra, vermelho venda); vazio = fora do livro conhecido, não zero">mapa de calor</button>
+  <input id="inp-simbolo" value="BTCUSDT" size="9" maxlength="20" style="display:none"
+         title="ativo da leitura ao vivo (mercado à vista da Binance, ex.: ETHUSDT, SOLUSDT); vale no próximo iniciar" />
   <button id="btn-vivo" class="warn" style="display:none" 
           title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
   <button id="btn-tab" class="primary">tabelas</button>
@@ -315,15 +317,15 @@
 </div>
 <main id="painel" style="display:none">
   <section id="sec-livro">
-    <h2>livro de ofertas — BTCUSDT spot (preço USDT · qty BTC)</h2>
+    <h2>livro de ofertas — <span class="u-sim">BTCUSDT</span> spot (preço <span class="u-cot">USDT</span> · qty <span class="u-base">BTC</span>)</h2>
     <table id="livro"></table>
   </section>
   <section id="sec-fita">
     <h2>fita de negócios — agressor oficial (marca m) e saldo acumulado (mais recente visível)</h2>
     <table id="fita">
       <thead><tr>
-        <th class="txt">hora recep.</th><th>preço</th><th>qty BTC</th>
-        <th class="txt">agressor</th><th>saldo líquido BTC</th><th>t</th>
+        <th class="txt">hora recep.</th><th>preço</th><th>qty <span class="u-base">BTC</span></th>
+        <th class="txt">agressor</th><th>saldo líquido <span class="u-base">BTC</span></th><th>t</th>
       </tr></thead>
       <tbody id="fita-corpo"></tbody>
     </table>
@@ -334,14 +336,14 @@
     <div class="chip" id="ag-sub">—</div>
     <h3>janelas</h3>
     <table class="ag">
-      <thead><tr><th class="txt">janela</th><th>pontuação</th><th>saldo BTC</th>
-        <th>desloc. USDT</th><th>absorvida C/V</th><th>iniciativa C/V</th><th>varredura C/V</th></tr></thead>
+      <thead><tr><th class="txt">janela</th><th>pontuação</th><th>saldo <span class="u-base">BTC</span></th>
+        <th>desloc. <span class="u-cot">USDT</span></th><th>absorvida C/V</th><th>iniciativa C/V</th><th>varredura C/V</th></tr></thead>
       <tbody id="ag-janelas"></tbody>
     </table>
     <h3>rajadas relevantes (mais recente em cima)</h3>
     <table class="ag">
       <thead><tr><th class="txt">hora bolsa</th><th class="txt">lado</th><th class="txt">tipo</th>
-        <th>qty BTC</th><th>preço</th><th>preços</th><th class="txt">depois de 5 s</th><th class="txt">livro no preço</th></tr></thead>
+        <th>qty <span class="u-base">BTC</span></th><th>preço</th><th>preços</th><th class="txt">depois de 5 s</th><th class="txt">livro no preço</th></tr></thead>
       <tbody id="ag-rajadas"></tbody>
     </table>
     <h3>contagem do trecho (rajadas compra / venda)</h3>
@@ -372,19 +374,19 @@
     <table id="velas">
       <thead><tr>
         <th class="txt">ini</th><th>O</th><th>H</th><th>L</th><th>C</th>
-        <th>vol BTC</th><th class="txt">compra</th><th class="txt">venda</th>
-        <th>saldo int. BTC</th><th>n</th><th class="txt">estado</th>
+        <th>vol <span class="u-base">BTC</span></th><th class="txt">compra</th><th class="txt">venda</th>
+        <th>saldo int. <span class="u-base">BTC</span></th><th>n</th><th class="txt">estado</th>
       </tr></thead>
       <tbody id="velas-corpo"></tbody>
     </table>
   </section>
   <section>
-    <h2>volume negociado por preço (top 10 ticks de 0,01 USDT) · VWAP da sessão</h2>
-    <div class="chip">VWAP <b id="vwap">—</b> USDT · negócios contados <b id="vwap-n">—</b>
+    <h2>volume negociado por preço (top 10 passos de <span class="u-tick">0,01</span> <span class="u-cot">USDT</span>) · VWAP da sessão</h2>
+    <div class="chip">VWAP <b id="vwap">—</b> <span class="u-cot">USDT</span> · negócios contados <b id="vwap-n">—</b>
       · só negócios processados, cada um uma vez; desconhecido entra no volume/VWAP</div>
     <table id="volpreco">
       <thead><tr>
-        <th>preço</th><th>vol BTC</th><th>compra</th><th>venda</th>
+        <th>preço</th><th>vol <span class="u-base">BTC</span></th><th>compra</th><th>venda</th>
       </tr></thead>
       <tbody id="volpreco-corpo"></tbody>
     </table>
@@ -400,7 +402,7 @@
       <div class="chart" id="ch-volliq"></div>
     </section>
     <section id="sec-perfil">
-      <h2>perfil de volume por preço (ticks de 0,01 USDT)</h2>
+      <h2>perfil de volume por preço (passos de <span class="u-tick">0,01</span> <span class="u-cot">USDT</span>)</h2>
       <div class="chart" id="ch-perfil"></div>
     </section>
   </div>
@@ -415,7 +417,7 @@
       <select id="sel-dom-passo" title="tamanho de cada linha de preço">
         <option value="1">0,01</option><option value="10">0,10</option>
         <option value="100" selected>1,00</option><option value="1000">10,00</option>
-      </select> USDT · <span id="dom-resumo">—</span></div>
+      </select> <span class="u-cot">USDT</span> · <span id="dom-resumo">—</span></div>
     <div class="dom-wrap"><table class="dom">
       <thead><tr>
         <th title="repouso de compra agora menos há 10 s; vazio = desconhecido">Δ compra 10 s</th>
@@ -434,7 +436,7 @@
       <div class="sim-faixa">SIMULADO — nenhuma ordem sai daqui: sem corretora, sem conta, sem envio real. Cada proposta só vai ao simulador depois de você aprovar.</div>
       <div class="sim-boleta">
         <label><input type="checkbox" id="chk-sim-dom" /> propor clicando no DOM</label>
-        qtd <input id="inp-sim-qtd" type="number" min="0.00001" step="0.001" value="0.01" /> BTC
+        qtd <input id="inp-sim-qtd" type="number" min="0.00001" step="0.001" value="0.01" /> <span class="u-base">BTC</span>
         tipo <select id="sel-sim-tipo" title="clique na coluna de repouso de compra (compra) ou de venda (venda)">
           <option value="limite" selected>limite</option><option value="stop">stop</option>
         </select>
@@ -443,7 +445,7 @@
         <button id="btn-sim-zerar" class="warn" title="propõe zerar a posição a mercado (precisa de aprovação)">propor zerar</button>
         <button id="btn-sim-cancelar" title="cancela todas as ordens abertas no simulador">cancelar todas</button>
         limites: ordem <input id="inp-sim-lim-ordem" type="number" min="0.00001" step="0.1" value="1" />
-        posição <input id="inp-sim-lim-pos" type="number" min="0.00001" step="0.1" value="2" /> BTC
+        posição <input id="inp-sim-lim-pos" type="number" min="0.00001" step="0.1" value="2" /> <span class="u-base">BTC</span>
         <button id="btn-sim-limites">aplicar limites</button>
       </div>
       <div id="sim-erro"></div>
@@ -457,7 +459,7 @@
       <table class="sim"><thead><tr><th class="txt">hora</th><th class="txt">ordem</th><th class="txt">lado</th>
         <th>preço</th><th>qtd</th><th class="txt">liquidez</th></tr></thead>
         <tbody id="sim-execucoes"></tbody></table>
-      <div class="ag-nota">Execução simulada: a ordem entra no fim da fila do preço, a fila só anda com agressão do outro lado (agressor desconhecido não anda a fila), mercado consome só o livro gravado e há 5 ms de latência. Voltar no tempo ou trocar de sessão zera as ordens simuladas. Resultado em USDT, sem custos.</div>
+      <div class="ag-nota">Execução simulada: a ordem entra no fim da fila do preço, a fila só anda com agressão do outro lado (agressor desconhecido não anda a fila), mercado consome só o livro gravado e há 5 ms de latência. Voltar no tempo ou trocar de sessão zera as ordens simuladas. Resultado em <span class="u-cot">USDT</span>, sem custos.</div>
     </div>
   </section>
   <section id="sec-bt" style="display:none">
@@ -468,13 +470,13 @@
         <option value="iniciativa">seguir a iniciativa grande</option>
         <option value="absorcao_reversao">contra a agressão absorvida</option>
       </select></label>
-      <label>quantidade BTC <input id="bt-qtd" type="number" step="0.001" min="0.00001" value="0.01"></label>
+      <label>quantidade <span class="u-base">BTC</span> <input id="bt-qtd" type="number" step="0.001" min="0.00001" value="0.01"></label>
       <label class="bt-saldo">janela s <input id="bt-janela" type="number" min="1" max="600" value="10"></label>
-      <label class="bt-saldo">saldo mínimo BTC <input id="bt-limiar" type="number" step="0.1" min="0.01" value="5"></label>
+      <label class="bt-saldo">saldo mínimo <span class="u-base">BTC</span> <input id="bt-limiar" type="number" step="0.1" min="0.01" value="5"></label>
       <label class="bt-marca"><input id="bt-grande" type="checkbox" checked> só rajada grande</label>
       <label class="bt-abs"><input id="bt-parede" type="checkbox"> só com parede no livro</label>
-      <label>alvo USDT <input id="bt-alvo" type="number" step="0.5" min="0.01" value="10"></label>
-      <label>stop USDT <input id="bt-stop" type="number" step="0.5" min="0.01" value="10"></label>
+      <label>alvo <span class="u-cot">USDT</span> <input id="bt-alvo" type="number" step="0.5" min="0.01" value="10"></label>
+      <label>stop <span class="u-cot">USDT</span> <input id="bt-stop" type="number" step="0.5" min="0.01" value="10"></label>
       <label>tempo máx. s <input id="bt-tempo" type="number" min="1" value="60"></label>
       <label>pausa s <input id="bt-pausa" type="number" min="0" value="5"></label>
       <label>latência ms <input id="bt-lat" type="number" min="0" max="5000" value="20"></label>
@@ -485,8 +487,8 @@
     <div id="bt-saida" class="ag-nota">Escolha a estratégia e rode. Usa a gravação carregada inteira, linha a linha, sem olhar o futuro.</div>
     <div id="bt-curva"></div>
     <div class="dom-wrap"><table class="bt"><thead><tr>
-      <th class="txt">lado</th><th>entrada</th><th>saída</th><th>BTC</th><th>preço entrada</th><th>preço saída</th>
-      <th>bruto USDT</th><th>custo USDT</th><th>líquido USDT</th><th class="txt">por que entrou</th><th class="txt">saída</th>
+      <th class="txt">lado</th><th>entrada</th><th>saída</th><th><span class="u-base">BTC</span></th><th>preço entrada</th><th>preço saída</th>
+      <th>bruto <span class="u-cot">USDT</span></th><th>custo <span class="u-cot">USDT</span></th><th>líquido <span class="u-cot">USDT</span></th><th class="txt">por que entrou</th><th class="txt">saída</th>
     </tr></thead><tbody id="bt-corpo"></tbody></table></div>
     <div class="ag-nota">Resultado sobre a gravação passada: não é previsão nem recomendação. Entradas e saídas a mercado varrendo o livro gravado; fila, latência e custo são estimativas; a ordem simulada não mexe no livro. Absorção é hipótese.</div>
   </section>
@@ -499,11 +501,33 @@
 <div id="tooltip-celula"></div>
 <div class="aviso" id="aviso">
   Dados gravados (replay): processamento sequencial pela gravação, sem evento
-  futuro. Preço em USDT, quantidade em BTC (satoshi na origem). Idade e estado
+  futuro. Preço em <span class="u-cot">USDT</span>, quantidade em <span class="u-base">BTC</span> (satoshi na origem). Idade e estado
   vêm do mesmo motor do replay. Lado desconhecido entra no volume e fica fora
   do saldo. Nenhum sinal de compra/venda nesta fatia.
 </div>
 <script>
+// r34: ativo da sessão (símbolo, moedas, passo de preço). BTCUSDT até o
+// primeiro estado; preços com as casas do passo, valores na cotação.
+let ATIVO = { simbolo: "BTCUSDT", base: "BTC", cotacao: "USDT", tick_micros: 10000, casas_preco: 2 };
+const COT_DOLAR = ["USDT", "FDUSD", "USDC", "TUSD"];
+const px = (m) => (m / 1e6).toFixed(ATIVO.casas_preco);
+const casasValor = () => COT_DOLAR.includes(ATIVO.cotacao) ? 2 : Math.max(2, ATIVO.casas_preco);
+function aplicarAtivo(a) {
+  if (!a || !a.simbolo) return;
+  ATIVO = a;
+  const troca = (cls, txt) => document.querySelectorAll(cls).forEach(el => {
+    if (el.textContent !== txt) el.textContent = txt;
+  });
+  troca(".u-base", a.base);
+  troca(".u-cot", a.cotacao);
+  troca(".u-sim", a.simbolo);
+  troca(".u-tick", px(a.tick_micros).replace(".", ","));
+  // agrupamento do DOM: rótulo em preço = passos × passo do ativo
+  document.querySelectorAll("#sel-dom-passo option").forEach(o => {
+    const t = px(Number(o.value) * a.tick_micros).replace(".", ",");
+    if (o.textContent !== t) o.textContent = t;
+  });
+}
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
 const $ = (id) => document.getElementById(id);
 
@@ -533,19 +557,19 @@ function renderLivro(q) {
   const asks = (q.asks || []).slice().reverse(); // pior venda em cima, melhor embaixo
   const bids = q.bids || [];
   const maxQ = Math.max(1, ...(q.bids || []).map(x => x[1]), ...(q.asks || []).map(x => x[1]));
-  let html = "<tr><th class='txt'>compra</th><th>qty BTC</th><th>venda</th><th>qty BTC</th></tr>";
+  let html = `<tr><th class='txt'>compra</th><th>qty ${ATIVO.base}</th><th>venda</th><th>qty ${ATIVO.base}</th></tr>`;
   const n = Math.max(asks.length, bids.length);
   for (let i = 0; i < n; i++) {
     const a = asks[i], b = bids[i];
     html += "<tr>";
-    html += b ? `<td class='txt${i === 0 ? " topo" : ""} bid'>${(b[0]/1e6).toFixed(2)}</td><td class='bid'>${(b[1]/1e8).toFixed(5)}</td>`
+    html += b ? `<td class='txt${i === 0 ? " topo" : ""} bid'>${px(b[0])}</td><td class='bid'>${(b[1]/1e8).toFixed(5)}</td>`
               : "<td>—</td><td>—</td>";
-    html += a ? `<td class='ask${i === asks.length - 1 ? " topo" : ""}'>${(a[0]/1e6).toFixed(2)}</td><td class='ask'>${(a[1]/1e8).toFixed(5)}</td>`
+    html += a ? `<td class='ask${i === asks.length - 1 ? " topo" : ""}'>${px(a[0])}</td><td class='ask'>${(a[1]/1e8).toFixed(5)}</td>`
               : "<td>—</td><td>—</td>";
     html += "</tr>";
   }
   if (q.spread_micros !== null && q.spread_micros !== undefined) {
-    html += `<tr class='spread-row'><td colspan='4'>spread ${(q.spread_micros/1e6).toFixed(2)} USDT`
+    html += `<tr class='spread-row'><td colspan='4'>spread ${px(q.spread_micros)} ${ATIVO.cotacao}`
          + ` · níveis ${profundidade.compra_niveis ?? "?"} compra / ${profundidade.venda_niveis ?? "?"} venda`
          + ` · uid ${q.ultimo_update_id ?? "n/d"}</td></tr>`;
   }
@@ -577,7 +601,7 @@ function agSats(s) {
   const w = Math.floor(a / 1e8), f = String(a % 1e8).padStart(8, "0").replace(/0+$/, "");
   return (neg ? "-" : "") + w + (f ? "." + f : "");
 }
-function agPreco(m) { return m === null || m === undefined ? "—" : (m / 1e6).toFixed(2); }
+function agPreco(m) { return m === null || m === undefined ? "—" : px(m); }
 function agHora(ms) {
   if (!ms) return "—";
   const d = new Date(ms);
@@ -604,7 +628,7 @@ function renderAgressao(a) {
     const ab = a.rajada_aberta;
     sub.textContent = `trecho ${a.trecho} · ${a.negocios_no_trecho} negócios no trecho · ` +
       `${a.rajadas_fechadas} rajadas fechadas, ${a.rajadas_pendentes} esperando 5 s` +
-      (ab ? ` · rajada aberta: ${ab.lado} ${agSats(ab.quantidade_sats)} BTC` : "") +
+      (ab ? ` · rajada aberta: ${ab.lado} ${agSats(ab.quantidade_sats)} ${ATIVO.base}` : "") +
       ` · leitura às ${agHora(a.as_of_ms)}`;
   }
   $("ag-janelas").innerHTML = (a.janelas || []).map(j => {
@@ -612,7 +636,7 @@ function renderAgressao(a) {
     const sc = j.pontuacao === null || j.pontuacao === undefined ? "—" : j.pontuacao;
     const cls = j.pontuacao > 0 ? "pos" : j.pontuacao < 0 ? "neg" : "";
     const desl = j.deslocamento_passos === null || j.deslocamento_passos === undefined
-      ? "—" : (j.deslocamento_passos / 100).toFixed(2);
+      ? "—" : px(j.deslocamento_passos * ATIVO.tick_micros);
     return `<tr><td class="txt">${j.duracao_s} s · ${est}${j.intensificando ? " ↑" : ""}</td>
       <td class="${cls}">${sc}</td><td class="${j.saldo_sats < 0 ? "neg" : "pos"}">${agSats(j.saldo_sats)}</td>
       <td>${desl}</td><td>${agCV(j.absorvidas)}</td><td>${agCV(j.iniciativas)}</td>
@@ -624,7 +648,7 @@ function renderAgressao(a) {
       <td class="txt">${AG_TXT[r.tipo] || r.tipo || "—"}</td><td>${agSats(r.quantidade_sats)}</td>
       <td>${agPreco(r.preco_final_micros)}</td><td>${r.precos}</td>
       <td class="txt">${AG_TXT[r.desfecho] || "—"}${r.movimento_final_passos === null ? ""
-        : ` (${(r.movimento_final_passos / 100).toFixed(2)})`}</td>
+        : ` (${px(r.movimento_final_passos * ATIVO.tick_micros)})`}</td>
       <td class="txt">${agLivro(r.livro)}</td></tr>`;
   }).join("") || `<tr><td class="txt" colspan="8">nenhuma rajada grande ou varredura ainda</td></tr>`;
   const pl = a.absorvidas_por_livro;
@@ -693,6 +717,7 @@ async function atualizar() {
       if (tr) args.recorte = [Math.round(tr[0]), Math.round(tr[1])];
     }
     const e = await invoke("mesa_estado", args);
+    aplicarAtivo(e.ativo); // r34: antes de qualquer desenho
     // r14 (C4): sessão NOVA (carregar, iniciar ao vivo, reinício por
     // truncamento) avança carga_seq: recorte e seleção não atravessam
     // segmentos (nenhum intervalo antigo se mistura com o novo)
@@ -795,7 +820,7 @@ async function atualizar() {
     const sal = e.saldo || {};
     const sb = $("saldo");
     sb.textContent = sal.liquido_btc === undefined ? "—"
-      : `${sal.liquido_btc} BTC (${sal.negocios_vistos} negócios)`;
+      : `${sal.liquido_btc} ${ATIVO.base} (${sal.negocios_vistos} negócios)`;
     sb.className = (sal.liquido_sats !== undefined && sal.liquido_sats < 0) ? "neg" : "pos";
     const sv = $("sel-vel"); // seletor espelha a velocidade efetiva (CLI incluída)
     if (e.velocidade_pct && sv.value !== String(e.velocidade_pct)) {
@@ -816,8 +841,8 @@ async function atualizar() {
     if (rodape_modo !== rodape) {
       rodape_modo = rodape;
       $("aviso").textContent = e.ao_vivo
-        ? "Leitura pública ao vivo (Binance Spot BTCUSDT, dados públicos; sem conta, sem sinal): a mesa lê a fita gravada pelo procedimento oficial de captura com o mesmo motor do replay. Parada manual encerra a captura com segurança e preserva a fita; sem fim_coleta a captura é INCOMPLETA. Idade e estado vêm de relógio real por fonte (profundidade, negócios, bolsa)."
-        : "Dados gravados (replay): processamento sequencial pela gravação, sem evento futuro. Preço em USDT, quantidade em BTC (satoshi na origem). Idade e estado vêm do mesmo motor do replay. Lado desconhecido entra no volume e fica fora do saldo. Nenhum sinal de compra/venda nesta fatia.";
+        ? `Leitura pública ao vivo (Binance Spot ${ATIVO.simbolo}, dados públicos; sem conta, sem sinal): a mesa lê a fita gravada pelo procedimento oficial de captura com o mesmo motor do replay. Parada manual encerra a captura com segurança e preserva a fita; sem fim_coleta a captura é INCOMPLETA. Idade e estado vêm de relógio real por fonte (profundidade, negócios, bolsa).`
+        : `Dados gravados (replay): processamento sequencial pela gravação, sem evento futuro. Preço em ${ATIVO.cotacao}, quantidade em ${ATIVO.base} (1e-8 na origem). Idade e estado vêm do mesmo motor do replay. Lado desconhecido entra no volume e fica fora do saldo. Nenhum sinal de compra/venda nesta fatia.`;
     }
     renderLivro(q);
     renderFita(e.negocios || []);
@@ -944,7 +969,7 @@ function renderDom(d) {
     return `<tr class='${cls}'>` + domDelta(l.d_compra)
       + domBar("bid", l.rep_compra, mRep, agSats(l.rep_compra), l.preco_micros)
       + domBar("ev", l.exec_venda, mEx, agSats(l.exec_venda))
-      + `<td class='preco' data-p='${l.preco_micros}'>${(l.preco_micros / 1e6).toFixed(2)}${mm}</td>`
+      + `<td class='preco' data-p='${l.preco_micros}'>${px(l.preco_micros)}${mm}</td>`
       + domBar("ec", l.exec_compra, mEx, agSats(l.exec_compra))
       + domBar("ask", l.rep_venda, mRep, agSats(l.rep_venda), l.preco_micros)
       + domDelta(l.d_venda)
@@ -952,24 +977,23 @@ function renderDom(d) {
   }).join("");
   const ej = d.exec_janela || {};
   const est = d.estado === "ok" ? "" : d.estado === "livro_invalido" ? "livro inválido: repouso desconhecido · " : "";
-  $("dom-resumo").textContent = `${est}60 s: compra ${agSats(ej.compra_sats)} · venda ${agSats(ej.venda_sats)} · saldo ${agSats(ej.saldo_sats)} BTC`
-    + (d.ultimo ? ` · último ${(d.ultimo.preco_micros / 1e6).toFixed(2)} (${d.ultimo.lado})` : "");
+  $("dom-resumo").textContent = `${est}60 s: compra ${agSats(ej.compra_sats)} · venda ${agSats(ej.venda_sats)} · saldo ${agSats(ej.saldo_sats)} ${ATIVO.base}`
+    + (d.ultimo ? ` · último ${px(d.ultimo.preco_micros)} (${d.ultimo.lado})` : "");
   if (String($("sel-dom-passo").value) !== String(d.passo_ticks)) $("sel-dom-passo").value = String(d.passo_ticks);
 }
 
 // ---- r33: ordens SIMULADAS (proposta no DOM, aprovação na tela) ----
 // Nada aqui fala com corretora: os comandos só mexem no simulador da mesa.
 let sim_ultimo = null;
-const SIM_TICK = 10000; // 0,01 USDT em micros (igual ao DOM)
 function simMarcasPorLinha(passo) {
-  const w = (passo || 1) * SIM_TICK, out = {};
+  const w = (passo || 1) * ATIVO.tick_micros, out = {};
   for (const m of (sim_ultimo && sim_ultimo.marcas_dom) || []) {
     const f = Math.floor(m.preco_micros / w) * w;
     (out[f] = out[f] || []).push(m);
   }
   return out;
 }
-const simUsd = (m) => m === null || m === undefined ? "—" : (m / 1e6).toFixed(2);
+const simUsd = (m) => m === null || m === undefined ? "—" : (m / 1e6).toFixed(casasValor());
 const simSinal = (m) => `<span class='${m > 0 ? "pos" : m < 0 ? "neg" : ""}'>${m > 0 ? "+" : ""}${simUsd(m)}</span>`;
 function simQtd() {
   const q = Math.round(Number($("inp-sim-qtd").value) * 1e8);
@@ -977,11 +1001,11 @@ function simQtd() {
 }
 function renderSim(o) {
   if (!o) { $("sim-pos").textContent = "—"; return; }
-  $("sim-pos").innerHTML = `<span>posição <b>${o.posicao_sats > 0 ? "+" : ""}${agSats(o.posicao_sats)}</b> BTC</span>`
+  $("sim-pos").innerHTML = `<span>posição <b>${o.posicao_sats > 0 ? "+" : ""}${agSats(o.posicao_sats)}</b> ${ATIVO.base}</span>`
     + `<span>preço médio <b>${simUsd(o.preco_medio_micros)}</b></span>`
     + `<span>aberto ${simSinal(o.resultado_aberto_micros)}</span>`
     + `<span>realizado ${simSinal(o.resultado_realizado_micros)}</span>`
-    + `<span>total ${simSinal(o.resultado_total_micros)} USDT</span>`
+    + `<span>total ${simSinal(o.resultado_total_micros)} ${ATIVO.cotacao}</span>`
     + (o.aguardando ? `<span style='color:var(--amber)'><b>${o.aguardando}</b> aguardando aprovação</span>` : "");
   $("sim-propostas").innerHTML = (o.propostas || []).map(p => `<tr class='${p.aguardando ? "aguarda" : ""}'>`
     + `<td class='txt'>#${p.id}</td><td class='txt'>${p.lado}</td><td class='txt'>${p.tipo}</td>`
@@ -1190,7 +1214,7 @@ function marcaSvg(k, x, y) {
   const dica = [
     `${fmtH(k.recep_ms)} (recepção) · ${k.lado}`,
     `${AG_TXT[k.tipo] || k.tipo || "sem tipo"}${k.grande ? " · grande" : ""}`,
-    `preço ${(k.preco_micros / 1e6).toFixed(2)} · ${agSats(k.quantidade_sats)}`,
+    `preço ${px(k.preco_micros)} · ${agSats(k.quantidade_sats)}`,
     k.desfecho ? `depois: ${AG_TXT[k.desfecho] || k.desfecho}` : "",
     k.livro ? `livro: ${AG_TXT[k.livro] || k.livro}` : "",
     "leitura do que já passou; absorção é hipótese",
@@ -1304,7 +1328,7 @@ function tooltipEm(t, xy) {
   el.textContent =
     `vela ${fmtH(v.ini_ms)}–${fmtH(v.ini_ms + L.per)}${v.parcial ? " (aberta)" : ""}\n` +
     `O ${v.o}  H ${v.h}  L ${v.l}  C ${v.c}\n` +
-    `vol ${v.vol_btc} BTC · n ${v.n}`;
+    `vol ${v.vol_btc} ${ATIVO.base} · n ${v.n}`;
   el.style.display = "block";
   const p = xy || mouse_xy || { x: innerWidth / 2, y: 120 };
   el.style.left = Math.min(p.x + 14, innerWidth - 260) + "px";
@@ -1349,7 +1373,7 @@ function renderCandles(m, tr) {
   for (let i = 0; i <= 4; i++) {
     const p = lo + (hi - lo) * i / 4;
     s += `<line x1='${PL}' y1='${Y(p).toFixed(1)}' x2='${W - PR}' y2='${Y(p).toFixed(1)}' stroke='#1d2733'/>`;
-    s += `<text x='${PL - 6}' y='${(Y(p) + 4).toFixed(1)}' fill='#7a8699' font-size='12' text-anchor='end'>${(p / 1e6).toFixed(2)}</text>`;
+    s += `<text x='${PL - 6}' y='${(Y(p) + 4).toFixed(1)}' fill='#7a8699' font-size='12' text-anchor='end'>${px(p)}</text>`;
   }
   const passo = Math.max(10000, Math.ceil((t1 - t0) / 6 / 10000) * 10000);
   for (let t = Math.ceil(t0 / passo) * passo; t <= t1; t += passo) {
@@ -1437,11 +1461,11 @@ function renderPerfil(m) {
   const box = $("ch-perfil");
   let vp = m.volume_preco || [];
   if (!vp.length) return vazio(box, "sem volume processado ainda");
-  // Bandas de LARGURA MONETÁRIA constante (0,05 USDT = 5 ticks de 0,01):
+  // Bandas de LARGURA MONETÁRIA constante (5 passos de preço do ativo):
   // posição pelo preço (lacunas de preço ficam vazias), rótulo e unidade
   // identificados, e soma de volume/lados conferida antes de desenhar.
-  const TICK = 10000;          // 0,01 USDT
-  const BANDA = TICK * 5;      // 0,05 USDT
+  const TICK = ATIVO.tick_micros; // r34: passo do ativo da sessão
+  const BANDA = TICK * 5;         // 5 passos
   const mapa = new Map();
   let soma_tot = 0, soma_buy = 0, soma_sell = 0;
   for (const p of vp) {
@@ -1470,13 +1494,13 @@ function renderPerfil(m) {
   const vmax = Math.max(1, ...bandas.map(p => p.tot_sats));
   let s = "";
   s += `<text x='${PL}' y='${PT - 12}' fill='#7a8699' font-size='11'>` +
-       `faixa de ${(BANDA / 1e6).toFixed(2)} USDT (5 ticks) · vol BTC · ` +
-       `■ compra ■ venda · máx ${(vmax / 1e8).toFixed(4)} BTC</text>`;
+       `faixa de ${px(BANDA)} ${ATIVO.cotacao} (5 passos) · vol ${ATIVO.base} · ` +
+       `■ compra ■ venda · máx ${(vmax / 1e8).toFixed(4)} ${ATIVO.base}</text>`;
   const passo = Math.max(1, Math.ceil(bandas.length / 8));
   for (let i = 0; i < bandas.length; i += passo) {
     const p = bandas[i];
     s += `<text x='${PL - 6}' y='${(Y(p.k * BANDA) + rowH / 2 + 4).toFixed(1)}' ` +
-         `fill='#7a8699' font-size='11' text-anchor='end'>${(p.k * BANDA / 1e6).toFixed(2)}</text>`;
+         `fill='#7a8699' font-size='11' text-anchor='end'>${px(p.k * BANDA)}</text>`;
   }
   for (const p of bandas) {
     const y = Y(p.k * BANDA);
@@ -1558,7 +1582,8 @@ $("btn-bt").onclick = () => setVisao("bt");
 let bt_res = null;
 function usdt(micros) {
   if (micros == null) return "—";
-  return (micros / 1e6).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const c = casasValor();
+  return (micros / 1e6).toLocaleString("pt-BR", { minimumFractionDigits: c, maximumFractionDigits: c });
 }
 function btcTxt(sats) {
   return (sats / 1e8).toLocaleString("pt-BR", { minimumFractionDigits: 4, maximumFractionDigits: 8 });
@@ -1606,7 +1631,7 @@ function curvaSvg(c) {
   s += `<text x='${PL}' y='${H - 6}' fill='#7a8699' font-size='11'>${fmtH(t0)}</text>`;
   s += `<text x='${W - PR}' y='${H - 6}' fill='#7a8699' font-size='11' text-anchor='end'>${fmtH(t1)}</text>`;
   s += `<polyline points='${pts}' fill='none' stroke='${cor}' stroke-width='1.6'/>`;
-  return `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='resultado acumulado do backtest em USDT'>${s}</svg>`;
+  return `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='resultado acumulado do backtest em ${ATIVO.cotacao}'>${s}</svg>`;
 }
 function renderBacktest(r) {
   const out = $("bt-saida"), corpo = $("bt-corpo");
@@ -1621,12 +1646,12 @@ function renderBacktest(r) {
   out.innerHTML = `<div class="bt-cards">` +
     card("operações", String(s.operacoes)) +
     card("acertos", `${s.acertos} (${String(s.taxa_acerto_pct).replace(".", ",")}%)`) +
-    card("líquido USDT", usdt(s.resultado_liquido_micros)) +
-    card("bruto USDT", usdt(s.resultado_bruto_micros)) +
-    card("custos USDT", usdt(s.custos_micros)) +
-    card("maior queda USDT", usdt(s.maior_queda_micros)) +
+    card(`líquido ${ATIVO.cotacao}`, usdt(s.resultado_liquido_micros)) +
+    card(`bruto ${ATIVO.cotacao}`, usdt(s.resultado_bruto_micros)) +
+    card(`custos ${ATIVO.cotacao}`, usdt(s.custos_micros)) +
+    card(`maior queda ${ATIVO.cotacao}`, usdt(s.maior_queda_micros)) +
     card("fator de lucro", s.fator_lucro == null ? "—" : String(s.fator_lucro).replace(".", ",")) +
-    card("posição no fim BTC", btcTxt(s.posicao_final_sats)) +
+    card(`posição no fim ${ATIVO.base}`, btcTxt(s.posicao_final_sats)) +
     `</div>` +
     (s.bloqueios ? `<div>${s.bloqueios} pedido(s) barrado(s) pelo executor ou pelo risco: ${esc((r.bloqueios || []).slice(0, 3).join("; "))}</div>` : "") +
     (s.conflitos ? `<div>conflitos na máquina de estados: ${s.conflitos}</div>` : "") +
@@ -1634,7 +1659,7 @@ function renderBacktest(r) {
   $("bt-curva").innerHTML = curvaSvg(r.curva);
   corpo.innerHTML = (r.operacoes || []).slice().reverse().map(o =>
     `<tr><td class="txt">${o.lado}</td><td>${fmtH(o.entrada_ms)}</td><td>${fmtH(o.saida_ms)}</td>` +
-    `<td>${btcTxt(o.qtd_sats)}</td><td>${usdt(o.preco_entrada_micros)}</td><td>${usdt(o.preco_saida_micros)}</td>` +
+    `<td>${btcTxt(o.qtd_sats)}</td><td>${px(o.preco_entrada_micros)}</td><td>${px(o.preco_saida_micros)}</td>` +
     `<td>${usdt(o.bruto_micros)}</td><td>${usdt(o.custo_micros)}</td>` +
     `<td style="color:${o.liquido_micros >= 0 ? "var(--green)" : "var(--red)"}">${usdt(o.liquido_micros)}</td>` +
     `<td class="txt">${esc(o.motivo_entrada)}</td><td class="txt">${esc(o.motivo_saida)}</td></tr>`).join("");
@@ -1658,7 +1683,7 @@ function btExecSvg(X, Y, t0, t1) {
     const pts = f.lado === "compra"
       ? `${x},${y + 2} ${x - 6},${y + 12} ${x + 6},${y + 12}`
       : `${x},${y - 2} ${x - 6},${y - 12} ${x + 6},${y - 12}`;
-    s += `<polygon points='${pts}' fill='#f1c40f' stroke='#000' stroke-width='0.6'><title>backtest: ${f.lado} ${btcTxt(f.qtd_sats)} BTC a ${usdt(f.preco_micros)} às ${fmtH(f.ts_ms)}</title></polygon>`;
+    s += `<polygon points='${pts}' fill='#f1c40f' stroke='#000' stroke-width='0.6'><title>backtest: ${f.lado} ${btcTxt(f.qtd_sats)} ${ATIVO.base} a ${px(f.preco_micros)} às ${fmtH(f.ts_ms)}</title></polygon>`;
   }
   return s;
 }
@@ -1907,12 +1932,12 @@ function renderFoot(e) {
   }
   const nv = (e.metricas || {}).velas || [];
   const janela_txt = recorte
-    ? `RECORTE DOS GRÁFICOS (${fmtH(recorte[0])}–${fmtH(recorte[1])}): ${velas.length} velas · compra ${btcSats(totC)} · venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} BTC`
-    : `JANELA PADRÃO DE LEITURA (seguindo o fim): últimas ${velas.length} velas · recorte completo do gráfico: ${nv.length} velas · zoom/arrasto sincroniza a grade com o recorte · compra ${btcSats(totC)} · venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} BTC`;
+    ? `RECORTE DOS GRÁFICOS (${fmtH(recorte[0])}–${fmtH(recorte[1])}): ${velas.length} velas · compra ${btcSats(totC)} · venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} ${ATIVO.base}`
+    : `JANELA PADRÃO DE LEITURA (seguindo o fim): últimas ${velas.length} velas · recorte completo do gráfico: ${nv.length} velas · zoom/arrasto sincroniza a grade com o recorte · compra ${btcSats(totC)} · venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} ${ATIVO.base}`;
   $("foot-titulo").textContent =
     `footprint — executado por preço dentro da vela (${per / 1000} s, recepção local) · ` +
     `SESSÃO: compra ${btcSats(fp.total_compra_sats)} · venda ${btcSats(fp.total_venda_sats)} · ` +
-    `desconhecido ${btcSats(fp.total_desconhecido_sats)} BTC · ${fp.negocios} negócios · ` +
+    `desconhecido ${btcSats(fp.total_desconhecido_sats)} ${ATIVO.base} · ${fp.negocios} negócios · ` +
     `${janela_txt} · ` +
     `lacunas de tempo: ${(e.lacunas || []).length} · ` +
     `vela aberta (parcial): ${txt_aberta} · ` +
@@ -1921,14 +1946,14 @@ function renderFoot(e) {
     velas.map(v => `<th${v.parcial ? ` class="aberta" title="vela aberta: o intervalo ainda não fechou no instante processado"` : ""}>${fmtH(v.ini_ms)}${v.parcial ? " ◐" : ""}</th>`).join("") +
     `</tr></thead><tbody>`;
   for (const p of precos) {
-    s += `<tr><td class="txt">${(p / 1e6).toFixed(2)}</td>`;
+    s += `<tr><td class="txt">${px(p)}</td>`;
     for (const v of velas) {
       const r = (v.rows || []).find(x => x.preco_micros === p);
       if (r) {
         s += `<td class="cell" data-p="${p}" data-i="${v.ini_ms}" ` +
-          `title="preço ${(p / 1e6).toFixed(2)} · vela ${fmtH(v.ini_ms)} · ` +
+          `title="preço ${px(p)} · vela ${fmtH(v.ini_ms)} · ` +
           `C ${btcSats(r.buy)} · V ${btcSats(r.sell)} · ? ${btcSats(r.unk)} · ` +
-          `Δ ${btcSigned(r.liq_sats)} BTC">` +
+          `Δ ${btcSigned(r.liq_sats)} ${ATIVO.base}">` +
           `<span class="fb">C ${btcSats(r.buy)}</span>` +
           `<span class="fs">V ${btcSats(r.sell)}</span>` +
           (Number(r.unk) > 0 ? `<span class="fu">? ${btcSats(r.unk)}</span>` : "") +
@@ -1981,14 +2006,14 @@ function renderRepouso(e) {
   const q = e.quadro || {};
   const asks = (q.asks || []).slice().reverse();
   const bids = q.bids || [];
-  let s = `<table class="foot"><thead><tr><th class="txt">DOM atual (agora)</th><th>repouso BTC</th><th class="txt"></th><th>repouso BTC</th></tr></thead><tbody>`;
+  let s = `<table class="foot"><thead><tr><th class="txt">DOM atual (agora)</th><th>repouso ${ATIVO.base}</th><th class="txt"></th><th>repouso ${ATIVO.base}</th></tr></thead><tbody>`;
   const n = Math.max(asks.length, bids.length);
   for (let i = 0; i < n; i++) {
     const b = bids[i], a = asks[i];
     s += "<tr>";
-    s += b ? `<td class="txt bid cell" data-p="${b[0]}" title="preço ${(b[0] / 1e6).toFixed(2)} — clique: drill-down">C ${(b[0] / 1e6).toFixed(2)}</td><td class="bid">${(b[1] / 1e8).toFixed(5)}</td>`
+    s += b ? `<td class="txt bid cell" data-p="${b[0]}" title="preço ${px(b[0])} — clique: drill-down">C ${px(b[0])}</td><td class="bid">${(b[1] / 1e8).toFixed(5)}</td>`
               : "<td>—</td><td>—</td>";
-    s += a ? `<td class="txt ask cell" data-p="${a[0]}" title="preço ${(a[0] / 1e6).toFixed(2)} — clique: drill-down">V ${(a[0] / 1e6).toFixed(2)}</td><td class="ask">${(a[1] / 1e8).toFixed(5)}</td>`
+    s += a ? `<td class="txt ask cell" data-p="${a[0]}" title="preço ${px(a[0])} — clique: drill-down">V ${px(a[0])}</td><td class="ask">${(a[1] / 1e8).toFixed(5)}</td>`
               : "<td>—</td><td>—</td>";
     s += "</tr>";
   }
@@ -1998,13 +2023,13 @@ function renderRepouso(e) {
     velas.map(v => `<th${v.parcial ? ` class="aberta"` : ""} title="as_of ${v.as_of_ms != null ? fmtH(v.as_of_ms) : "n/d"} · uid ${v.update_id ?? "n/d"}">${fmtH(v.ini_ms)}${v.parcial ? " ◐" : ""}</th>`).join("") +
     `</tr></thead><tbody>`;
   for (const p of precos) {
-    t += `<tr><td class="txt">${(p / 1e6).toFixed(2)}</td>`;
+    t += `<tr><td class="txt">${px(p)}</td>`;
     for (const v of velas) {
       const r = (v.rows || []).find(x => x.preco_micros === p);
       if (r) {
         t += `<td class="cell" data-p="${p}" data-i="${v.ini_ms}" ` +
-          `title="preço ${(p / 1e6).toFixed(2)} · vela ${fmtH(v.ini_ms)} · ` +
-          `repouso C ${btcSats(r.bid_sats)} · V ${btcSats(r.ask_sats)} BTC">` +
+          `title="preço ${px(p)} · vela ${fmtH(v.ini_ms)} · ` +
+          `repouso C ${btcSats(r.bid_sats)} · V ${btcSats(r.ask_sats)} ${ATIVO.base}">` +
           (Number(r.bid_sats) > 0 ? `<span class="fb">C ${btcSats(r.bid_sats)}</span>` : "") +
           (Number(r.ask_sats) > 0 ? `<span class="fs">V ${btcSats(r.ask_sats)}</span>` : "") +
           `</td>`;
@@ -2037,9 +2062,9 @@ async function drillRepouso(p) {
   const linhas = pts.map(([ini, bid, ask]) =>
     `${fmtH(ini)}  C ${(bid / 1e8).toFixed(5)}  V ${(ask / 1e8).toFixed(5)}`).join("\n");
   $("repouso-det").textContent =
-    `drill-down nível ${(p / 1e6).toFixed(2)} USDT · ${d.pontos} velas com repouso ` +
+    `drill-down nível ${px(p)} ${ATIVO.cotacao} · ${d.pontos} velas com repouso ` +
     `(últimas ${pts.length} exibidas) · atual no livro: ` +
-    (d.atual_sats == null ? "ausente" : `${(d.atual_sats / 1e8).toFixed(5)} BTC`) + "\n" +
+    (d.atual_sats == null ? "ausente" : `${(d.atual_sats / 1e8).toFixed(5)} ${ATIVO.base}`) + "\n" +
     (linhas || "sem velas registradas");
 }
 
@@ -2048,11 +2073,11 @@ function texto_detalhe(p_str, i_str) {
   const v = (fp.velas || []).find(x => String(x.ini_ms) === i_str);
   const r = v && (v.rows || []).find(x => String(x.preco_micros) === p_str);
   if (!r) return null;
-  return `vela ${fmtH(v.ini_ms)} (período ${(fp.periodo_ms || 1000) / 1000} s) × preço ${ (p_str / 1e6).toFixed(2) } USDT\n` +
-    `C (compra)  ${btcSats(r.buy)} BTC  (${r.buy} sats)\n` +
-    `V (venda)   ${btcSats(r.sell)} BTC  (${r.sell} sats)\n` +
-    `? (desconhecido) ${btcSats(r.unk)} BTC  (${r.unk} sats)\n` +
-    `Δ saldo da célula ${btcSigned(r.liq_sats)} BTC  (${r.liq_sats} sats)`;
+  return `vela ${fmtH(v.ini_ms)} (período ${(fp.periodo_ms || 1000) / 1000} s) × preço ${ px(p_str) } ${ATIVO.cotacao}\n` +
+    `C (compra)  ${btcSats(r.buy)} ${ATIVO.base}  (${r.buy} sats)\n` +
+    `V (venda)   ${btcSats(r.sell)} ${ATIVO.base}  (${r.sell} sats)\n` +
+    `? (desconhecido) ${btcSats(r.unk)} ${ATIVO.base}  (${r.unk} sats)\n` +
+    `Δ saldo da célula ${btcSigned(r.liq_sats)} ${ATIVO.base}  (${r.liq_sats} sats)`;
 }
 function mostrarDetalheCelula(p_str, i_str) {
   const txt = texto_detalhe(p_str, i_str);
@@ -2150,12 +2175,14 @@ setInterval(atualizar, 150);
     const cfg = await invoke("mesa_config");
     // iniciar/parar/reiniciar ao vivo: mesmo caminho em qualquer modo
     $("btn-vivo").style.display = "";
+    $("inp-simbolo").style.display = "";
     $("btn-vivo").onclick = async () => {
       const e = e_ultimo;
       if (e && e.ao_vivo && !e.vivo_parado && !e.vivo_terminal) {
         await invoke("mesa_ao_vivo_parar");
       } else {
-        try { await invoke("mesa_ao_vivo_iniciar", { duracao: 90 }); }
+        const simbolo = ($("inp-simbolo").value || "BTCUSDT").trim().toUpperCase();
+        try { await invoke("mesa_ao_vivo_iniciar", { duracao: 90, simbolo }); }
         catch (err) { /* já ativa: nada a fazer */ }
       }
     };
