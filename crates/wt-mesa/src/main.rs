@@ -2387,16 +2387,27 @@ fn modo_pausa_passos(args: &[String]) -> ! {
 fn modo_backtest(args: &[String]) -> ! {
     let mut pasta = None;
     let mut extra = None;
+    let mut estrategia: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--pasta" => { i += 1; pasta = args.get(i).cloned(); }
             "--params" => { i += 1; extra = args.get(i).cloned(); }
+            // atalho sem aspas (o PowerShell 5 come as aspas do JSON)
+            "--estrategia" => { i += 1; estrategia = args.get(i).cloned(); }
             other => { eprintln!("wt_mesa backtest: argumento desconhecido {other}"); std::process::exit(2); }
         }
         i += 1;
     }
     let pasta = pasta.unwrap_or_else(|| { eprintln!("--pasta obrigatória"); std::process::exit(2); });
+    let extra = match (extra, estrategia) {
+        (Some(_), Some(_)) => {
+            eprintln!("use --params ou --estrategia, não os dois");
+            std::process::exit(2);
+        }
+        (None, Some(e)) => Some(json!({ "estrategia": e }).to_string()),
+        (x, None) => x,
+    };
     match backtest_pasta(&pasta, extra.as_deref()) {
         Ok(v) => {
             println!("{v}");

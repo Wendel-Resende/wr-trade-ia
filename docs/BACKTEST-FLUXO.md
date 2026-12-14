@@ -32,8 +32,12 @@ cd "D:\WR Trade IA\wr-trade-ia"
 python scripts\binance_livro_capture.py --simbolo BTCUSDT --seconds 3600 --outdir data\binance\livro-backtest
 # 2) backtest com os padrões da tela, ou mudando só o que quiser
 cargo run --locked -p wt-mesa -- backtest --pasta data\binance\livro-backtest
-cargo run --locked -p wt-mesa -- backtest --pasta data\binance\livro-backtest --params '{"estrategia":"iniciativa","alvo_ticks":500}'
+cargo run --locked -p wt-mesa -- backtest --pasta data\binance\livro-backtest --estrategia iniciativa
+cargo run --locked -p wt-mesa -- backtest --pasta data\binance\livro-backtest --estrategia absorcao_reversao
 ```
+
+`--estrategia` evita aspas. Para mudar outros campos, use `--params` com um
+objeto JSON (no PowerShell 5, escape as aspas: `--params '{\"alvo_ticks\":500}'`).
 
 `--params` aceita só os campos da tela (`estrategia` = `seguir_saldo`,
 `iniciativa` ou `absorcao_reversao`, `quantidade_sats`, `janela_s`,
