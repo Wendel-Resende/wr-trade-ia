@@ -31,7 +31,9 @@ pub struct Trade {
     pub time_ms: i64,
     pub received_ms: i64,
     pub price_micros: i64,
-    pub quantity: u32,
+    /// Quantidade na menor unidade da fonte (contratos na B3, satoshi na
+    /// Binance). u64: um negócio de BTC acima de ~42,95 BTC não cabe em u32.
+    pub quantity: u64,
     pub aggressor: Aggressor,
     /// Corretora compradora (B3/ProfitDLL). `None` quando a fonte não informa.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,7 +114,7 @@ impl Volume {
             Aggressor::Sell => &mut self.sell,
             Aggressor::Unknown => &mut self.unknown,
         };
-        *field += u64::from(p.qty);
+        *field += p.qty;
     }
 }
 
@@ -160,7 +162,7 @@ struct Print {
     seq: u64,
     time: i64,
     price: i64,
-    qty: u32,
+    qty: u64,
     side: Aggressor,
 }
 impl From<&Trade> for Print {
@@ -258,7 +260,7 @@ impl Engine {
                 return Err(Fault::Gap);
             }
         }
-        if self.accumulated.total() > i64::MAX as u64 - u64::from(p.qty) {
+        if p.qty > i64::MAX as u64 || self.accumulated.total() > i64::MAX as u64 - p.qty {
             return Err(Fault::Overflow);
         }
         self.seen.insert(t.trade_id, p);
@@ -298,7 +300,8 @@ impl Engine {
             windows: WINDOWS_MS.map(|len| self.window(now_ms, len)),
         }))
     }
-    fn window(&self, end: i64, len: i64) -> Window {
+    /// Janela terminando em `end` com os negócios já aceitos (sem checar relógio).
+    pub(crate) fn window(&self, end: i64, len: i64) -> Window {
         let start = end - len;
         let ix = self.recent.partition_point(|p| p.time <= start);
         let prev_ix = self.recent.partition_point(|p| p.time <= start - len);

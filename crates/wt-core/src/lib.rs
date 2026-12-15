@@ -7,6 +7,7 @@
 
 pub mod events;
 pub mod flow;
+pub mod agressao;
 pub mod executor;
 pub mod governance;
 pub mod instruments;
@@ -15,6 +16,13 @@ pub mod orders;
 pub mod backtest;
 pub mod datasource;
 pub mod replay_livro;
+pub mod fita_mesa;
+pub mod ativo;
+pub mod fita_b3;
+pub mod grafico_range;
+pub mod indicadores_fluxo;
+pub mod cotacoes;
+pub mod fita_abas;
 
 #[path = "connectors/mod.rs"]
 pub mod connectors;

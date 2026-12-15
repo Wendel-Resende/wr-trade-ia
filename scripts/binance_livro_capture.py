@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Captura pública do livro de ofertas BTCUSDT Spot (Binance).
+"""Captura pública do livro de ofertas Spot da Binance (BTCUSDT ou outro).
 
 Protocolo OFICIAL do provedor ("How to manage a local order book correctly"):
 
@@ -27,14 +27,23 @@ reinicia o procedimento); uma linha gravada por mensagem, sem fila além
 do disco; quedas deixam lacuna REAL (período inválido gravado; a
 recuperação é o ressincronismo, nunca renumeração).
 
+Ativo (r34): `--simbolo ETHUSDT` escolhe o mercado à vista. Antes da
+coleta, o passo de preço, a moeda base e a cotação são lidos da lista
+pública de ativos da Binance (`exchangeInfo`) e gravados em `ativo.json`
+e em `captura.json` (`tick`, `base`, `cotacao`). Sem esses dados (símbolo
+inexistente, fora de negociação, sem rede) a coleta de outro ativo não
+começa; BTCUSDT segue com o passo conhecido de 0,01.
+
 Uso (PowerShell, na raiz do projeto):
     python scripts/binance_livro_capture.py --seconds 100
+    python scripts/binance_livro_capture.py --seconds 100 --simbolo ETHUSDT
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+import re
 import sys
 import time
 import urllib.request
@@ -48,9 +57,76 @@ except ImportError:
     sys.exit(2)
 
 SIMBOLO = "BTCUSDT"
-SNAPSHOT_URL = f"https://data-api.binance.vision/api/v3/depth?symbol={SIMBOLO}&limit=1000"
-URL_PADRAO = ("wss://data-stream.binance.vision/stream?streams="
-              "btcusdt@trade/btcusdt@depth@100ms")
+REST = "https://data-api.binance.vision/api/v3"
+STREAM = "wss://data-stream.binance.vision/stream?streams="
+
+
+def simbolo_valido(texto: str) -> str:
+    """Símbolo à vista: letras e números, até 20, em maiúsculas."""
+    s = (texto or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{1,20}", s):
+        raise ValueError(f"símbolo inválido: {texto!r} (use letras e números, ex.: ETHUSDT)")
+    return s
+
+
+def urls_do_simbolo(simbolo: str) -> tuple[str, str]:
+    """(snapshot REST, stream combinado negócios + profundidade 100 ms)."""
+    s = simbolo_valido(simbolo)
+    b = s.lower()
+    return (f"{REST}/depth?symbol={s}&limit=1000",
+            f"{STREAM}{b}@trade/{b}@depth@100ms")
+
+
+SNAPSHOT_URL, URL_PADRAO = urls_do_simbolo(SIMBOLO)
+
+
+def ativo_de_exchange_info(dados: dict, simbolo: str) -> dict:
+    """Passo de preço, base e cotação do símbolo na resposta pública de
+    `exchangeInfo`. Erro (ValueError) se faltar algo ou se o ativo não
+    estiver em negociação: nunca se chuta o passo de preço."""
+    s = simbolo_valido(simbolo)
+    lista = [x for x in (dados or {}).get("symbols", []) if x.get("symbol") == s]
+    if not lista:
+        raise ValueError(f"{s} não existe no mercado à vista da Binance")
+    info = lista[0]
+    status = info.get("status")
+    if status != "TRADING":
+        raise ValueError(f"{s} não está em negociação (estado {status})")
+    tick = None
+    for f in info.get("filters", []):
+        if f.get("filterType") == "PRICE_FILTER":
+            tick = f.get("tickSize")
+    if not tick or float(tick) <= 0:
+        raise ValueError(f"{s} sem passo de preço na lista de ativos")
+    base, cot = info.get("baseAsset"), info.get("quoteAsset")
+    if not base or not cot:
+        raise ValueError(f"{s} sem moeda base ou cotação na lista de ativos")
+    return {"simbolo": s, "tick": str(tick), "base": base, "cotacao": cot,
+            "status": status, "fonte": f"{REST}/exchangeInfo?symbol={s}"}
+
+
+def buscar_ativo(simbolo: str, timeout: float = 10.0) -> dict:
+    """Lê o ativo da lista pública. BTCUSDT sem rede segue com o passo
+    conhecido (0,01); outro ativo sem os dados é erro."""
+    s = simbolo_valido(simbolo)
+    try:
+        url = f"{REST}/exchangeInfo?symbol={s}"
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            dados = json.loads(resp.read().decode("utf-8"))
+        return ativo_de_exchange_info(dados, s)
+    except Exception as exc:
+        if s == "BTCUSDT":
+            return {"simbolo": s, "tick": "0.01000000", "base": "BTC", "cotacao": "USDT",
+                    "status": "desconhecido",
+                    "fonte": f"passo conhecido (lista de ativos indisponível: {exc})"}
+        raise ValueError(f"não consegui ler o ativo {s}: {exc}") from exc
+
+
+def configurar_simbolo(simbolo: str) -> None:
+    """Aponta a captura para o símbolo (URLs e metadados)."""
+    global SIMBOLO, SNAPSHOT_URL, URL_PADRAO
+    SIMBOLO = simbolo_valido(simbolo)
+    SNAPSHOT_URL, URL_PADRAO = urls_do_simbolo(SIMBOLO)
 SILENCIO_AVISO_MS = 5_000
 NIVEIS_SNAPSHOT = 1000
 BUF_MAX = 5_000          # eventos de profundidade retidos na inicialização
@@ -484,13 +560,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--seconds", type=float, default=100.0,
                         help="orçamento de coleta em segundos (>= 65)")
-    parser.add_argument("--url", default=URL_PADRAO,
-                        help="stream combinado (padrão: data-stream.binance.vision)")
+    parser.add_argument("--url", default=None,
+                        help="stream combinado (padrão: data-stream.binance.vision do símbolo)")
+    parser.add_argument("--simbolo", default="BTCUSDT",
+                        help="mercado à vista da Binance (padrão: BTCUSDT; ex.: ETHUSDT)")
     parser.add_argument("--outdir", default=None,
                         help="pasta da sessão (padrão: data/binance/livro-<UTC>)")
     parser.add_argument("--max-reconnects", type=int, default=2,
                         help="reconexões além da inicial")
     args = parser.parse_args()
+    try:
+        configurar_simbolo(args.simbolo)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    url = args.url or URL_PADRAO
     if args.seconds < 65:
         print("duração mínima: 65 segundos (marco do livro pede >= 90 s de "
               "evidência; 65 é o piso aceito)", file=sys.stderr)
@@ -506,10 +590,24 @@ def main() -> int:
         return 2
     outdir.mkdir(parents=True, exist_ok=True)
 
+    # r34: o ativo vem antes da fita; sem ele (fora o BTCUSDT) nada é coletado
+    try:
+        ativo = buscar_ativo(SIMBOLO)
+    except ValueError as exc:
+        meta = {"simbolo": SIMBOLO, "falha": str(exc), "arquivo": str(raw_path)}
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+        print(str(exc), file=sys.stderr)
+        return 1
+    with open(outdir / "ativo.json", "w", encoding="utf-8") as f:
+        json.dump(ativo, f, ensure_ascii=False, indent=2)
+
     cap = None
     try:
         with open(raw_path, "w", encoding="utf-8") as arq:
-            cap = CapturaLivro(args.url, args.seconds, arq, args.max_reconnects)
+            cap = CapturaLivro(url, args.seconds, arq, args.max_reconnects)
+            cap.meta.update({"tick": ativo["tick"], "base": ativo["base"],
+                             "cotacao": ativo["cotacao"]})
             asyncio.run(cap.executar())
             meta = cap.meta
     except KeyboardInterrupt:

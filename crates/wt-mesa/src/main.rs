@@ -26,38 +26,103 @@
 //!   wt_mesa verificar --pasta P [--pontos "166,500"] [--profundidade N]
 //!     (modo headless para testes: estado da mesa em pontos da
 //!     gravação, em JSON)
+#![recursion_limit = "256"]
+
+mod agente;
+mod calor;
+mod conferir;
+mod dom;
+mod exportar;
+mod ordens;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use wt_core::connectors::binance_livro::{
-    parse_preco_micros, parse_qtd_sats, EstadoLivro, Livro,
+    EstadoLivro, Livro,
 };
 use wt_core::replay_livro::{formatar_preco, ReplaySessao};
 
+use wt_core::agressao::alertas::{Alertas, Regras as RegrasAlerta};
+use wt_core::ativo::Ativo;
+use wt_core::agressao::sessao::LeituraSessao;
+use wt_core::backtest::fluxo::{backtest_fita, Params as ParamsBacktest};
+use wt_core::fita_mesa::{
+    hora_linha, raw_e, validar_sessao, AcumuladorNegocios, LinhaNegocio,
+};
+
 const PROFUNDIDADE_MESA: usize = 12;
+/// r33: níveis por lado que o simulador de ordens enxerga (o livro todo
+/// aplicado até essa profundidade; ordem a mercado não come além dele).
+const ORDENS_NIVEIS: usize = 200;
 const FITA_EXIBIDA: usize = 140; // linhas de negócios exibidas na fita
+/// Com filtro, a fita procura para trás no máximo este tanto de negócios
+/// (o que passar disso aparece como "limite de busca" na tela).
+const FITA_BUSCA_MAX: usize = 200_000;
+
+/// Filtro da fita (Times & Trades): só exibição; saldo, métricas e leitura
+/// continuam com todos os negócios.
+#[derive(Debug, Clone, PartialEq)]
+struct FiltroFita {
+    qtd_min_sats: u64,
+    /// "todos" | "buy" | "sell" | "unknown"
+    lado: String,
+    /// Realce de negócio grande (0 = sem realce).
+    realce_sats: u64,
+    /// r59: regra do lote (igual, menor, menor_igual, maior, maior_igual);
+    /// só vale com `qtd_min_sats` > 0.
+    regra: wt_core::fita_abas::RegraLote,
+    /// r59: só os últimos N ms até o relógio da mesa (0 = sessão inteira).
+    janela_ms: i64,
+}
+impl Default for FiltroFita {
+    fn default() -> Self {
+        Self { qtd_min_sats: 0, lado: "todos".into(), realce_sats: 0,
+               regra: wt_core::fita_abas::RegraLote::MaiorIgual, janela_ms: 0 }
+    }
+}
+impl FiltroFita {
+    fn ativo(&self) -> bool {
+        self.qtd_min_sats > 0 || self.lado != "todos" || self.janela_ms > 0
+    }
+    fn passa(&self, n: &LinhaNegocio, agora: i64) -> bool {
+        (self.qtd_min_sats == 0 || self.regra.passa(n.qtd_sats, self.qtd_min_sats))
+            && (self.lado == "todos" || self.lado == n.agressor)
+            && (self.janela_ms == 0 || n.recep_ms > agora - self.janela_ms)
+    }
+}
+
+/// Últimos `FITA_EXIBIDA` negócios vistos que passam no filtro, em ordem de
+/// chegada, e quantos negócios foram percorridos.
+fn fita_filtrada<'a>(negs: &'a [LinhaNegocio], f: &FiltroFita, agora: i64) -> (Vec<&'a LinhaNegocio>, usize, bool) {
+    let busca = if f.ativo() { FITA_BUSCA_MAX } else { FITA_EXIBIDA };
+    let mut out = Vec::new();
+    let mut vistos = 0;
+    for n in negs.iter().rev().take(busca) {
+        vistos += 1;
+        if f.passa(n, agora) {
+            out.push(n);
+            if out.len() == FITA_EXIBIDA {
+                break;
+            }
+        }
+    }
+    let limite = out.len() < FITA_EXIBIDA && vistos == busca && negs.len() > busca;
+    out.reverse();
+    (out, vistos, limite)
+}
+/// r47: candles de range enviados à tela (as mais recentes).
+const RANGE_EXIBIDAS: usize = 300;
+const MARCAS_EXIBIDAS: usize = 600; // marcas de rajada no gráfico de candles
+const CALOR_LINHAS: usize = 60; // r27: linhas de preço do mapa de calor
+const CALOR_COLUNAS: usize = 150; // r27: colunas de tempo do mapa de calor
 /// Níveis por lado gravados no footprint de ordens em repouso (estado por
 /// vela de 1 s): profundidade suficiente para a grade sem explodir a
 /// memória em sessões longas. Limite EXPLÍCITO (exibido no bloco); fora
 /// dele o repouso não é inventado.
 const REPOUSO_NIVEIS: usize = 60;
-
-/// Um negócio da gravação, com agressor oficial e saldo acumulado até ele.
-struct LinhaNegocio {
-    linha: u64,
-    t: i64,
-    preco_micros: i64,
-    qtd_sats: u64,
-    agressor: &'static str, // "buy" | "sell" | "unknown"
-    e_ms: Option<i64>,
-    recep_ms: i64,
-    saldo_compra_sats: u64, // acumulado até e incluindo este negócio
-    saldo_venda_sats: u64,
-    conta: bool, // false = reenvio exato (entra na fita, fora do saldo/métrica)
-}
 
 /// Leitura pública ao vivo: o processo de captura gravado pelo procedimento
 /// oficial escreve a fita; a mesa lê (tail) com o MESMO motor — sem lógica
@@ -85,6 +150,9 @@ struct VivoEstado {
     obs_pos: usize,
     obs_ms: i64,
     obs_ciclo: String, // último ciclo registrado (transições também se gravam)
+    /// r34: ativo da captura ainda não lido (`ativo.json` da captura);
+    /// a fita só é consumida depois, com o passo de preço certo.
+    ativo_pendente: bool,
 }
 
 fn wall_ms() -> i64 {
@@ -102,6 +170,41 @@ struct SessaoCarregada {
     origem: String,
     simbolo: String,
     max_hora_ms: i64, // maior horário da fita (teto do relógio no fim)
+    /// r34: ativo da sessão (símbolo, moedas, passo de preço).
+    ativo: Ativo,
+}
+
+/// r57: opções da Força de Agressão e do saldo acumulado na tela.
+#[derive(Clone, Copy)]
+struct FluxoOpcoes {
+    tipo: wt_core::indicadores_fluxo::TipoVolume,
+    acumulo: wt_core::indicadores_fluxo::Acumulo,
+    media: Option<(wt_core::indicadores_fluxo::TipoMedia, usize)>,
+}
+
+impl Default for FluxoOpcoes {
+    fn default() -> Self {
+        // padrão do estudo de referência: quantidade, acúmulo automático
+        // (zera por dia em velas menores que um dia)
+        Self { tipo: wt_core::indicadores_fluxo::TipoVolume::Quantidade,
+               acumulo: wt_core::indicadores_fluxo::Acumulo::Automatico, media: None }
+    }
+}
+
+fn fluxo_opcoes(tipo: &str, acumulo: &str, media_tipo: &str, media_n: i64) -> Result<FluxoOpcoes, String> {
+    use wt_core::indicadores_fluxo::{Acumulo, TipoMedia, TipoVolume};
+    let tipo = TipoVolume::de(tipo).ok_or_else(|| format!("tipo de volume desconhecido: {tipo}"))?;
+    let acumulo = Acumulo::de(acumulo).ok_or_else(|| format!("acúmulo desconhecido: {acumulo}"))?;
+    let media = if media_tipo.is_empty() || media_tipo == "nenhuma" {
+        None
+    } else {
+        let t = TipoMedia::de(media_tipo).ok_or_else(|| format!("média desconhecida: {media_tipo}"))?;
+        if !(2..=500).contains(&media_n) {
+            return Err("períodos da média: de 2 a 500".into());
+        }
+        Some((t, media_n as usize))
+    };
+    Ok(FluxoOpcoes { tipo, acumulo, media })
 }
 
 /// Vela temporal agregada (OHLCV + saldo do intervalo), por bucket de tempo.
@@ -116,6 +219,10 @@ struct CandleAgg {
     vol_sell_sats: u64,
     liq: i128,          // saldo líquido do intervalo (desconhecido fora)
     n: u64,
+    n_buy: u64,         // negócios por lado (r57: Força de Agressão)
+    n_sell: u64,
+    fin_buy: i128,      // financeiro por lado, em micros da moeda de cotação
+    fin_sell: i128,
 }
 
 /// Métricas dos negócios JÁ PROCESSADOS: cada negócio conta UMA vez
@@ -154,6 +261,16 @@ struct RepousoVela {
     update_id: Option<u64>,    // último update id aplicado (auditoria)
 }
 
+/// Metade dos pontos (um sim, um não), mantendo o último.
+fn decimar(v: &mut Vec<(i64, i64)>) {
+    let Some(&last) = v.last() else { return };
+    let mut out: Vec<(i64, i64)> = v.iter().copied().step_by(2).collect();
+    if out.last() != Some(&last) {
+        out.push(last);
+    }
+    *v = out;
+}
+
 struct Metricas {
     periodo_ms: i64,
     candles: std::collections::BTreeMap<i64, CandleAgg>,
@@ -167,14 +284,45 @@ struct Metricas {
     /// Série cumulativa do VWAP: (instante, micros) após cada negócio
     /// contado — cada ponto usa SOMENTE o que já foi processado.
     vwap_serie: Vec<(i64, i64)>,
+    /// r31: desvio padrão do preço ponderado por volume, para as bandas da
+    /// VWAP. Somas em relação ao primeiro preço contado (`vwap_ref`), para
+    /// não estourar: Σ q·d e Σ q·d², d = preço − ref.
+    vwap_ref: Option<i64>,
+    vwap_d1: i128,
+    vwap_d2: i128,
+    /// Mesmos instantes de `vwap_serie` (decimada junto): desvio em micros.
+    vwap_desvio_serie: Vec<(i64, i64)>,
+    /// r21: leitura de agressão (rajadas, tipos, tendência) pelo mesmo
+    /// motor do wt-core; só leitura.
+    agressao: LeituraSessao,
+    /// r26: alertas de fluxo sobre a leitura acima; só leitura.
+    alertas: Alertas,
+    /// r27: mapa de calor do livro (repouso por faixa ao longo do tempo).
+    calor: calor::HistoricoCalor,
 }
 
 impl Metricas {
+    /// Desvio padrão (micros) do preço dos negócios contados, ponderado
+    /// pela quantidade: √(E[d²] − E[d]²).
+    fn vwap_desvio(&self) -> i64 {
+        if self.vwap_den <= 0 {
+            return 0;
+        }
+        let den = self.vwap_den as f64;
+        let m1 = self.vwap_d1 as f64 / den;
+        let m2 = self.vwap_d2 as f64 / den;
+        (m2 - m1 * m1).max(0.0).sqrt().round() as i64
+    }
+
     fn novo(periodo_ms: i64) -> Self {
         Metricas { periodo_ms, candles: Default::default(), foot: Default::default(),
                    repouso: Default::default(),
                    vwap_num: 0, vwap_den: 0,
-                   vol_preco: Default::default(), n_contados: 0, vwap_serie: Vec::new() }
+                   vol_preco: Default::default(), n_contados: 0, vwap_serie: Vec::new(),
+                   vwap_ref: None, vwap_d1: 0, vwap_d2: 0, vwap_desvio_serie: Vec::new(),
+                   agressao: LeituraSessao::btc_spot("mesa"),
+                   alertas: Alertas::default(),
+                   calor: Default::default() }
     }
 
     /// Candles agregados pelo período pedido (1/5/15/60 s): os buckets de
@@ -195,11 +343,17 @@ impl Metricas {
                     lc.vol_sell_sats += c.vol_sell_sats;
                     lc.liq += c.liq;
                     lc.n += c.n;
+                    lc.n_buy += c.n_buy;
+                    lc.n_sell += c.n_sell;
+                    lc.fin_buy += c.fin_buy;
+                    lc.fin_sell += c.fin_sell;
                 }
                 _ => out.push((bucket, CandleAgg {
                     o: c.o, h: c.h, l: c.l, c: c.c,
                     vol_sats: c.vol_sats, vol_buy_sats: c.vol_buy_sats,
-                    vol_sell_sats: c.vol_sell_sats, liq: c.liq, n: c.n })),
+                    vol_sell_sats: c.vol_sell_sats, liq: c.liq, n: c.n,
+                    n_buy: c.n_buy, n_sell: c.n_sell,
+                    fin_buy: c.fin_buy, fin_sell: c.fin_sell })),
             }
         }
         out
@@ -232,10 +386,14 @@ impl Metricas {
         out
     }
 
-    fn registrar(&mut self, n: &LinhaNegocio) {
+    /// `livro`: o livro da mesa ao processar o negócio (negócio não altera
+    /// o livro); usado só no cruzamento da leitura de agressão (r22).
+    fn registrar(&mut self, n: &LinhaNegocio, livro: Option<&Livro>) {
         if !n.conta {
             return; // reenvio exato: uma única vez
         }
+        self.agressao.registrar(&n.para_sessao(), livro);
+        self.alertas.avaliar(&self.agressao, n.recep_ms);
         let b = n.recep_ms.div_euclid(self.periodo_ms);
         let e = self.candles.entry(b).or_insert(CandleAgg {
             o: n.preco_micros, h: n.preco_micros, l: n.preco_micros,
@@ -246,27 +404,39 @@ impl Metricas {
         e.c = n.preco_micros;
         e.vol_sats += n.qtd_sats;
         e.n += 1;
+        let fin = (n.preco_micros as i128) * (n.qtd_sats as i128) / 100_000_000;
         let delta = match n.agressor {
-            "buy" => { e.vol_buy_sats += n.qtd_sats; n.qtd_sats as i128 }
-            "sell" => { e.vol_sell_sats += n.qtd_sats; -(n.qtd_sats as i128) }
+            "buy" => {
+                e.vol_buy_sats += n.qtd_sats;
+                e.n_buy += 1;
+                e.fin_buy += fin;
+                n.qtd_sats as i128
+            }
+            "sell" => {
+                e.vol_sell_sats += n.qtd_sats;
+                e.n_sell += 1;
+                e.fin_sell += fin;
+                -(n.qtd_sats as i128)
+            }
             _ => 0, // desconhecido: entra no volume e no VWAP, fora do saldo
         };
         e.liq += delta;
         self.vwap_num += (n.preco_micros as i128) * (n.qtd_sats as i128);
         self.vwap_den += n.qtd_sats as i128;
+        let r = *self.vwap_ref.get_or_insert(n.preco_micros);
+        let d = (n.preco_micros - r) as i128;
+        self.vwap_d1 += d * n.qtd_sats as i128;
+        self.vwap_d2 += d * d * n.qtd_sats as i128;
         if self.vwap_den > 0 {
             self.vwap_serie.push((n.recep_ms, (self.vwap_num / self.vwap_den) as i64));
+            self.vwap_desvio_serie.push((n.recep_ms, self.vwap_desvio()));
             // Sessão longa: decima a série in-place (mantém forma e
             // extremos, sem salto grande); o ACUMULADO da sessão vive em
-            // vwap_num/vwap_den e nunca se perde.
+            // vwap_num/vwap_den e nunca se perde. As duas séries decimam
+            // juntas e ficam com os mesmos instantes.
             while self.vwap_serie.len() > 8192 {
-                let last = *self.vwap_serie.last().unwrap();
-                let mut out: Vec<(i64, i64)> =
-                    self.vwap_serie.iter().copied().step_by(2).collect();
-                if out.last() != Some(&last) {
-                    out.push(last);
-                }
-                self.vwap_serie = out;
+                decimar(&mut self.vwap_serie);
+                decimar(&mut self.vwap_desvio_serie);
             }
         }
         // Footprint: executado por preço dentro da vela (mesmo bucket do
@@ -332,11 +502,35 @@ struct EstadoFeed {
     // volume, saldo e footprint pela recepção; VWAP acumulado e totais da
     // sessão NÃO mudam com o período.
     periodo_ui: i64,
+    /// Agrupamento do Super DOM em ticks (r25).
+    dom_passo: i64,
+    /// r60: centralização da escada do Super DOM.
+    dom_centro: dom::CentroDom,
+    /// r61: agente de IA no simulador (fila de pedidos da sessão, modo e
+    /// limites escolhidos só na tela).
+    agente: agente::Agente,
+    agente_ultimo_ms: i64,
+    /// Filtro da fita de negócios (Times & Trades).
+    fita_filtro: FiltroFita,
+    /// r27: mapa de calor ligado na tela (só então entra no estado).
+    calor_on: bool,
+    /// r57: opções da Força de Agressão e do saldo acumulado (tipo de
+    /// volume, quando zera, média). Só mudam a tela.
+    fluxo_op: FluxoOpcoes,
+    /// r47: candles de range (None = desligado). RefCell porque o estado é
+    /// montado com `&EstadoFeed` e o construtor é incremental.
+    range: std::cell::RefCell<Option<wt_core::grafico_range::VelasRange>>,
     velocidade_pct: i64, // 100 = tempo real; 1000 = 10x
     parar_em: Option<usize>, // pausa automática nesta linha (evidência)
     terminou: bool,
     ultimo_tick: Instant,
     vivo: Option<VivoEstado>, // leitura pública ao vivo (explícita; replay é o padrão)
+    /// r33: ordens SIMULADAS propostas pelo DOM e aprovadas na tela.
+    ordens: ordens::OrdensSim,
+    /// r34: ativo da sessão e preço de referência dos limiares (primeiro
+    /// negócio). Ao vivo, a referência chega com o primeiro negócio.
+    ativo: Ativo,
+    preco_ref: Option<i64>,
 }
 
 impl EstadoFeed {
@@ -360,22 +554,26 @@ impl EstadoFeed {
             ultimo_uid: None,
             metricas: Metricas::novo(1000),
             periodo_ui: 1000,
+            dom_passo: dom::PASSO_PADRAO,
+            dom_centro: dom::CentroDom::default(),
+            agente: agente::Agente::novo("BTCUSDT", ordens::SATS),
+            agente_ultimo_ms: 0,
+            fita_filtro: FiltroFita::default(),
+            range: std::cell::RefCell::new(None),
+            calor_on: false,
+            fluxo_op: FluxoOpcoes::default(),
             velocidade_pct: 1000,
             parar_em: None,
             terminou: false,
             ultimo_tick: Instant::now(),
             vivo: None,
+            ordens: ordens::OrdensSim::novo(&Ativo::btcusdt()),
+            ativo: Ativo::btcusdt(),
+            preco_ref: None,
         }
     }
 }
 
-/// Hora observada da linha (mesma ordem do replay).
-fn hora_linha(v: &Value) -> Option<i64> {
-    v.get("received_local_ms").and_then(|x| x.as_i64())
-        .or_else(|| v.get("em_ms").and_then(|x| x.as_i64()))
-        .or_else(|| v.get("recebido_ms").and_then(|x| x.as_i64()))
-        .or_else(|| v.get("ate_ms").and_then(|x| x.as_i64()))
-}
 
 /// Epoch ms -> "AAAA-MM-DD HH:MM:SS.mmm" (UTC), algoritmo civil sem deps.
 fn utc_hms_millis(ms: i64) -> String {
@@ -417,200 +615,9 @@ fn btc_signed(diff: i128) -> String {
     }
 }
 
-/// Porta de entrada da sessão: valida a gravação ANTES de exibir cotações.
-/// Sessão incompleta/truncada/sem sincronização é bloqueada com motivos.
-fn validar_sessao(fita: &[Value], meta: &Value) -> Vec<String> {
-    let mut motivos = Vec::new();
-    if fita.is_empty() {
-        motivos.push("fita vazia: nenhuma linha gravada".into());
-        return motivos;
-    }
-    let tem_fim = fita.iter().any(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("fim_coleta"));
-    if !tem_fim {
-        motivos.push("fita sem fim_coleta: sessão incompleta ou truncada".into());
-    } else {
-        let n_fim = fita.iter()
-            .filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("fim_coleta")).count();
-        if n_fim != 1 {
-            motivos.push(format!("fim_coleta: {} linhas na fita (contrato: 1)", n_fim));
-        }
-        let ultima = fita.last().and_then(|v| v.get("tipo")).and_then(|t| t.as_str());
-        if ultima != Some("fim_coleta") {
-            motivos.push("fim_coleta não é terminal: a última linha da fita não é fim_coleta".into());
-        }
-    }
-    // Horário do fim_coleta na fita x metadados x eventos processados:
-    // presença, posição e hora coerentes (o fim não pode anteceder evento).
-    if let Some(fim_row) = fita.iter().rev()
-        .find(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("fim_coleta")) {
-        let hora_fim = fim_row.get("received_local_ms").and_then(|x| x.as_i64());
-        if let Some(mf) = meta.get("fim_coleta_ms").and_then(|x| x.as_i64()) {
-            if let Some(hf) = hora_fim {
-                if hf != mf {
-                    motivos.push(format!(
-                        "fim_coleta da fita (hora {hf}) divergente da meta (fim_coleta_ms={mf})"));
-                }
-            } else {
-                motivos.push("fim_coleta da fita sem received_local_ms: hora não conferível".into());
-            }
-        }
-        let ultimo_evento = fita.iter()
-            .filter(|v| v.get("tipo").and_then(|t| t.as_str()) != Some("fim_coleta"))
-            .filter_map(|v| v.get("received_local_ms").and_then(|x| x.as_i64()))
-            .max();
-        if let (Some(hf), Some(he)) = (hora_fim, ultimo_evento) {
-            if hf < he {
-                motivos.push(format!(
-                    "fim_coleta (hora {hf}) anterior ao último evento da fita ({he})"));
-            }
-        }
-    }
-    let snapshots = fita.iter()
-        .filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("snapshot")).count();
-    if snapshots == 0 {
-        motivos.push("sem snapshot na fita: o livro nunca foi sincronizado".into());
-    }
-    let obrigatorios = ["inicio_ms", "fim_coleta_ms", "duracao_ms",
-                        "mensagens", "depths", "trades", "snapshots"];
-    let faltam: Vec<&str> = obrigatorios.iter()
-        .filter(|k| !meta.get(**k).and_then(|x| x.as_i64()).is_some()).copied().collect();
-    if !faltam.is_empty() {
-        motivos.push(format!("metadados incompletos: {}", faltam.join(", ")));
-    }
-    if let (Some(ini), Some(fim), Some(dur)) = (meta.get("inicio_ms").and_then(|x| x.as_i64()),
-                                                meta.get("fim_coleta_ms").and_then(|x| x.as_i64()),
-                                                meta.get("duracao_ms").and_then(|x| x.as_i64())) {
-        if fim < ini || dur < (fim - ini) {
-            motivos.push(format!("metadados com fim incoerente: inicio={ini} \
-                                  fim_coleta={fim} duracao={dur}"));
-        }
-    }
-    if let Some(f) = meta.get("falha").and_then(|x| x.as_str()) {
-        motivos.push(format!("captura terminou com falha declarada: {f}"));
-    }
-    if meta.get("intervalo_invalido_aberto").is_some() {
-        motivos.push("sessão terminou sem recuperação confirmada (intervalo inválido aberto)".into());
-    }
-    // Contagens brutas: fita x metadados (mensagens pelo contrato
-    // depths + trades + snapshots; linhas de auditoria e fim_coleta fora).
-    let d_fit = fita.iter().filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("depth")).count();
-    let t_fit = fita.iter().filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("trade")).count();
-    for (campo, na_fita) in [("depths", d_fit), ("trades", t_fit), ("snapshots", snapshots)] {
-        if let Some(m) = meta.get(campo).and_then(|x| x.as_i64()) {
-            if m as usize != na_fita {
-                motivos.push(format!("contagem divergente ({campo}): fita={na_fita} metadados={m}"));
-            }
-        }
-    }
-    if let Some(m) = meta.get("mensagens").and_then(|x| x.as_i64()) {
-        let contrato = (d_fit + t_fit + snapshots) as i64;
-        if m != contrato {
-            motivos.push(format!("contagem divergente (mensagens): meta={m} contrato depth+trade+snapshot={contrato}"));
-        }
-    }
-    motivos
-}
-
 /// Lê fita + metadados da pasta da sessão e monta a sessão carregada
 /// (negócios com agressor e saldo acumulado pré-computados pela ordem da
 /// gravação — saldo é função pura dos negócios até o ponto).
-/// Acumulador de negócios com as regras oficiais: agressor pela marca `m`,
-/// unidades exatas, reenvio EQUIVALENTE (preço/qtd/lado normalizados
-/// iguais) conta uma vez e mesmo `t` com conteúdo diferente é CONFLITO
-/// (bloqueio com motivo e linha). Compartilhado entre a carga do replay e
-/// a leitura ao vivo — mesma semântica nos dois caminhos.
-#[derive(Default)]
-struct AcumuladorNegocios {
-    // ID de negócio -> (preço, qtd, lado, primeira linha)
-    por_id: std::collections::HashMap<i64, (i64, u64, Option<bool>, usize)>,
-    sc: u64,
-    ss: u64,
-}
-
-impl AcumuladorNegocios {
-    fn novo() -> Self { Self::default() }
-
-    /// Processa uma linha da fita; devolve o negócio normalizado quando a
-    /// linha é um trade (não-trade devolve None). `linha` é 1-based.
-    fn acumular(&mut self, v: &Value, linha: usize,
-                bloqueios: &mut Vec<String>) -> Option<LinhaNegocio> {
-        if v.get("tipo").and_then(|t| t.as_str()) != Some("trade") {
-            return None;
-        }
-        let raw = match v.get("raw") {
-            Some(p) if p.is_object() => p.clone(),
-            Some(p) if p.is_string() => {
-                serde_json::from_str(p.as_str().unwrap_or("")).unwrap_or(Value::Null)
-            }
-            _ => Value::Null,
-        };
-        let t = raw.get("t").and_then(|x| x.as_i64());
-        let p_str = raw.get("p").and_then(|x| x.as_str()).unwrap_or("");
-        let q_str = raw.get("q").and_then(|x| x.as_str()).unwrap_or("");
-        let m = match raw.get("m") {
-            Some(Value::Bool(b)) => Some(*b),
-            _ => None,
-        };
-        let preco = parse_preco_micros(p_str).filter(|x| *x > 0);
-        let qtd = parse_qtd_sats(q_str).filter(|x| *x > 0);
-        let recep = v.get("received_local_ms").and_then(|x| x.as_i64());
-        if t.is_none() || preco.is_none() || qtd.is_none() || recep.is_none() {
-            let mut campos: Vec<&str> = Vec::new();
-            if t.is_none() { campos.push("t"); }
-            if preco.is_none() { campos.push("p"); }
-            if qtd.is_none() { campos.push("q"); }
-            if recep.is_none() { campos.push("received_local_ms"); }
-            bloqueios.push(format!(
-                "linha {}: negócio com campo numérico inválido ou ausente ({})",
-                linha, campos.join(", ")));
-        }
-        // Agressor OFICIAL pela marca `m`: nunca inferido por preço/cor.
-        let agressor = match m {
-            Some(true) => "sell",
-            Some(false) => "buy",
-            _ => "unknown",
-        };
-        let mut duplicata = false;
-        if let Some(tid) = t {
-            let novo = (preco.unwrap_or(0), qtd.unwrap_or(0), m);
-            match self.por_id.get(&tid).copied() {
-                Some((op, oq, om, primeira)) => {
-                    duplicata = true;
-                    if (op, oq, om) != novo {
-                        bloqueios.push(format!(
-                            "linha {}: negócio t={tid} conflita com linha {primeira}: \
-                             preço/quantidade/lado normalizados diferem \
-                             (mesmo ID, conteúdo diferente)",
-                            linha));
-                    }
-                }
-                None => {
-                    self.por_id.insert(tid, (novo.0, novo.1, novo.2, linha));
-                }
-            }
-        }
-        if !duplicata {
-            match agressor {
-                "buy" => self.sc += qtd.unwrap_or(0),
-                "sell" => self.ss += qtd.unwrap_or(0),
-                _ => {} // desconhecido: entra no volume, fora do saldo
-            }
-        }
-        Some(LinhaNegocio {
-            linha: linha as u64,
-            t: t.unwrap_or(0),
-            preco_micros: preco.unwrap_or(0),
-            qtd_sats: qtd.unwrap_or(0),
-            agressor,
-            e_ms: raw.get("E").and_then(|x| x.as_i64()),
-            recep_ms: recep.unwrap_or(0),
-            saldo_compra_sats: self.sc,
-            saldo_venda_sats: self.ss,
-            conta: !duplicata,
-        })
-    }
-}
-
 fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String> {
     let dir = std::path::Path::new(pasta);
     let arq_fita = dir.join("fita-raw.jsonl");
@@ -632,10 +639,19 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
         Value::Null
     };
     let mut bloqueios = validar_sessao(&fita, &meta);
+    // r34: ativo da captura; sem passo de preço gravado (fora BTCUSDT) a
+    // sessão é bloqueada com o motivo, nunca lida com passo chutado.
+    let ativo = match Ativo::da_meta(&meta) {
+        Ok(a) => a,
+        Err(e) => {
+            bloqueios.push(e);
+            Ativo::btcusdt()
+        }
+    };
     // Campos numéricos inválidos ou ausentes na gravação bloqueiam a sessão:
     // não se exibe cotação nem saldo a partir de dado malformado.
     let mut negocios = Vec::new();
-    let mut acc = AcumuladorNegocios::novo();
+    let mut acc = AcumuladorNegocios::com_tick(ativo.tick_micros);
     let mut max_hora_ms: i64 = 0;
     for (n, v) in fita.iter().enumerate() {
         if let Some(h) = hora_linha(v) {
@@ -657,6 +673,7 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
         origem,
         simbolo,
         max_hora_ms,
+        ativo,
     }, bloqueios))
 }
 
@@ -675,7 +692,7 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
 /// Mesmo caminho no replay e no ao vivo (única fonte de registro).
 fn registrar_repouso(metricas: &mut Metricas, livro: &Livro, hora: Option<i64>) {
     let Some(h) = hora else { return };
-    if !matches!(livro.estado(), EstadoLivro::Valido) {
+    if !livro.utilizavel() {
         return; // livro inválido/ressincronizando: nenhum estado válido
     }
     let b = h.div_euclid(1000);
@@ -688,6 +705,8 @@ fn registrar_repouso(metricas: &mut Metricas, livro: &Livro, hora: Option<i64>) 
     for &(p, q) in &asks {
         por_preco.entry(p).or_insert((0, 0)).1 += q;
     }
+    // r27: mesma atualização efetiva alimenta o mapa de calor
+    metricas.calor.registrar(livro, h);
     metricas.repouso.insert(b, RepousoVela {
         por_preco,
         as_of_ms: Some(h),
@@ -995,13 +1014,35 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     let relogio_ms = st.instante_ms;
     let ini = sessao.fita.iter().take(st.pos)
         .find_map(hora_linha);
-    let negocio_rows: Vec<Value> = sessao.negocios
-        .iter()
-        .take(st.negocios_vistos)
-        .rev()
-        .take(FITA_EXIBIDA)
-        .rev()
+    // r47: candles de range com os negócios já processados (só o novo é lido)
+    let range_json = match st.range.borrow_mut().as_mut() {
+        None => Value::Null,
+        Some(r) => {
+            r.atualizar(&sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())]);
+            let n = r.velas.len();
+            let ini = n.saturating_sub(RANGE_EXIBIDAS);
+            json!({
+                "passos": r.passos,
+                "faixa_micros": r.passos * r.tick_micros,
+                "total": n,
+                "velas": r.velas[ini..].iter().enumerate().map(|(i, v)| json!({
+                    "ini_ms": v.ini_ms, "fim_ms": v.fim_ms,
+                    "o": v.o, "h": v.h, "l": v.l, "c": v.c,
+                    "vol_sats": v.vol_sats, "compra_sats": v.compra_sats,
+                    "venda_sats": v.venda_sats, "desconhecido_sats": v.desconhecido_sats,
+                    "saldo_sats": v.saldo_sats(), "n": v.n,
+                    "parcial": ini + i + 1 == n,
+                })).collect::<Vec<_>>(),
+            })
+        }
+    };
+    let (fita_sel, fita_varridos, fita_limite) =
+        fita_filtrada(&sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())], &st.fita_filtro,
+                      st.instante_ms.or_else(|| sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())].last().map(|n| n.recep_ms)).unwrap_or(0));
+    let negocio_rows: Vec<Value> = fita_sel
+        .into_iter()
         .map(|n| json!({
+            "grande": st.fita_filtro.realce_sats > 0 && n.qtd_sats >= st.fita_filtro.realce_sats,
             "linha": n.linha,
             "t": n.t,
             "hora_recep": utc_hms_millis(n.recep_ms),
@@ -1009,6 +1050,8 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
             "preco": formatar_preco(n.preco_micros).trim().to_string(),
             "qtd_btc": btc_fmt(n.qtd_sats),
             "agressor": n.agressor,
+            "compradora": n.compradora,
+            "vendedora": n.vendedora,
             "saldo_compra_btc": btc_fmt(n.saldo_compra_sats),
             "saldo_venda_btc": btc_fmt(n.saldo_venda_sats),
             "saldo_liquido_btc": btc_signed(
@@ -1026,10 +1069,58 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     // legível sem carregar sessões longas inteiras; o acumulado da sessão
     // (VWAP num/den, n_contados) permanece completo no estado.
     let velas_all_owned = st.metricas.candles_periodo(st.periodo_ui);
-    let velas_all: &[(i64, CandleAgg)] =
-        &velas_all_owned[velas_all_owned.len().saturating_sub(900)..];
+    let corte = velas_all_owned.len().saturating_sub(900);
+    let velas_all: &[(i64, CandleAgg)] = &velas_all_owned[corte..];
+    // r50: saldo de agressão acumulado da SESSÃO no fim de cada vela (delta
+    // cumulativo): parte do que ficou antes da janela exibida, não de zero.
+    let mut acum: i128 = velas_all_owned[..corte].iter().map(|(_, c)| c.liq).sum();
+    // r57: Força de Agressão e saldo acumulado pelas opções da tela, com as
+    // mesmas funções do núcleo que o MCP usa (flow.indicators).
+    let fop = st.fluxo_op;
+    let fuso_ms = if st.ativo.eh_b3() { -3 * 3_600_000 } else { 0 };
+    let vf: Vec<wt_core::indicadores_fluxo::VelaFluxo> = velas_all_owned.iter().map(|(b, c)| {
+        wt_core::indicadores_fluxo::VelaFluxo {
+            ini_ms: b * st.periodo_ui, o: c.o, h: c.h, l: c.l, c: c.c, qtd_total: c.vol_sats,
+            compra_qtd: c.vol_buy_sats, venda_qtd: c.vol_sell_sats,
+            compra_fin: c.fin_buy, venda_fin: c.fin_sell, compra_n: c.n_buy, venda_n: c.n_sell, n: c.n,
+        }
+    }).collect();
+    let f_acc = wt_core::indicadores_fluxo::saldo_acumulado(&vf, fop.tipo, fop.acumulo, st.periodo_ui, fuso_ms);
+    let (f_c, f_v): (Vec<f64>, Vec<f64>) = vf.iter()
+        .map(|v| { let (a, b) = wt_core::indicadores_fluxo::lados(v, fop.tipo); (a as f64, b as f64) }).unzip();
+    let f_s: Vec<f64> = f_c.iter().zip(&f_v).map(|(a, b)| a - b).collect();
+    let f_med = fop.media.map(|(t, n)| (
+        wt_core::indicadores_fluxo::media_movel(&f_c, t, n),
+        wt_core::indicadores_fluxo::media_movel(&f_v, t, n),
+        wt_core::indicadores_fluxo::media_movel(&f_s, t, n)));
+    // r58: resumo da sessão inteira para o monitor de cotações (todas as
+    // velas, não só as 900 da janela)
+    let resumo_sessao = match (velas_all_owned.first(), velas_all_owned.last()) {
+        (Some((_, a)), Some((_, z))) => json!({
+            "abertura_micros": a.o, "ultimo_micros": z.c,
+            "maximo_micros": velas_all_owned.iter().map(|(_, c)| c.h).max(),
+            "minimo_micros": velas_all_owned.iter().map(|(_, c)| c.l).min(),
+            "volume_sats": velas_all_owned.iter().map(|(_, c)| c.vol_sats).sum::<u64>(),
+            "financeiro_agressor_micros": velas_all_owned.iter().map(|(_, c)| c.fin_buy + c.fin_sell).sum::<i128>() as i64,
+        }),
+        _ => Value::Null,
+    };
+    let fluxo_op_json = json!({
+        "tipo": fop.tipo.nome(), "acumulo": fop.acumulo.nome(),
+        "acumulo_efetivo": fop.acumulo.efetivo(st.periodo_ui).nome(),
+        "media_tipo": fop.media.map(|m| m.0.nome()), "media_n": fop.media.map(|m| m.1),
+        "fuso_ms": fuso_ms,
+    });
+    let mut idx_f = corte;
     let velas: Vec<Value> = velas_all.iter().map(|(b, c)| {
+        let i = idx_f;
+        idx_f += 1;
+        let mut fx = json!({"c": f_c[i], "v": f_v[i], "acum": f_acc[i] as f64});
+        if let Some((mc, mv, ms)) = &f_med {
+            fx["mc"] = json!(mc[i]); fx["mv"] = json!(mv[i]); fx["ms"] = json!(ms[i]);
+        }
             let parcial = agora_ms.map_or(true, |a| (b + 1) * st.periodo_ui > a);
+            acum += c.liq;
             json!({
                 "ini_ms": b * st.periodo_ui,
                 "o": formatar_preco(c.o).trim().to_string(),
@@ -1046,7 +1137,14 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
                 "vol_sell_sats": c.vol_sell_sats,
                 "liq_btc": btc_signed(c.liq),
                 "liq_sats": c.liq,
+                "saldo_acum_sats": acum,
                 "n": c.n,
+                // r57: negócios e financeiro por lado (Força de Agressão,
+                // saldo por tipo de volume). Financeiro em micros.
+                "n_buy": c.n_buy, "n_sell": c.n_sell,
+                "fin_buy_micros": c.fin_buy as i64,
+                "fin_sell_micros": c.fin_sell as i64,
+                "fluxo": fx,
                 "parcial": parcial,
             })
         }).collect();
@@ -1080,20 +1178,54 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     // Série do VWAP para o gráfico: reduzida a ~400 pontos para o estado
     // (o headless `verificar` emite a série completa).
     let serie_all = &st.metricas.vwap_serie;
-    let serie: Vec<[i64; 2]> = if serie_all.len() <= 400 {
-        serie_all.iter().map(|&(t, v)| [t, v]).collect()
-    } else {
-        let step = (serie_all.len() / 400).max(1);
-        let mut out: Vec<[i64; 2]> = (0..serie_all.len()).step_by(step)
-            .map(|i| [serie_all[i].0, serie_all[i].1]).collect();
-        if let Some(last) = serie_all.last() {
-            out.push([last.0, last.1]);
+    let reduzir = |all: &[(i64, i64)]| -> Vec<[i64; 2]> {
+        if all.len() <= 400 {
+            all.iter().map(|&(t, v)| [t, v]).collect()
+        } else {
+            let step = (all.len() / 400).max(1);
+            let mut out: Vec<[i64; 2]> = (0..all.len()).step_by(step)
+                .map(|i| [all[i].0, all[i].1]).collect();
+            if let Some(last) = all.last() {
+                out.push([last.0, last.1]);
+            }
+            out
         }
-        out
     };
+    let serie = reduzir(serie_all);
+    // r31: desvio nos mesmos instantes da série (bandas da VWAP na tela)
+    let desvio_serie = reduzir(&st.metricas.vwap_desvio_serie);
     let saldo_compra = ultimo_neg.map(|n| n.saldo_compra_sats).unwrap_or(0);
     let saldo_venda = ultimo_neg.map(|n| n.saldo_venda_sats).unwrap_or(0);
-    json!({
+    // r24: marcas das rajadas resolvidas na mesma janela das velas, pela
+    // hora de recepção (o eixo do gráfico). Só o que já resolveu: nada do
+    // futuro entra.
+    let marcas_agressao = match (velas_all.first(), velas_all.last()) {
+        (Some(a), Some(b)) => st.metricas.agressao.marcas_json(
+            a.0 * st.periodo_ui, b.0 * st.periodo_ui + st.periodo_ui - 1, MARCAS_EXIBIDAS),
+        _ => json!([]),
+    };
+    // r27: mapa de calor na mesma janela e faixa de preço das velas; só
+    // quando ligado na tela (a grade pesa no estado).
+    let mapa_calor = match (st.calor_on, velas_all.first(), velas_all.last()) {
+        (true, Some(a), Some(b)) => {
+            let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+            for (_, v) in velas_all.iter() {
+                lo = lo.min(v.l);
+                hi = hi.max(v.h);
+            }
+            for &(_, w) in serie_all.iter() {
+                lo = lo.min(w);
+                hi = hi.max(w);
+            }
+            let pad = ((hi - lo) / 12).max(st.metricas.calor.banda());
+            st.metricas.calor.mapa_json(
+                a.0 * st.periodo_ui, b.0 * st.periodo_ui + st.periodo_ui,
+                lo - pad, hi + pad, CALOR_LINHAS, CALOR_COLUNAS, st.instante_ms)
+        }
+        (true, _, _) => json!({ "celulas": [] }),
+        _ => Value::Null,
+    };
+    let mut out = json!({
         "bloqueado": !st.bloqueios.is_empty(),
         "motivos": st.bloqueios,
         "ao_vivo": ao_vivo,
@@ -1170,6 +1302,8 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
         // r15: ordens em repouso por vela (mesmo recorte/janela do footprint)
         "repouso": repouso_json(&st.metricas, 12, st.periodo_ui,
                                 st.instante_ms, recorte),
+        // r21: leitura de agressão (só leitura; não é previsão)
+        "agressao": st.metricas.agressao.json(20),
         "metricas": {
             // período EXIBIDO (o acumulador de 1 s não é o período da grade)
             "periodo_ms": st.periodo_ui,
@@ -1178,10 +1312,53 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
             "vwap": vwap_micros.map(|x| formatar_preco(i64::try_from(x).unwrap_or(0)).trim().to_string()),
             "n_contados": st.metricas.n_contados,
             "velas": velas,
+            // r57: opções em uso da Força de Agressão / saldo acumulado
+            "fluxo_op": fluxo_op_json,
+            "resumo_sessao": resumo_sessao,
             "vwap_serie": serie,
             "volume_preco": vol_preco,
+            "marcas_agressao": marcas_agressao,
         },
-    })
+    });
+    // r27: mapa de calor do livro, junto das velas (null quando desligado)
+    out["metricas"]["vwap_desvio_serie"] = json!(desvio_serie);
+    // r32: linha do tempo do replay (início e fim da gravação; null ao vivo)
+    out["ordens_sim"] = st.ordens.json();
+    out["agente"] = st.agente.json(&st.ordens, st.instante_ms);
+    out["range"] = range_json;
+    out["fita_filtro"] = json!({
+        "qtd_min_sats": st.fita_filtro.qtd_min_sats,
+        "lado": st.fita_filtro.lado,
+        "realce_sats": st.fita_filtro.realce_sats,
+        "regra": st.fita_filtro.regra.nome(),
+        "janela_ms": st.fita_filtro.janela_ms,
+        "ativo": st.fita_filtro.ativo(),
+        "varridos": fita_varridos,
+        "limite_busca": fita_limite,
+    });
+    out["ativo"] = json!({
+        "simbolo": st.ativo.simbolo,
+        "base": st.ativo.base,
+        "cotacao": st.ativo.cotacao,
+        "tick_micros": st.ativo.tick_micros,
+        "casas_preco": st.ativo.casas_preco(),
+        "mercado": st.ativo.mercado,
+        "valor_ponto_micros": st.ativo.valor_ponto_micros,
+        "moeda_resultado": st.ativo.moeda_resultado,
+    });
+    out["linha_tempo"] = match (&st.sessao, st.vivo.is_none()) {
+        (Some(s), true) => json!({
+            "inicio_ms": inicio_sessao_ms(s), "fim_ms": s.max_hora_ms,
+            "linhas": s.fita.len(), "pos": st.pos,
+        }),
+        _ => Value::Null,
+    };
+    out["metricas"]["mapa_calor"] = mapa_calor;
+    // r25: Super DOM com fluxo (só leitura)
+    out["dom"] = dom_estado(st);
+    // r26: alertas de fluxo (só leitura; não é sinal de entrada)
+    out["alertas"] = st.metricas.alertas.json(50);
+    out
 }
 
 /// Processa a próxima linha da gravação (sequencial, sem olhar o futuro).
@@ -1222,6 +1399,16 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
             // r15: ordens em repouso na vela da atualização EFETIVAMENTE
             // aplicada (mesmo caminho no replay e no ao vivo)
             registrar_repouso(&mut st.metricas, &st.replay.livro, Some(r));
+            // r33: o simulador vê o mesmo livro aplicado que a tela
+            let (b, a) = st.replay.livro.profundidade(ORDENS_NIVEIS);
+            let valido = st.replay.livro.utilizavel();
+            st.ordens.livro(r, valido, &b, &a);
+        }
+    }
+    // r21: relógio da bolsa da leitura de agressão anda com o livro também
+    if matches!(tipo, "snapshot" | "depth") {
+        if let Some(e) = raw_e(v) {
+            st.metricas.agressao.relogio(e);
         }
     }
     if tipo == "trade" {
@@ -1230,7 +1417,20 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
         }
         st.negocios_vistos += 1;
         if let Some(nrow) = sessao.negocios.get(st.negocios_vistos - 1) {
-            st.metricas.registrar(nrow); // só negócios processados, uma vez
+            if st.preco_ref.is_none() && nrow.conta {
+                // r34 (ao vivo): o primeiro negócio dá a referência dos
+                // limiares; nenhum negócio foi lido antes dele
+                st.preco_ref = Some(nrow.preco_micros);
+                if !st.ativo.eh_btcusdt() {
+                    st.metricas.agressao = st.ativo.leitura("mesa", nrow.preco_micros);
+                }
+                st.ordens.trocar_ativo(&st.ativo, st.preco_ref);
+            }
+            st.metricas.registrar(nrow, Some(&st.replay.livro)); // só negócios processados, uma vez
+            if nrow.conta {
+                // r33: mesmo negócio, uma vez, para a fila do simulador
+                st.ordens.negocio(nrow.recep_ms, nrow.preco_micros, nrow.qtd_sats, nrow.agressor);
+            }
         }
     }
     st.ultimo_uid = v.get("t")
@@ -1324,7 +1524,95 @@ fn thread_feed(estado: Arc<Mutex<EstadoFeed>>) {
         }
         tick(&mut st, Instant::now());
         vivo_observar(&mut st);
+        agente_ciclo(&mut st, wall_ms());
     });
+}
+
+/// r61: queda dos dados para o agente: leitura ao vivo parada, sem eventos
+/// há 15 s, ou fim da gravação no replay.
+fn agente_queda(st: &EstadoFeed, parede: i64) -> Option<String> {
+    match st.vivo.as_ref() {
+        Some(v) if v.parado || matches!(v.ciclo.as_str(), "encerrado" | "falha" | "interrompido") =>
+            Some("leitura ao vivo parou".into()),
+        Some(_) => match st.last_evt_ms {
+            Some(e) if parede - e > 15_000 => Some("sem dados há mais de 15 s".into()),
+            _ => None,
+        },
+        None if st.terminou => Some("fim da gravação".into()),
+        None => None,
+    }
+}
+
+fn agente_contexto(st: &EstadoFeed, parede: i64) -> (String, Option<String>, bool) {
+    let livro_ok = st.replay.livro.utilizavel();
+    (st.ativo.simbolo.clone(), agente_queda(st, parede), livro_ok)
+}
+
+/// r61: lê a fila de pedidos do agente, decide e publica as respostas
+/// (no máximo a cada 200 ms do relógio de parede).
+fn agente_ciclo(st: &mut EstadoFeed, parede: i64) {
+    let pasta = st.sessao.as_ref().map(|s| std::path::PathBuf::from(&s.pasta));
+    if pasta.as_deref() != st.agente.pasta() {
+        st.agente.abrir_sessao(pasta.as_deref());
+        st.agente_ultimo_ms = 0;
+    }
+    if pasta.is_none() || (parede - st.agente_ultimo_ms).abs() < 200 {
+        return;
+    }
+    st.agente_ultimo_ms = parede;
+    let (simbolo, queda, livro_ok) = agente_contexto(st, parede);
+    let ctx = agente::Contexto { simbolo: &simbolo, instante_ms: st.instante_ms, parede_ms: parede, queda, livro_ok };
+    st.agente.ciclo(&mut st.ordens, &ctx);
+    let _ = st.agente.publicar(&st.ordens, &simbolo, st.instante_ms, parede);
+}
+
+fn agente_resp(st: &EstadoFeed, r: Result<Value, String>) -> Result<Value, String> {
+    r.map(|extra| json!({"ok": true, "resultado": extra, "agente": st.agente.json(&st.ordens, st.instante_ms),
+                          "ordens_sim": st.ordens.json()}))
+}
+
+/// r61: liga ou desliga o modo "sozinho com limites". Só existe na tela:
+/// o servidor MCP não tem caminho para este comando.
+fn cmd_agente_modo(st: &mut EstadoFeed, autonomo: bool, parede: i64) -> Result<Value, String> {
+    if autonomo {
+        let (simbolo, queda, livro_ok) = agente_contexto(st, parede);
+        let ctx = agente::Contexto { simbolo: &simbolo, instante_ms: st.instante_ms, parede_ms: parede, queda, livro_ok };
+        st.agente.ligar(&st.ordens, &ctx)?;
+    } else {
+        st.agente.desligar("desligado pelo operador");
+    }
+    Ok(json!({"autonomo": st.agente.autonomo}))
+}
+
+/// r61: parada geral: desliga o modo autônomo, cancela todas as ordens
+/// simuladas abertas e recusa as propostas do agente que esperavam.
+fn cmd_agente_parar(st: &mut EstadoFeed) -> Value {
+    st.agente.desligar("parada geral");
+    let canceladas = st.ordens.cancelar_todas();
+    let recusadas = st.ordens.recusar_do_agente();
+    json!({"canceladas": canceladas, "propostas_recusadas": recusadas})
+}
+
+#[tauri::command]
+fn mesa_agente_modo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, autonomo: bool) -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = cmd_agente_modo(&mut st, autonomo, wall_ms());
+    agente_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_agente_limites(estado: State<'_, Arc<Mutex<EstadoFeed>>>, limites: agente::LimitesAgente)
+    -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = st.agente.definir_limites(limites).map(|_| Value::Null);
+    agente_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_agente_parar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = Ok(cmd_agente_parar(&mut st));
+    agente_resp(&st, r)
 }
 
 /// Registro de observação DURANTE a captura pública: relógio de parede,
@@ -1412,8 +1700,9 @@ fn vivo_alimentar(st: &mut EstadoFeed, v: Value, linha: usize) {
         negocios: Vec::new(),
         meta: Value::Null,
         origem: "Binance Spot ao vivo (dados públicos; sem conta, sem sinal)".into(),
-        simbolo: "BTCUSDT".into(),
+        simbolo: st.ativo.simbolo.clone(),
         max_hora_ms: 0,
+        ativo: st.ativo.clone(),
     });
     if let Some(h) = hora_linha(&v) {
         if h > sessao.max_hora_ms {
@@ -1542,6 +1831,53 @@ fn vivo_tail(st: &mut EstadoFeed) {
 /// bytes novos, inválidas/truncamento sinalizados e alimentação da
 /// sessão. Separada para o dreno final do terminal usar a mesma rotina.
 fn vivo_ler_fita(st: &mut EstadoFeed) {
+    // r34: a captura de outro ativo grava `ativo.json` antes da fita; sem
+    // ele não se lê nada (o passo de preço decide o que é válido).
+    if st.vivo.as_ref().is_some_and(|v| v.ativo_pendente) {
+        let dir = st.vivo.as_ref().map(|v| v.dir.clone()).unwrap_or_default();
+        let arq = std::path::Path::new(&dir).join("ativo.json");
+        let Some(j) = std::fs::read_to_string(&arq).ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+            // a captura saiu sem gravar o ativo (símbolo inexistente,
+            // rede): motivo visível, nada exibido como atual
+            let saiu = st.vivo.as_mut()
+                .and_then(|v| v.child.as_mut())
+                .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))));
+            if saiu {
+                let msg = "a captura ao vivo terminou sem gravar o ativo \
+                           (símbolo inexistente ou sem rede); veja a saída do \
+                           capturador".to_string();
+                if !st.bloqueios.contains(&msg) {
+                    st.bloqueios.push(msg);
+                }
+                if let Some(v) = st.vivo.as_mut() {
+                    v.ciclo = "falha".into();
+                    v.ativo_pendente = false;
+                    v.parado = true;
+                }
+            }
+            return;
+        };
+        match Ativo::da_meta(&j) {
+            Ok(a) => {
+                st.ativo = a;
+                st.preco_ref = None;
+                aplicar_ativo(st);
+                let tick = st.ativo.tick_micros;
+                if let Some(v) = st.vivo.as_mut() {
+                    v.acc = AcumuladorNegocios::com_tick(tick);
+                    v.ativo_pendente = false;
+                }
+            }
+            Err(e) => {
+                let msg = format!("ativo da captura ao vivo: {e}");
+                if !st.bloqueios.contains(&msg) {
+                    st.bloqueios.push(msg);
+                }
+                return;
+            }
+        }
+    }
     // 2) bytes novos: cursor = EOF da leitura anterior; truncamento relê
     // do zero (segmento novo não se mistura com o anterior).
     let (dir, remn, linha0, byte0) = {
@@ -1694,25 +2030,52 @@ fn captura_completa(dir: &str) -> bool {
 /// Inicia a captura pública (processo filho, sem credencial) e passa a
 /// ler a fita gravada por ela. `--ao-vivo` é explícito: sem a flag, a
 /// mesa segue somente replay.
-fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64) -> Result<(), String> {
+fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64, simbolo: &str)
+    -> Result<(), String> {
     if st.vivo.is_some() {
         return Ok(());
     }
+    // r34: símbolo validado aqui também (vai como argumento do processo)
+    let simbolo = simbolo_valido(simbolo)?;
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent().and_then(|p| p.parent()).map(|p| p.to_path_buf())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
+    // r35: WIN/WDO vêm do MT5 local pelo gravador da B3 (agressor oficial
+    // pelas flags do tick); o resto, da Binance pública
+    let b3 = wt_core::fita_b3::ativo_b3_conhecido(&simbolo).is_some();
     let pasta: String = match pasta {
         Some(p) => p.to_string(),
-        None => raiz.join("data").join("binance")
+        None => raiz.join("data").join(if b3 { "b3" } else { "binance" })
             .join(format!("ao-vivo-{}", wall_ms()))
             .to_string_lossy().into_owned(),
     };
-    let script = raiz.join("scripts").join("binance_livro_capture.py");
-    let child = match std::process::Command::new("python")
-        .arg(script)
-        .arg("--outdir").arg(&pasta)
-        .arg("--seconds").arg(format!("{duracao_s}"))
-        .spawn()
+    let comando = if b3 {
+        let exe = std::env::current_exe().ok()
+            .and_then(|e| e.parent().map(|d| d.join(format!("wt_gravar_b3{}",
+                                                            std::env::consts::EXE_SUFFIX))))
+            .filter(|p| p.exists());
+        let Some(exe) = exe else {
+            let msg = "gravador da B3 não encontrado ao lado da mesa; compile com \
+                       cargo build -p wt-core --bin wt_gravar_b3".to_string();
+            st.bloqueios.push(msg.clone());
+            return Err(msg);
+        };
+        let mut c = std::process::Command::new(exe);
+        c.arg("--simbolo").arg(&simbolo)
+            .arg("--saida").arg(&pasta)
+            .arg("--segundos").arg(format!("{}", duracao_s.max(1.0) as u64));
+        c
+    } else {
+        let script = raiz.join("scripts").join("binance_livro_capture.py");
+        let mut c = std::process::Command::new("python");
+        c.arg(script)
+            .arg("--outdir").arg(&pasta)
+            .arg("--seconds").arg(format!("{duracao_s}"))
+            .arg("--simbolo").arg(&simbolo);
+        c
+    };
+    let mut comando = comando;
+    let child = match comando.spawn()
     {
         Ok(c) => c,
         Err(e) => {
@@ -1724,8 +2087,21 @@ fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64) -> Res
         }
     };
     st.velocidade_pct = 100; // ao vivo: tempo real (1×)
-    st.vivo = Some(vivo_novo(pasta.clone(), Some(child)));
+    let mut v = vivo_novo(pasta.clone(), Some(child));
+    // r34: a fita só é lida depois do `ativo.json` da captura
+    v.ativo_pendente = true;
+    st.vivo = Some(v);
     Ok(())
+}
+
+/// r34: símbolo de mercado à vista da Binance: letras e números, até 20,
+/// em maiúsculas (ex.: BTCUSDT, ETHUSDT, SOLUSDT).
+fn simbolo_valido(s: &str) -> Result<String, String> {
+    let s = s.trim().to_ascii_uppercase();
+    if s.is_empty() || s.len() > 20 || !s.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(format!("símbolo inválido: {s:?} (use letras e números, ex.: ETHUSDT)"));
+    }
+    Ok(s)
 }
 
 /// Sessão viva zero: bloqueios, acúmulo e ciclo não atravessam a troca.
@@ -1750,6 +2126,7 @@ fn vivo_novo(dir: String, child: Option<std::process::Child>) -> VivoEstado {
         obs_pos: 0,
         obs_ms: 0,
         obs_ciclo: String::new(),
+        ativo_pendente: false,
     }
 }
 
@@ -1762,8 +2139,11 @@ fn limpar_estado(st: &mut EstadoFeed) {
     // sessão nova: identidade avança (a UI reinicia recorte/seleção)
     st.carga_seq += 1;
     st.sessao = None;
+    st.dom_centro.soltar();
     st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
+    let regras = st.metricas.alertas.regras(); // regras valem entre sessões
     st.metricas = Metricas::novo(1000);
+    st.metricas.alertas.definir_regras(regras);
     st.pos = 0;
     st.negocios_vistos = 0;
     st.tempo_replay_ms = 0;
@@ -1779,6 +2159,31 @@ fn limpar_estado(st: &mut EstadoFeed) {
     st.ultimo_uid = None;
     // sessão nova: bloqueios antigos não atravessam a troca
     st.bloqueios = Vec::new();
+    // r33: ordens simuladas não atravessam sessão nem volta no tempo
+    aplicar_ativo(st);
+}
+
+/// r34: livro, leitura de agressão, mapa de calor e ordens simuladas com o
+/// ativo da sessão (`st.ativo`, `st.preco_ref`). Chamar com a sessão vazia
+/// (início, volta no tempo, troca de sessão).
+fn aplicar_ativo(st: &mut EstadoFeed) {
+    let a = st.ativo.clone();
+    // quantidades do filtro são da base do ativo anterior: voltam ao padrão
+    if st.fita_filtro.qtd_min_sats > 0 || st.fita_filtro.realce_sats > 0 {
+        st.fita_filtro = FiltroFita { lado: st.fita_filtro.lado.clone(), ..FiltroFita::default() };
+    }
+    st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA).com_ativo(a.clone());
+    st.metricas.agressao = a.leitura("mesa", st.preco_ref.unwrap_or(0));
+    st.metricas.calor = calor::HistoricoCalor::com_tick(a.tick_micros);
+    st.ordens.trocar_ativo(&a, st.preco_ref);
+    // r61: ordens recomeçaram: o modo autônomo desliga
+    st.agente.ordens_zeradas();
+    st.agente.ativo_da_sessao(&a.simbolo, st.ordens.limites.max_ordem_sats);
+    // r47: o tamanho em passos fica; as velas recomeçam no passo do ativo
+    let mut r = st.range.borrow_mut();
+    if let Some(passos) = r.as_ref().map(|x| x.passos) {
+        *r = wt_core::grafico_range::VelasRange::novo(passos, a.tick_micros).ok();
+    }
 }
 
 /// Zera a sessão viva mantendo o leitor (truncamento): a fita é relida do
@@ -1787,8 +2192,12 @@ fn reiniciar_sessao_viva(st: &mut EstadoFeed) {
     // reinício por truncamento: sessão NOVA, identidade avança
     st.carga_seq += 1;
     st.sessao = None;
+    st.dom_centro.soltar();
     st.replay = ReplaySessao::novo(usize::MAX, PROFUNDIDADE_MESA);
+    let regras = st.metricas.alertas.regras(); // regras valem entre sessões
     st.metricas = Metricas::novo(1000);
+    st.metricas.alertas.definir_regras(regras);
+    st.preco_ref = None; // a referência volta com o primeiro negócio relido
     st.pos = 0;
     st.negocios_vistos = 0;
     st.tempo_replay_ms = 0;
@@ -1799,8 +2208,10 @@ fn reiniciar_sessao_viva(st: &mut EstadoFeed) {
     st.last_neg_ms = None;
     st.last_evt_ms = None;
     st.ultimo_uid = None;
+    aplicar_ativo(st);
+    let tick = st.ativo.tick_micros;
     if let Some(v) = st.vivo.as_mut() {
-        v.acc = AcumuladorNegocios::novo();
+        v.acc = AcumuladorNegocios::com_tick(tick);
         v.obs_pos = 0;
         v.obs_ms = 0;
     }
@@ -1813,15 +2224,20 @@ fn carregar_no_estado(st: &mut EstadoFeed, pasta: &str) -> Result<(), String> {
     let (sessao, bloqueios) = match carregar_sessao(pasta) {
         Ok(x) => x,
         Err(e) => {
+            st.ativo = Ativo::btcusdt();
+            st.preco_ref = None;
             limpar_estado(st);
             st.bloqueios = vec![format!("falha na troca de sessão: {e}")];
             return Ok(());
         }
     };
+    st.ativo = sessao.ativo.clone();
+    st.preco_ref = sessao.negocios.iter().find(|n| n.conta).map(|n| n.preco_micros);
     limpar_estado(st);
     st.bloqueios = bloqueios;
     if st.bloqueios.is_empty() {
         st.sessao = Some(sessao);
+        st.dom_centro.soltar();
         st.pausado = false;
     }
     // bloqueada: sessao continua None (limpar_estado) -> nada de cotação.
@@ -1851,11 +2267,18 @@ fn mesa_carregar(estado: State<'_, Arc<Mutex<EstadoFeed>>>, pasta: String) -> Re
     Ok(estado_json(&st))
 }
 
+/// Períodos aceitos para candles, volume/saldo e footprint (ms).
+macro_rules! PERIODOS_MS {
+    () => {
+        1000 | 5000 | 15000 | 60000 | 300000
+    };
+}
+
 fn validar_periodo(periodo: i64) -> Result<i64, String> {
-    if matches!(periodo, 1000 | 5000 | 15000 | 60000) {
+    if matches!(periodo, PERIODOS_MS!()) {
         Ok(periodo)
     } else {
-        Err(format!("período inválido: {periodo} (1 s, 5 s, 15 s ou 1 min)"))
+        Err(format!("período inválido: {periodo} (1 s, 5 s, 15 s, 1 min ou 5 min)"))
     }
 }
 
@@ -1872,6 +2295,308 @@ fn set_periodo_ui(st: &mut EstadoFeed, periodo: i64) -> Result<(), String> {
 fn mesa_set_periodo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, periodo: i64) -> Result<Value, String> {
     let mut st = estado.lock().unwrap();
     set_periodo_ui(&mut st, periodo)?;
+    Ok(estado_json(&st))
+}
+
+/// Super DOM no instante exibido: livro atual, repouso guardado há
+/// `dom::DELTA_MS` (último estado com recepção até lá) e negócios/marcas
+/// já processados.
+fn dom_estado(st: &EstadoFeed) -> Value {
+    let negocios: &[LinhaNegocio] = match &st.sessao {
+        Some(s) => &s.negocios[..st.negocios_vistos.min(s.negocios.len())],
+        None => &[],
+    };
+    let antes = st.instante_ms.and_then(|agora| {
+        let alvo = agora - dom::DELTA_MS;
+        st.metricas
+            .repouso
+            .range(..=alvo.div_euclid(1000))
+            .rev()
+            .find(|(_, r)| r.as_of_ms.is_some_and(|h| h <= alvo))
+            .map(|(_, r)| dom::RepousoAntes { por_preco: &r.por_preco, as_of_ms: r.as_of_ms })
+    });
+    let marcas = match st.instante_ms {
+        Some(a) => st.metricas.agressao.marcas_json(a - dom::JANELA_MS, a, 2_000),
+        None => json!([]),
+    };
+    let vwap = if st.metricas.vwap_den > 0 {
+        i64::try_from(st.metricas.vwap_num / st.metricas.vwap_den).ok()
+    } else {
+        None
+    };
+    let natural = dom::centro_natural(&st.replay.livro, negocios);
+    let centro = st.dom_centro.escolher(natural, st.instante_ms);
+    let mut v = dom::dom_json(&dom::EntradaDom {
+        livro: &st.replay.livro,
+        negocios,
+        agora_ms: st.instante_ms,
+        repouso_antes: antes,
+        marcas: &marcas,
+        vwap_micros: vwap,
+        passo_ticks: st.dom_passo,
+        tick: st.ativo.tick_micros,
+        centro_micros: centro,
+    });
+    // r60: o preço atual pode ter saído da escada parada
+    let fora = match (natural, v["topo_micros"].as_i64(), v["fundo_micros"].as_i64(), v["passo_micros"].as_i64()) {
+        (Some(n), Some(t), Some(f), Some(w)) => {
+            if n >= t + w { "acima" } else if n < f { "abaixo" } else { "dentro" }
+        }
+        _ => "dentro",
+    };
+    v["centralizar"] = json!({
+        "modo": st.dom_centro.modo.nome(),
+        "segundos": st.dom_centro.modo.segundos(),
+        "natural_micros": natural,
+        "preco_atual": fora,
+    });
+    v
+}
+
+#[tauri::command]
+fn mesa_set_alertas(estado: State<'_, Arc<Mutex<EstadoFeed>>>, regras: RegrasAlerta) -> Result<Value, String> {
+    if !(0..=600_000).contains(&regras.intervalo_ms) {
+        return Err(format!("intervalo inválido: {} ms (0 a 600000)", regras.intervalo_ms));
+    }
+    let mut st = estado.lock().unwrap();
+    st.metricas.alertas.definir_regras(regras);
+    Ok(estado_json(&st))
+}
+
+/// r28: estratégia de fluxo testada na gravação carregada, pelo mesmo
+/// caminho governado do backtest (corretora simulada; nada sai da máquina).
+/// Só numa gravação fechada: no ao vivo a fita ainda não terminou.
+fn backtest_sessao(st: &EstadoFeed) -> Result<(Vec<Value>, Value), String> {
+    if st.vivo.is_some() {
+        return Err("o backtest roda numa gravação carregada; no ao vivo, carregue a gravação depois do fim da captura".into());
+    }
+    let s = st.sessao.as_ref().ok_or("sem sessão carregada")?;
+    Ok((s.fita.clone(), s.meta.clone()))
+}
+
+#[tauri::command]
+fn mesa_backtest(estado: State<'_, Arc<Mutex<EstadoFeed>>>, params: ParamsBacktest) -> Value {
+    let dados = backtest_sessao(&estado.lock().unwrap());
+    let r = dados.and_then(|(fita, meta)| {
+        // em outra thread: o backtest monta o próprio executor e não pode
+        // segurar a trava da mesa nem a thread da tela
+        std::thread::spawn(move || backtest_fita(&fita, &meta, None, &params))
+            .join()
+            .unwrap_or_else(|_| Err("backtest interrompido".into()))
+    });
+    match r {
+        Ok(v) => v,
+        Err(e) => json!({ "estado": "erro", "erro": e }),
+    }
+}
+
+#[tauri::command]
+fn mesa_set_calor(estado: State<'_, Arc<Mutex<EstadoFeed>>>, ligado: bool) -> Value {
+    let mut st = estado.lock().unwrap();
+    st.calor_on = ligado;
+    estado_json(&st)
+}
+
+fn set_fita_filtro(st: &mut EstadoFeed, qtd_min_sats: u64, lado: &str, realce_sats: u64) -> Result<(), String> {
+    set_fita_filtro_r59(st, qtd_min_sats, lado, realce_sats, "maior_igual", 0)
+}
+
+fn set_fita_filtro_r59(st: &mut EstadoFeed, qtd_min_sats: u64, lado: &str, realce_sats: u64,
+                       regra: &str, janela_ms: i64) -> Result<(), String> {
+    if !matches!(lado, "todos" | "buy" | "sell" | "unknown") {
+        return Err(format!("lado inválido: {lado}"));
+    }
+    let regra = wt_core::fita_abas::RegraLote::de(regra).ok_or_else(|| format!("regra de lote inválida: {regra}"))?;
+    if !(0..=86_400_000).contains(&janela_ms) {
+        return Err("período inválido".into());
+    }
+    st.fita_filtro = FiltroFita { qtd_min_sats, lado: lado.to_string(), realce_sats, regra, janela_ms };
+    Ok(())
+}
+
+/// r59: uma aba da fita (Ordem Original, Compradores, Vendedores, Saldo,
+/// Evolução) com o que a mesa já processou. Só leitura.
+fn fita_abas_json(st: &EstadoFeed, aba: &str, filtro: &Value, max: usize, passo_ms: i64) -> Result<Value, String> {
+    let sessao = st.sessao.as_ref().ok_or("nenhuma sessão aberta")?;
+    let f = wt_core::fita_abas::FiltroAbas::de_json(filtro)?;
+    let negs = &sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())];
+    let faixas = wt_core::fita_abas::Faixas::padrao(&st.ativo.mercado, &st.ativo.cotacao);
+    let agora = st.instante_ms.or_else(|| negs.last().map(|n| n.recep_ms)).unwrap_or(0);
+    wt_core::fita_abas::aba_json(negs, aba, &f, agora, &faixas, max, passo_ms)
+}
+
+#[tauri::command]
+fn mesa_fita_abas(estado: State<'_, Arc<Mutex<EstadoFeed>>>, aba: String, filtro: Value,
+                  max: Option<usize>, passo: Option<i64>) -> Result<Value, String> {
+    let st = estado.lock().unwrap();
+    fita_abas_json(&st, &aba, &filtro, max.unwrap_or(300), passo.unwrap_or(60_000))
+}
+
+/// r47: liga (passos > 0) ou desliga (0) os candles de range.
+fn set_range(st: &mut EstadoFeed, passos: i64) -> Result<(), String> {
+    let novo = if passos == 0 {
+        None
+    } else {
+        Some(wt_core::grafico_range::VelasRange::novo(passos, st.ativo.tick_micros)?)
+    };
+    *st.range.borrow_mut() = novo;
+    Ok(())
+}
+
+/// r57: tamanho máximo do retrato da tela para o agente.
+const TELA_AGENTE_MAX: usize = 512 * 1024;
+
+/// r57: grava `<sessão>/agente-mesa.json` com o que está na tela do
+/// operador (desenhos, níveis, pivot, coloração, alertas de preço, opções do
+/// fluxo), para o servidor MCP ler com `desk.snapshot`. Só a mesa grava; o
+/// agente só lê. Troca atômica (arquivo temporário e rename).
+fn publicar_tela(st: &EstadoFeed, dados: &Value) -> Result<std::path::PathBuf, String> {
+    let sessao = st.sessao.as_ref().ok_or("nenhuma sessão carregada")?;
+    if !dados.is_object() {
+        return Err("retrato da tela inválido".into());
+    }
+    let mut v = dados.clone();
+    v["escrito_por"] = json!("wt-mesa: tela do operador (só leitura para o agente)");
+    v["sessao_simbolo"] = json!(sessao.simbolo);
+    v["gravado_em_ms"] = json!(wall_ms());
+    let texto = v.to_string();
+    if texto.len() > TELA_AGENTE_MAX {
+        return Err(format!("retrato da tela passa de {} KB", TELA_AGENTE_MAX / 1024));
+    }
+    let pasta = std::path::Path::new(&sessao.pasta);
+    let tmp = pasta.join("agente-mesa.json.tmp");
+    let dest = pasta.join("agente-mesa.json");
+    std::fs::write(&tmp, texto).map_err(|e| format!("não gravou o retrato: {e}"))?;
+    std::fs::rename(&tmp, &dest).map_err(|e| format!("não gravou o retrato: {e}"))?;
+    Ok(dest)
+}
+
+#[tauri::command]
+fn mesa_publicar_tela(estado: State<'_, Arc<Mutex<EstadoFeed>>>, dados: Value) -> Result<(), String> {
+    let st = estado.lock().unwrap();
+    publicar_tela(&st, &dados).map(|_| ())
+}
+
+/// r58: cotações públicas de 24 h da Binance para o monitor (sem conta).
+#[tauri::command]
+async fn mesa_cotacoes(simbolos: Vec<String>) -> Result<Value, String> {
+    let (c, avisos) = wt_core::cotacoes::buscar_binance(wt_core::cotacoes::BINANCE_API, &simbolos).await?;
+    Ok(wt_core::cotacoes::resposta_json(&c, &avisos))
+}
+
+#[tauri::command]
+fn mesa_set_fluxo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, tipo: String, acumulo: String,
+                  media: String, periodos: i64) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    st.fluxo_op = fluxo_opcoes(&tipo, &acumulo, &media, periodos)?;
+    Ok(estado_json(&st))
+}
+
+#[tauri::command]
+fn mesa_set_range(estado: State<'_, Arc<Mutex<EstadoFeed>>>, passos: i64) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    set_range(&mut st, passos)?;
+    Ok(estado_json(&st))
+}
+
+/// r49: arquivos CSV do que a mesa já processou (negócios, velas do
+/// período na tela e volume por preço). Só leitura do estado.
+fn exportar_csv(st: &EstadoFeed, agora_ms: i64) -> Result<Value, String> {
+    let sessao = st.sessao.as_ref().ok_or("nenhuma sessão carregada")?;
+    let negs = &sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())];
+    if negs.is_empty() {
+        return Err("nada processado ainda para exportar".into());
+    }
+    let hora = |ms: i64| utc_hms_millis(ms);
+    let periodo = st.periodo_ui;
+    let velas: Vec<exportar::VelaCsv> = st.metricas.candles_periodo(periodo).into_iter()
+        .map(|(b, c)| exportar::VelaCsv {
+            ini_ms: b * periodo, o: c.o, h: c.h, l: c.l, c: c.c, vol_sats: c.vol_sats,
+            compra_sats: c.vol_buy_sats, venda_sats: c.vol_sell_sats, n: c.n,
+        })
+        .collect();
+    let vp: std::collections::BTreeMap<i64, (u64, u64, u64)> = st.metricas.vol_preco.iter()
+        .map(|(k, v)| (k * 10_000, *v))
+        .collect();
+    let arquivos = [
+        ("negocios.csv", exportar::csv_negocios(negs, &hora)),
+        ("velas.csv", exportar::csv_velas(&velas, periodo, &hora)),
+        ("volume_preco.csv", exportar::csv_volume_preco(&vp)),
+    ];
+    let carimbo = exportar::nome_pasta(agora_ms, &hora);
+    let destino = exportar::gravar(std::path::Path::new(&sessao.pasta), &carimbo, &arquivos)?;
+    Ok(json!({
+        "pasta": destino.display().to_string(),
+        "arquivos": arquivos.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        "negocios": negs.len(),
+        "velas": velas.len(),
+        "periodo_ms": periodo,
+        "niveis_preco": vp.len(),
+        "ate_utc": negs.last().map(|n| utc_hms_millis(n.recep_ms)),
+    }))
+}
+
+#[tauri::command]
+fn mesa_exportar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Result<Value, String> {
+    let st = estado.lock().unwrap();
+    exportar_csv(&st, wall_ms())
+}
+
+#[derive(serde::Deserialize)]
+struct ArgsFiltroFita {
+    qtd_min_sats: u64,
+    lado: String,
+    realce_sats: u64,
+    #[serde(default)]
+    regra: Option<String>,
+    #[serde(default)]
+    janela_ms: Option<i64>,
+}
+
+#[tauri::command]
+fn mesa_set_fita_filtro(
+    estado: State<'_, Arc<Mutex<EstadoFeed>>>,
+    filtro: ArgsFiltroFita,
+) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    set_fita_filtro_r59(&mut st, filtro.qtd_min_sats, &filtro.lado, filtro.realce_sats,
+                        filtro.regra.as_deref().unwrap_or("maior_igual"), filtro.janela_ms.unwrap_or(0))?;
+    Ok(estado_json(&st))
+}
+
+/// r60: modo de centralização do Super DOM e ações de centralizar/rolar.
+fn set_dom_centro(st: &mut EstadoFeed, modo: Option<&str>, segundos: Option<i64>, acao: Option<&str>, linhas: i64) -> Result<(), String> {
+    if let Some(m) = modo {
+        st.dom_centro.definir(dom::ModoCentro::de(m, segundos.unwrap_or(5))?);
+    }
+    match acao {
+        None => Ok(()),
+        Some("centralizar") => {
+            st.dom_centro.soltar();
+            Ok(())
+        }
+        Some("rolar") => st.dom_centro.rolar(linhas, st.dom_passo * st.ativo.tick_micros.max(1)),
+        Some(a) => Err(format!("ação inválida: {a} (centralizar ou rolar)")),
+    }
+}
+
+#[tauri::command]
+fn mesa_dom_centro(
+    estado: State<'_, Arc<Mutex<EstadoFeed>>>,
+    modo: Option<String>,
+    segundos: Option<i64>,
+    acao: Option<String>,
+    linhas: Option<i64>,
+) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    set_dom_centro(&mut st, modo.as_deref(), segundos, acao.as_deref(), linhas.unwrap_or(0))?;
+    Ok(estado_json(&st))
+}
+
+#[tauri::command]
+fn mesa_set_dom_passo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, passo: i64) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    st.dom_passo = dom::validar_passo(passo)?;
     Ok(estado_json(&st))
 }
 
@@ -1918,6 +2643,118 @@ fn cmd_passo(st: &mut EstadoFeed) -> Result<(), String> {
     Ok(())
 }
 
+/// Primeiro horário de recepção da fita (início da linha do tempo do replay).
+fn inicio_sessao_ms(s: &SessaoCarregada) -> Option<i64> {
+    s.fita.iter().find_map(hora_linha)
+}
+
+/// r32: replay — ir para um instante da sessão gravada (hora local de
+/// recepção). Para trás, refaz a sessão do começo com as mesmas regras; para
+/// frente, processa as linhas até o alvo de uma vez. Nos dois casos só entra
+/// o que tem hora até o alvo (nada do futuro) e a mesa fica pausada ali.
+/// Período, agrupamento do DOM, mapa de calor, velocidade e regras de alerta
+/// ficam como estavam.
+fn cmd_ir_para(st: &mut EstadoFeed, alvo_ms: i64) -> Result<i64, String> {
+    if st.vivo.is_some() {
+        return Err("ir para um instante só no replay (pare a leitura ao vivo)".into());
+    }
+    let Some(sessao) = st.sessao.as_ref() else {
+        return Err("nenhuma sessão carregada".into());
+    };
+    let ini = inicio_sessao_ms(sessao).ok_or("sessão sem horário de recepção")?;
+    let alvo = alvo_ms.clamp(ini, sessao.max_hora_ms.max(ini));
+    let voltar = st.instante_ms.is_some_and(|a| alvo < a);
+    if voltar {
+        let sessao = st.sessao.take();
+        limpar_estado(st);
+        st.sessao = sessao;
+        st.dom_centro.soltar();
+    }
+    st.parar_em = None;
+    loop {
+        let Some(s) = st.sessao.as_ref() else { break };
+        if st.pos >= s.fita.len() {
+            break;
+        }
+        if hora_linha(&s.fita[st.pos]).is_some_and(|h| h > alvo) {
+            break;
+        }
+        processar_proxima(st);
+    }
+    // relógio virtual no alvo: retomar segue dali, no ritmo escolhido
+    if let Some(b) = st.base_evento_ms {
+        st.tempo_replay_ms = alvo - b;
+    }
+    st.pausado = true;
+    st.passo_pendente = false;
+    st.ultimo_tick = Instant::now();
+    Ok(alvo)
+}
+
+// ---- r33: ordens simuladas (proposta no DOM, aprovação na tela) ----
+
+fn ordens_resp(st: &EstadoFeed, r: Result<Value, String>) -> Result<Value, String> {
+    r.map(|extra| json!({"ok": true, "resultado": extra, "ordens_sim": st.ordens.json()}))
+}
+
+#[tauri::command]
+fn mesa_ordem_propor(estado: State<'_, Arc<Mutex<EstadoFeed>>>, pedido: ordens::Pedido)
+    -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    if st.sessao.is_none() {
+        return Err("carregue uma sessão (replay ou ao vivo) antes de propor".into());
+    }
+    let r = st.ordens.propor(&pedido).map(|id| json!({"proposta": id}));
+    ordens_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_ordem_aprovar(estado: State<'_, Arc<Mutex<EstadoFeed>>>, id: u64) -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = st.ordens.aprovar(id).map(|o| json!({"ordem": o}));
+    ordens_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_ordem_recusar(estado: State<'_, Arc<Mutex<EstadoFeed>>>, id: u64) -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = st.ordens.recusar(id).map(|_| Value::Null);
+    ordens_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_ordem_cancelar(estado: State<'_, Arc<Mutex<EstadoFeed>>>, ordem: Option<String>)
+    -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = match ordem {
+        Some(o) => st.ordens.cancelar(&o).map(|_| json!({"canceladas": 1})),
+        None => Ok(json!({"canceladas": st.ordens.cancelar_todas()})),
+    };
+    ordens_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_ordem_zerar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = st.ordens.propor_zerar().map(|id| json!({"proposta": id}));
+    ordens_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_ordem_limites(estado: State<'_, Arc<Mutex<EstadoFeed>>>, limites: ordens::Limites)
+    -> Result<Value, String> {
+    let mut st = estado.lock().map_err(|e| e.to_string())?;
+    let r = st.ordens.definir_limites(limites).map(|_| Value::Null);
+    ordens_resp(&st, r)
+}
+
+#[tauri::command]
+fn mesa_ir_para(estado: State<'_, Arc<Mutex<EstadoFeed>>>, alvo: i64) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    cmd_ir_para(&mut st, alvo)?;
+    Ok(estado_json(&st))
+}
+
 fn cmd_velocidade(st: &mut EstadoFeed, pct: i64) {
     st.velocidade_pct = pct.clamp(1, 10_000);
 }
@@ -1947,6 +2784,145 @@ fn mesa_passo(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
         Err(motivo) => json!({ "ok": false, "motivo": motivo }),
     }
 }
+
+// ---- r55: janelas soltas (outro monitor). Cada uma é uma janela do
+// sistema com a mesma página, que lê o mesmo estado da mesa. A tela
+// principal diz quais devem existir; o resto é fechado. Só arrumação.
+#[derive(serde::Deserialize)]
+struct SoltaPedido {
+    label: String,
+    titulo: String,
+    abas: Vec<String>,
+    ativa: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+struct SoltaGeo {
+    label: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+fn rotulo_solta_ok(l: &str) -> bool {
+    l.len() > 6 && l.len() <= 46 && l.starts_with("solta-")
+        && l[6..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn painel_ok(p: &str) -> bool {
+    !p.is_empty() && p.len() <= 16 && p.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// Confere o pedido de uma janela solta. Devolve (abas, ativa, título,
+/// x, y, w, h) já limpos; None se o pedido não serve.
+fn limpar_solta(p: &SoltaPedido) -> Option<(Vec<String>, String, String, f64, f64, f64, f64)> {
+    if !rotulo_solta_ok(&p.label) || p.abas.is_empty() || p.abas.len() > 16 {
+        return None;
+    }
+    if !p.abas.iter().all(|a| painel_ok(a)) {
+        return None;
+    }
+    let ativa = if p.abas.contains(&p.ativa) { p.ativa.clone() } else { p.abas[0].clone() };
+    let titulo: String = p.titulo.chars().filter(|c| !c.is_control()).take(80).collect();
+    let num = |v: f64, min: f64, max: f64, padrao: f64| {
+        if v.is_finite() { v.clamp(min, max) } else { padrao }
+    };
+    Some((p.abas.clone(), ativa, titulo,
+          num(p.x, -20000.0, 20000.0, 80.0), num(p.y, -20000.0, 20000.0, 80.0),
+          num(p.w, 240.0, 8000.0, 640.0), num(p.h, 160.0, 8000.0, 480.0)))
+}
+
+/// Algum monitor mostra pelo menos um pedaço de 80x40 da barra da janela?
+/// Se não (monitor desligado), a janela volta para o monitor principal.
+fn ponto_visivel(app: &tauri::AppHandle, x: f64, y: f64, w: f64) -> bool {
+    let Ok(mons) = app.available_monitors() else { return true };
+    if mons.is_empty() {
+        return true;
+    }
+    mons.iter().any(|m| {
+        let s = m.scale_factor();
+        let p = m.position().to_logical::<f64>(s);
+        let z = m.size().to_logical::<f64>(s);
+        x + w - 80.0 > p.x && x + 80.0 < p.x + z.width && y + 10.0 > p.y && y + 40.0 < p.y + z.height
+    })
+}
+
+#[tauri::command]
+async fn mesa_soltas(app: tauri::AppHandle, lista: Vec<SoltaPedido>, reposicionar: bool) -> Result<(), String> {
+    let mut pedidos = Vec::new();
+    for p in lista.iter().take(32) {
+        if let Some(l) = limpar_solta(p) {
+            pedidos.push((p.label.clone(), l));
+        }
+    }
+    let querem: Vec<&String> = pedidos.iter().map(|(l, _)| l).collect();
+    for (label, w) in app.webview_windows() {
+        if label.starts_with("solta-") && !querem.contains(&&label) {
+            let _ = w.destroy();
+        }
+    }
+    for (label, (abas, ativa, titulo, mut x, mut y, w, h)) in pedidos {
+        if !ponto_visivel(&app, x, y, w) {
+            x = 80.0;
+            y = 80.0;
+        }
+        if let Some(win) = app.get_webview_window(&label) {
+            if reposicionar {
+                let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+                let _ = win.set_size(tauri::LogicalSize::new(w, h));
+            }
+            continue;
+        }
+        let cfg = json!({ "label": label, "abas": abas, "ativa": ativa });
+        let titulo = if titulo.is_empty() { "WR Trade IA".to_string() } else { format!("{titulo} — WR Trade IA") };
+        tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+            .initialization_script(&format!("window.__SOLTA__ = {cfg};"))
+            .title(titulo)
+            .inner_size(w, h)
+            .position(x, y)
+            .resizable(true)
+            .build()
+            .map_err(|e| format!("abrir janela solta: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Posição e tamanho atuais das janelas soltas (para guardar no layout).
+/// Janela minimizada fica de fora: a posição dela não vale.
+#[tauri::command]
+fn mesa_soltas_geo(app: tauri::AppHandle) -> Vec<SoltaGeo> {
+    let mut v: Vec<SoltaGeo> = app.webview_windows().into_iter()
+        .filter(|(l, _)| l.starts_with("solta-"))
+        .filter_map(|(l, w)| {
+            if w.is_minimized().unwrap_or(false) {
+                return None;
+            }
+            let s = w.scale_factor().ok()?;
+            let p = w.outer_position().ok()?.to_logical::<f64>(s);
+            let z = w.inner_size().ok()?.to_logical::<f64>(s);
+            Some(SoltaGeo { label: l, x: p.x.round(), y: p.y.round(), w: z.width.round(), h: z.height.round() })
+        })
+        .collect();
+    v.sort_by(|a, b| a.label.cmp(&b.label));
+    v
+}
+
+/// Põe a janela solta na frente (menu Janela, lista das soltas).
+#[tauri::command]
+fn mesa_solta_frente(app: tauri::AppHandle, label: String) {
+    if rotulo_solta_ok(&label) {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    }
+}
+
 
 #[tauri::command]
 /// Configuração para a UI: sequência automática de troca de sessão
@@ -1992,9 +2968,10 @@ fn mesa_ao_vivo_parar(estado: State<'_, Arc<Mutex<EstadoFeed>>>) -> Value {
 /// Caminho do botão “iniciar/reiniciar ao vivo” (e do gancho CLI): isola
 /// os modos nos DOIS sentidos — a sessão anterior (replay incluído), os
 /// bloqueios e os acumuladores são zerados antes da captura nova.
-fn cmd_ao_vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, dur: f64)
+fn cmd_ao_vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, dur: f64, simbolo: &str)
     -> Result<(), String>
 {
+    let simbolo = simbolo_valido(simbolo)?;
     if let Some(v) = st.vivo.as_ref() {
         if !v.parado
             && !matches!(v.ciclo.as_str(),
@@ -2003,18 +2980,24 @@ fn cmd_ao_vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, dur: f64)
             return Err("leitura ao vivo já ativa; pare antes de reiniciar".into());
         }
     }
+    // r34: o ativo anterior (replay de outro símbolo) não atravessa; o
+    // da captura chega pelo `ativo.json`
+    st.ativo = Ativo::btcusdt();
+    st.preco_ref = None;
     limpar_estado(st);
     st.vivo = None;
     st.carga_requisitada = true;
-    vivo_iniciar(st, pasta, dur)
+    vivo_iniciar(st, pasta, dur, &simbolo)
 }
 
 #[tauri::command]
 fn mesa_ao_vivo_iniciar(estado: State<'_, Arc<Mutex<EstadoFeed>>>,
                         pasta: Option<String>,
-                        duracao: Option<f64>) -> Result<Value, String> {
+                        duracao: Option<f64>,
+                        simbolo: Option<String>) -> Result<Value, String> {
     let mut st = estado.lock().unwrap();
-    cmd_ao_vivo_iniciar(&mut st, pasta.as_deref(), duracao.unwrap_or(90.0))?;
+    cmd_ao_vivo_iniciar(&mut st, pasta.as_deref(), duracao.unwrap_or(90.0),
+                        simbolo.as_deref().unwrap_or("BTCUSDT"))?;
     Ok(estado_json(&st))
 }
 
@@ -2082,6 +3065,68 @@ fn modo_pausa_passos(args: &[String]) -> ! {
     std::process::exit(0)
 }
 
+/// Backtest sem tela numa gravação fechada:
+/// `wt_mesa backtest --pasta P [--params '{"estrategia":"iniciativa",...}']`.
+/// Os campos omitidos ficam no padrão da tela. Imprime o resultado em JSON.
+/// Mesmo `backtest_fita` do botão da mesa: só simulação, nada sai da máquina.
+fn modo_backtest(args: &[String]) -> ! {
+    let mut pasta = None;
+    let mut extra = None;
+    let mut estrategia: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--pasta" => { i += 1; pasta = args.get(i).cloned(); }
+            "--params" => { i += 1; extra = args.get(i).cloned(); }
+            // atalho sem aspas (o PowerShell 5 come as aspas do JSON)
+            "--estrategia" => { i += 1; estrategia = args.get(i).cloned(); }
+            other => { eprintln!("wt_mesa backtest: argumento desconhecido {other}"); std::process::exit(2); }
+        }
+        i += 1;
+    }
+    let pasta = pasta.unwrap_or_else(|| { eprintln!("--pasta obrigatória"); std::process::exit(2); });
+    let extra = match (extra, estrategia) {
+        (Some(_), Some(_)) => {
+            eprintln!("use --params ou --estrategia, não os dois");
+            std::process::exit(2);
+        }
+        (None, Some(e)) => Some(json!({ "estrategia": e }).to_string()),
+        (x, None) => x,
+    };
+    match backtest_pasta(&pasta, extra.as_deref()) {
+        Ok(v) => {
+            println!("{v}");
+            std::process::exit(0)
+        }
+        Err(e) => {
+            println!("{}", json!({ "estado": "erro", "erro": e, "pasta": pasta }));
+            std::process::exit(1)
+        }
+    }
+}
+
+fn backtest_pasta(pasta: &str, extra: Option<&str>) -> Result<Value, String> {
+    let mut p = serde_json::to_value(ParamsBacktest::default()).map_err(|e| e.to_string())?;
+    if let Some(txt) = extra {
+        let v: Value = serde_json::from_str(txt).map_err(|e| format!("--params inválido: {e}"))?;
+        let obj = v.as_object().ok_or("--params precisa ser um objeto JSON")?;
+        let alvo = p.as_object_mut().expect("params é objeto");
+        for (k, val) in obj {
+            if !alvo.contains_key(k) {
+                return Err(format!("--params: campo desconhecido {k}"));
+            }
+            alvo.insert(k.clone(), val.clone());
+        }
+    }
+    let params: ParamsBacktest =
+        serde_json::from_value(p).map_err(|e| format!("--params inválido: {e}"))?;
+    let (sessao, bloqueios) = carregar_sessao(pasta)?;
+    if !bloqueios.is_empty() {
+        return Err(format!("sessão bloqueada: {}", bloqueios.join("; ")));
+    }
+    backtest_fita(&sessao.fita, &sessao.meta, None, &params)
+}
+
 fn modo_verificar(args: &[String]) -> ! {
     let mut pasta = None;
     let mut pontos = Vec::new();
@@ -2093,7 +3138,7 @@ fn modo_verificar(args: &[String]) -> ! {
             "--periodo" => {
                 i += 1;
                 if let Some(s) = args.get(i).and_then(|x| x.parse().ok()) {
-                    if matches!(s, 1000 | 5000 | 15000 | 60000) {
+                    if matches!(s, PERIODOS_MS!()) {
                         periodo_ver = s;
                     } else {
                         eprintln!("período inválido: {s}");
@@ -2141,9 +3186,14 @@ fn modo_verificar(args: &[String]) -> ! {
         {
             registrar_repouso(&mut metricas, &replay.livro, hora_linha(v));
         }
+        if matches!(tipo_v, "snapshot" | "depth") {
+            if let Some(e) = raw_e(v) {
+                metricas.agressao.relogio(e);
+            }
+        }
         if v.get("tipo").and_then(|t| t.as_str()) == Some("trade") {
             negocio_idx += 1;
-            metricas.registrar(&sessao.negocios[negocio_idx - 1]);
+            metricas.registrar(&sessao.negocios[negocio_idx - 1], Some(&replay.livro));
         }
         let linha = (n + 1) as u64;
         if pontos.contains(&linha) {
@@ -2187,6 +3237,8 @@ fn modo_verificar(args: &[String]) -> ! {
                     .map(|x| x.saldo_compra_sats as i128 - x.saldo_venda_sats as i128)
                     .unwrap_or(0),
                 "negocios_vistos": negocio_idx,
+                // r21: leitura de agressão no ponto (só o que já passou)
+                "agressao": metricas.agressao.json(20),
                 // r15: repouso vigente no instante do ponto (última vela
                 // registrada até aqui; sem futuro)
                 "repouso_atual": metricas.repouso.iter()
@@ -2442,7 +3494,7 @@ fn modo_vivo(args: &[String]) -> ! {
     }
     let final_reg = registro_ponto(&st, st.pos as u64, "vivo");
     let (sc, ss) = st.vivo.as_ref()
-        .map(|v| (v.acc.sc, v.acc.ss)).unwrap_or((0, 0));
+        .map(|v| v.acc.saldos()).unwrap_or((0, 0));
     let vivo = st.vivo.as_ref();
     println!("{}", json!({
         "pasta": pasta,
@@ -2476,6 +3528,12 @@ fn main() {
     if args.first().map(|s| s.as_str()) == Some("vivo") {
         modo_vivo(&args[1..]);
     }
+    if args.first().map(|s| s.as_str()) == Some("backtest") {
+        modo_backtest(&args[1..]);
+    }
+    if args.first().map(|s| s.as_str()) == Some("conferir") {
+        conferir::modo_conferir(&args[1..]);
+    }
     if args.first().map(|s| s.as_str()) == Some("pausa-passos") {
         modo_pausa_passos(&args[1..]);
     }
@@ -2490,17 +3548,22 @@ fn main() {
         .and_then(|i| args.get(i + 1).cloned())
         .and_then(|s| s.parse::<usize>().ok());
     // Visão inicial da UI (tabelas|gráficos|footprint|repouso) para
-    // evidência visual de cada visão.
+    // evidência visual de cada visão. Sem `--visao`, vazio: a tela volta
+    // ao último layout usado (r29).
     let visao = args.iter().position(|a| a == "--visao")
         .and_then(|i| args.get(i + 1).cloned())
         .filter(|v| v == "tabelas" || v == "graficos" || v == "footprint"
                  || v == "repouso")
-        .unwrap_or_else(|| "tabelas".to_string());
+        .unwrap_or_default();
     // Troca automática na janela (verificação válida→inválida→válida):
     // a UI dispara o handler real do botão nos dois passos.
     // Leitura pública ao vivo: EXPLÍCITA (--ao-vivo). Sem a flag, a mesa
     // segue somente replay. --duracao passa o orçamento ao capturador.
     let ao_vivo = args.iter().any(|a| a == "--ao-vivo");
+    // r34: --simbolo ETHUSDT escolhe o ativo da leitura ao vivo
+    let simbolo_vivo: String = args.iter().position(|a| a == "--simbolo")
+        .and_then(|i| args.get(i + 1).cloned())
+        .unwrap_or_else(|| "BTCUSDT".into());
     let duracao_vivo: f64 = args.iter().position(|a| a == "--duracao")
         .and_then(|i| args.get(i + 1).cloned())
         .and_then(|s| s.parse().ok())
@@ -2512,10 +3575,10 @@ fn main() {
     let parar_vivo_apos: Option<f64> = args.iter().position(|a| a == "--parar-ao-vivo-apos")
         .and_then(|i| args.get(i + 1).cloned())
         .and_then(|s| s.parse().ok());
-    // Período exibido na mesa (1 s padrão): 1000/5000/15000/60000.
+    // Período exibido na mesa (1 s padrão): 1000/5000/15000/60000/300000.
     let periodo_gui: i64 = args.iter().position(|a| a == "--periodo")
         .and_then(|i| args.get(i + 1).and_then(|x| x.parse().ok()))
-        .filter(|p| matches!(p, 1000 | 5000 | 15000 | 60000))
+        .filter(|p| matches!(p, PERIODOS_MS!()))
         .unwrap_or(1000);
     let auto_troca: Option<(String, String)> = args
         .iter().position(|a| a == "--auto-troca")
@@ -2548,7 +3611,7 @@ fn main() {
     thread_feed(estado.clone());
     if ao_vivo {
         let mut st = estado.lock().unwrap();
-        if let Err(e) = vivo_iniciar(&mut st, pasta_vivo.as_deref(), duracao_vivo) {
+        if let Err(e) = vivo_iniciar(&mut st, pasta_vivo.as_deref(), duracao_vivo, &simbolo_vivo) {
             eprintln!("wt-mesa: {e}");
         }
     }
@@ -2647,7 +3710,7 @@ fn main() {
                 Gancho::Iniciar(t) => {
                     std::thread::sleep(Duration::from_secs_f64(t));
                     let mut st = estado2.lock().unwrap();
-                    let _ = cmd_ao_vivo_iniciar(&mut st, None, 90.0);
+                    let _ = cmd_ao_vivo_iniciar(&mut st, None, 90.0, "BTCUSDT");
                 }
                 Gancho::Parar(t) => {
                     std::thread::sleep(Duration::from_secs_f64(t));
@@ -2696,7 +3759,7 @@ fn main() {
                             let id = acao[4..].to_string();
                             format!("var b=document.getElementById('{id}'); if (b) b.click();")
                         }
-                        "dumpvis" => "var f=function(id){var e=document.getElementById(id);return e?getComputedStyle(e).display:'?';};setInterval(function(){var d=document.getElementById('zoom-chip');if(d){d.textContent='dumpvis tab='+f('linha2-tabelas')+' graf='+f('linha2-graficos')+' foot='+f('sec-foot')+' btn='+document.getElementById('btn-foot').className+' visao='+visao;}},100);".to_string(),
+                        "dumpvis" => "var f=function(id){var e=document.getElementById(id);return e?getComputedStyle(e).display:'?';};setInterval(function(){var d=document.getElementById('zoom-chip');if(d){d.textContent='dumpvis tela='+telaAtual().id+' janelas='+document.querySelectorAll('#painel .janela').length+' foot='+f('sec-foot')+' foot visivel='+visivel('foot');}},100);".to_string(),
 
                         _ => "".to_string(),
                     };
@@ -2781,6 +3844,22 @@ fn main() {
         .manage(visao)
         .manage(ao_vivo)
         .on_window_event(|win, ev| {
+            // r55: janela solta fechada pelo usuário: a tela principal põe
+            // os painéis dela de volta. Só a janela principal encerra a
+            // captura e leva as soltas junto.
+            if win.label() != "main" {
+                if matches!(ev, tauri::WindowEvent::Destroyed) && win.label().starts_with("solta-") {
+                    let _ = win.app_handle().emit_to("main", "solta-fechada", win.label().to_string());
+                }
+                return;
+            }
+            if matches!(ev, tauri::WindowEvent::CloseRequested { .. }) {
+                for (label, w) in win.app_handle().webview_windows() {
+                    if label.starts_with("solta-") {
+                        let _ = w.destroy();
+                    }
+                }
+            }
             // fechar a janela encerra a captura com segurança: fita
             // preservada, processo morto e esperado
             if matches!(ev,
@@ -2805,16 +3884,41 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             mesa_carregar,
+            mesa_set_fluxo,
+            mesa_publicar_tela,
+            mesa_cotacoes,
+            mesa_fita_abas,
             mesa_estado,
             mesa_pausar,
             mesa_retomar,
             mesa_passo,
             mesa_velocidade,
+            mesa_ir_para,
+            mesa_ordem_propor,
+            mesa_ordem_aprovar,
+            mesa_ordem_recusar,
+            mesa_ordem_cancelar,
+            mesa_ordem_zerar,
+            mesa_ordem_limites,
             mesa_set_periodo,
+            mesa_set_dom_passo,
+            mesa_dom_centro,
+            mesa_agente_modo,
+            mesa_agente_limites,
+            mesa_agente_parar,
+            mesa_set_fita_filtro,
+            mesa_set_range,
+            mesa_exportar,
+            mesa_set_calor,
+            mesa_backtest,
+            mesa_set_alertas,
             repouso_nivel,
             mesa_config,
             mesa_ao_vivo_parar,
             mesa_ao_vivo_iniciar,
+            mesa_soltas,
+            mesa_soltas_geo,
+            mesa_solta_frente,
         ])
         .run(tauri::generate_context!())
         .expect("wt-mesa: executar");
@@ -2823,6 +3927,28 @@ fn main() {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn solta_pedido_confere_rotulo_paineis_e_numeros() {
+        let base = || SoltaPedido { label: "solta-ab12".into(), titulo: "Livro\u{7}".into(),
+            abas: vec!["livro".into(), "fita".into()], ativa: "fita".into(),
+            x: 100.0, y: 50.0, w: 600.0, h: 400.0 };
+        let (abas, ativa, titulo, x, y, w, h) = limpar_solta(&base()).unwrap();
+        assert_eq!(abas, vec!["livro", "fita"]);
+        assert_eq!(ativa, "fita");
+        assert_eq!(titulo, "Livro");
+        assert_eq!((x, y, w, h), (100.0, 50.0, 600.0, 400.0));
+        let mut p = base(); p.label = "main".into(); assert!(limpar_solta(&p).is_none());
+        let mut p = base(); p.label = "solta-a/b".into(); assert!(limpar_solta(&p).is_none());
+        let mut p = base(); p.label = "solta-".into(); assert!(limpar_solta(&p).is_none());
+        let mut p = base(); p.abas = vec![]; assert!(limpar_solta(&p).is_none());
+        let mut p = base(); p.abas = vec!["Livro".into()]; assert!(limpar_solta(&p).is_none());
+        let mut p = base(); p.abas = vec!["x\"});alert(1);//".into()]; assert!(limpar_solta(&p).is_none());
+        let mut p = base(); p.ativa = "dom".into(); assert_eq!(limpar_solta(&p).unwrap().1, "livro");
+        let mut p = base(); p.w = f64::NAN; p.h = 5.0; p.x = 1e9;
+        let l = limpar_solta(&p).unwrap();
+        assert_eq!((l.3, l.5, l.6), (20000.0, 640.0, 160.0));
+    }
 
     #[test]
     fn utc_formata_epoch_ms() {
@@ -3172,6 +4298,382 @@ mod testes {
         assert_eq!(st.metricas.vwap_serie[2].0, 2600);
         let e = estado_json(&st);
         assert_eq!(e["metricas"]["vwap_serie"].as_array().unwrap().len(), 3);
+        // r31: desvio nos mesmos instantes; 0,1 a 90000 e 0,3 a 90002:
+        // média 90001,5 e variância 0,75 → σ = 0,866025 USDT
+        let d = &st.metricas.vwap_desvio_serie;
+        assert_eq!(d.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1500, 2000, 2600]);
+        assert_eq!(d[0].1, 0);
+        assert_eq!(d[1].1, 866_025);
+        assert_eq!(e["metricas"]["vwap_desvio_serie"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn ordem_simulada_so_executa_depois_de_aprovada_e_pela_fita() {
+        let linhas = [
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.60000000", Some(true)),  // venda agressora
+            trade(2, 2000, "90000.00", "0.60000000", Some(true)),
+            trade(3, 2600, "90000.00", "0.30000000", None),        // agressor desconhecido
+            json!({"tipo": "fim_coleta", "received_local_ms": 9000}),
+        ];
+        let dir = sessao_sintetica("ordens-sim", &linhas);
+        let mut st = estado_com(&dir);
+        processar_proxima(&mut st); // snapshot: 1,0 BTC na compra em 90000
+        let pedido = ordens::Pedido { lado: "compra".into(), qtd_sats: 20_000_000,
+                                      tipo: ordens::Tipo::Limite,
+                                      preco_micros: Some(90_000_000_000) };
+        let id = st.ordens.propor(&pedido).unwrap();
+        // sem aprovação: a fita passa e nada executa
+        let mut sem = estado_com(&dir);
+        processar_proxima(&mut sem);
+        sem.ordens.propor(&pedido).unwrap();
+        while processar_proxima(&mut sem) {}
+        assert_eq!(estado_json(&sem)["ordens_sim"]["posicao_sats"], 0);
+        assert_eq!(estado_json(&sem)["ordens_sim"]["aguardando"], 1);
+        // aprovada: entra no fim da fila (1,0 BTC na frente)
+        st.ordens.aprovar(id).unwrap();
+        processar_proxima(&mut st); // 0,6 vendido: só fila
+        assert_eq!(estado_json(&st)["ordens_sim"]["posicao_sats"], 0);
+        processar_proxima(&mut st); // mais 0,6: 0,4 de fila e 0,2 nossos
+        let e = estado_json(&st);
+        assert_eq!(e["ordens_sim"]["posicao_sats"], 20_000_000);
+        assert_eq!(e["ordens_sim"]["simulado"], true);
+        assert_eq!(e["ordens_sim"]["execucoes"][0]["preco_micros"], 90_000_000_000i64);
+        // voltar no tempo zera o simulador (não desfaz execução: recomeça)
+        cmd_ir_para(&mut st, 1000).unwrap();
+        let e = estado_json(&st);
+        assert_eq!(e["ordens_sim"]["posicao_sats"], 0);
+        assert!(e["ordens_sim"]["propostas"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn agente_pela_fila_da_sessao() {
+        use std::io::Write;
+        let dir = sessao_sintetica("agente-fila", &[
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.60000000", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 9000}),
+        ]);
+        let fila = dir.join(agente::PEDIDOS);
+        std::fs::write(&fila, "{\"id\":\"antigo\"}\n").unwrap();
+        let mut st = estado_com(&dir);
+        processar_proxima(&mut st);
+        let t = 2_000_000_000_000i64;
+        agente_ciclo(&mut st, t);
+        assert_eq!(st.agente.pasta(), Some(dir.as_path()));
+        let pedido = |id: &str, extra: &str| format!(
+            "{{\"id\":\"{id}\",\"acao\":\"ordem\",\"simbolo\":\"BTCUSDT\",\"lado\":\"compra\",\"qtd_sats\":10000000,\
+             \"razao\":\"teste\",\"dados\":{{}},\"enviado_ms\":{t}{extra}}}\n");
+        let mut f = std::fs::OpenOptions::new().append(true).open(&fila).unwrap();
+        f.write_all(pedido("p1", ",\"tipo\":\"limite\",\"preco_micros\":89990000000").as_bytes()).unwrap();
+        agente_ciclo(&mut st, t + 300);
+        let e = estado_json(&st);
+        let reg = e["agente"]["registro"].as_array().unwrap();
+        assert_eq!(reg.len(), 1, "a linha de antes da sessão não vale: {reg:?}");
+        assert_eq!(reg[0]["decisao"], "aguardando aprovação do operador");
+        assert_eq!(e["ordens_sim"]["aguardando"], 1);
+        let resp: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(agente::RESPOSTA)).unwrap()).unwrap();
+        assert_eq!(resp["modo"], "aprovacao");
+        assert_eq!(resp["registro"][0]["pedido"], "p1");
+        // só a tela liga o modo autônomo; daí o pedido vai direto
+        cmd_agente_modo(&mut st, true, t + 400).unwrap();
+        f.write_all(pedido("p2", ",\"tipo\":\"limite\",\"preco_micros\":89980000000").as_bytes()).unwrap();
+        agente_ciclo(&mut st, t + 700);
+        let e = estado_json(&st);
+        assert_eq!(e["agente"]["registro"][0]["decisao"], "enviada ao simulador sozinho (dentro dos limites)");
+        assert_eq!(e["agente"]["modo"], "autonomo");
+        // parada geral: desliga, cancela e recusa o que esperava
+        let r = cmd_agente_parar(&mut st);
+        assert_eq!(r["propostas_recusadas"], 1);
+        assert_eq!(r["canceladas"], 1);
+        let e = estado_json(&st);
+        assert_eq!(e["agente"]["autonomo"], false);
+        assert_eq!(e["agente"]["desligado_motivo"], "parada geral");
+        // voltar no tempo desliga de novo
+        processar_proxima(&mut st);
+        cmd_agente_modo(&mut st, true, t + 800).unwrap();
+        cmd_ir_para(&mut st, 1000).unwrap();
+        assert!(!st.agente.autonomo);
+        assert!(st.agente.desligado.as_deref().unwrap().contains("volta no tempo"));
+        // fim da gravação: não liga
+        while processar_proxima(&mut st) {}
+        st.terminou = true;
+        assert!(cmd_agente_modo(&mut st, true, t + 900).unwrap_err().contains("fim da gravação"));
+    }
+
+    #[test]
+    fn forca_de_agressao_segue_as_opcoes_da_tela() {
+        let dir = sessao_sintetica("fluxo", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            trade(2, 1500, "90000.50", "0.25000000", Some(true)),
+            trade(3, 2100, "90001.00", "0.10000000", Some(false)),
+            trade(4, 2200, "90001.00", "1.00000000", None), // desconhecido
+            json!({"tipo": "fim_coleta", "received_local_ms": 3000}),
+        ]);
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        for _ in 0..6 { processar_proxima(&mut st); }
+        let e = estado_json(&st);
+        let v = e["metricas"]["velas"].as_array().unwrap();
+        assert_eq!(v.len(), 2, "{v:?}");
+        // padrão: quantidade, automático (diário em velas de 1 s); na
+        // mesma data é igual ao saldo antigo da sessão
+        assert_eq!(e["metricas"]["fluxo_op"]["acumulo"], "automatico");
+        assert_eq!(e["metricas"]["fluxo_op"]["acumulo_efetivo"], "diario");
+        assert_eq!(v[1]["fluxo"]["acum"].as_f64().unwrap() as i64, v[1]["saldo_acum_sats"].as_i64().unwrap());
+        assert_eq!(v[0]["n_buy"], 1);
+        assert_eq!(v[0]["n_sell"], 1);
+        assert_eq!(v[0]["fin_buy_micros"], 45_000_250_000i64);
+        assert_eq!(v[1]["n_buy"], 1);
+        assert_eq!(v[1]["n_sell"], 0, "desconhecido fora dos lados");
+        st.fluxo_op = fluxo_opcoes("negocios", "diario", "aritmetica", 2).unwrap();
+        let e = estado_json(&st);
+        let v = e["metricas"]["velas"].as_array().unwrap();
+        assert_eq!(v[0]["fluxo"]["acum"], 0.0);
+        assert_eq!(v[1]["fluxo"]["acum"], 1.0);
+        assert!(v[0]["fluxo"]["ms"].is_null());
+        assert_eq!(v[1]["fluxo"]["ms"], 0.5);
+        assert_eq!(e["metricas"]["fluxo_op"]["media_n"], 2);
+        assert_eq!(e["metricas"]["fluxo_op"]["fuso_ms"], 0);
+        let r = &e["metricas"]["resumo_sessao"];
+        assert_eq!(r["abertura_micros"], 90_000_500_000i64);
+        assert_eq!(r["ultimo_micros"], 90_001_000_000i64);
+        assert_eq!(r["maximo_micros"], 90_001_000_000i64);
+        assert_eq!(r["volume_sats"], 185_000_000);
+        for (t, a, m, n) in [("x", "total", "", 0), ("quantidade", "semanal", "", 0),
+                             ("quantidade", "total", "wilder", 1), ("quantidade", "total", "?", 9)] {
+            assert!(fluxo_opcoes(t, a, m, n).is_err(), "{t} {a} {m} {n}");
+        }
+    }
+
+    #[test]
+    fn retrato_da_tela_vai_para_a_pasta_da_sessao() {
+        let dir = sessao_sintetica("retrato", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 3000}),
+        ]);
+        let st = estado_com(&dir);
+        let dest = publicar_tela(&st, &json!({"versao": 1, "niveis_micros": [90000000000i64]})).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&dest).unwrap()).unwrap();
+        assert_eq!(v["niveis_micros"][0], 90_000_000_000i64);
+        assert!(v["escrito_por"].as_str().unwrap().contains("só leitura"));
+        assert!(!dir.join("agente-mesa.json.tmp").exists());
+        assert!(publicar_tela(&st, &json!([1, 2])).is_err());
+        let grande = json!({"x": "a".repeat(TELA_AGENTE_MAX + 1)});
+        assert!(publicar_tela(&st, &grande).is_err());
+        assert!(publicar_tela(&EstadoFeed::novo(), &json!({})).is_err());
+        // a sessão continua válida com o arquivo novo na pasta
+        let st2 = estado_com(&dir);
+        assert!(st2.bloqueios.is_empty(), "{:?}", st2.bloqueios);
+    }
+
+    /// Gera o estado da tela de uma sessão gravada para os testes da página
+    /// (fora do repositório). Uso: WT_SESSAO=<pasta> WT_ESTADO_SAIDA=<arq>
+    /// [WT_FLUXO=tipo,acumulo,media,n] cargo test -- --ignored gerar_estado
+    #[test]
+    #[ignore]
+    fn gerar_estado_para_testes_da_tela() {
+        let pasta = std::env::var("WT_SESSAO").expect("WT_SESSAO");
+        let saida = std::env::var("WT_ESTADO_SAIDA").expect("WT_ESTADO_SAIDA");
+        let mut st = estado_com(std::path::Path::new(&pasta));
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        if let Ok(f) = std::env::var("WT_FLUXO") {
+            let p: Vec<&str> = f.split(',').collect();
+            st.fluxo_op = fluxo_opcoes(p[0], p[1], p.get(2).copied().unwrap_or(""),
+                                       p.get(3).and_then(|x| x.parse().ok()).unwrap_or(0)).unwrap();
+        }
+        let total = st.sessao.as_ref().unwrap().fita.len();
+        for _ in 0..total + 1 { processar_proxima(&mut st); }
+        std::fs::write(saida, estado_json(&st).to_string()).unwrap();
+    }
+
+    fn fita_doge() -> Vec<Value> {
+        vec![
+            json!({"tipo": "snapshot", "received_local_ms": 1000, "last_update_id": 1,
+                   "bids": [["0.12344", "100000.0"]], "asks": [["0.12345", "100000.0"]]}),
+            trade(1, 1500, "0.12345", "5000.0", Some(false)),
+            trade(2, 2000, "0.12344", "3000.0", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 9000}),
+        ]
+    }
+
+    #[test]
+    fn outro_ativo_na_mesa_com_passo_gravado() {
+        let dir = sessao_sintetica("doge", &fita_doge());
+        // sem passo de preço gravado: sessão bloqueada com o motivo
+        let meta_txt = std::fs::read_to_string(dir.join("captura.json")).unwrap();
+        let mut meta: Value = serde_json::from_str(&meta_txt).unwrap();
+        meta["simbolo"] = json!("DOGEUSDT");
+        std::fs::write(dir.join("captura.json"), meta.to_string()).unwrap();
+        let mut st = EstadoFeed::novo();
+        let _ = carregar_no_estado(&mut st, dir.to_str().unwrap());
+        assert!(st.bloqueios.iter().any(|b| b.contains("passo de preço")), "{:?}", st.bloqueios);
+        // com o passo: lê na grade de 0,00001
+        meta["tick"] = json!("0.00001000");
+        std::fs::write(dir.join("captura.json"), meta.to_string()).unwrap();
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        assert_eq!(e["ativo"]["simbolo"], "DOGEUSDT");
+        assert_eq!(e["ativo"]["base"], "DOGE");
+        assert_eq!(e["ativo"]["tick_micros"], 10);
+        assert_eq!(e["ativo"]["casas_preco"], 5);
+        assert_eq!(e["dom"]["passo_micros"], dom::PASSO_PADRAO * 10);
+        assert_eq!(st.metricas.n_contados, 2);
+        // limites padrão: o valor de 1 BTC a 90 mil (~729 mil DOGE → 700 mil)
+        assert_eq!(e["ordens_sim"]["base"], "DOGE");
+        assert_eq!(e["ordens_sim"]["limites"]["max_ordem_sats"], 700_000i64 * 100_000_000);
+        // volta no tempo mantém o ativo
+        cmd_ir_para(&mut st, 1500).unwrap();
+        assert_eq!(estado_json(&st)["ativo"]["simbolo"], "DOGEUSDT");
+        // sessão BTC depois: tudo volta ao BTC
+        let dir_btc = sessao_sintetica("doge-btc", &[
+            snapshot(1000),
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        carregar_no_estado(&mut st, dir_btc.to_str().unwrap()).unwrap();
+        let e = estado_json(&st);
+        assert_eq!(e["ativo"]["simbolo"], "BTCUSDT");
+        assert_eq!(e["ordens_sim"]["limites"]["max_ordem_sats"], 100_000_000);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir_btc);
+    }
+
+    #[test]
+    fn ao_vivo_so_le_a_fita_depois_do_ativo() {
+        let dir = sessao_sintetica("vivo-doge", &fita_doge());
+        let mut st = EstadoFeed::novo();
+        let mut v = vivo_novo(dir.to_str().unwrap().to_string(), None);
+        v.ativo_pendente = true;
+        st.vivo = Some(v);
+        vivo_ler_fita(&mut st);
+        assert_eq!(st.vivo.as_ref().unwrap().linha, 0, "sem ativo.json nada é lido");
+        std::fs::write(dir.join("ativo.json"),
+                       json!({"simbolo": "DOGEUSDT", "tick": "0.00001000",
+                              "base": "DOGE", "cotacao": "USDT"}).to_string()).unwrap();
+        vivo_ler_fita(&mut st);
+        assert!(st.vivo.as_ref().unwrap().linha > 0);
+        assert_eq!(st.ativo.simbolo, "DOGEUSDT");
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        assert!(simbolo_valido("eth-usdt").is_err());
+        assert_eq!(simbolo_valido(" ethusdt ").unwrap(), "ETHUSDT");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wdo_do_mt5_com_agressor_oficial_e_resultado_em_reais() {
+        use wt_core::fita_b3::{ativo_b3_conhecido, EscritorFita, NegocioB3};
+        use wt_core::flow::Aggressor;
+        let mut f = EscritorFita::novo(Vec::new());
+        let p = |x: f64| (x * 1e6) as i64;
+        f.livro(1000, &[(p(5430.0), 50)], &[(p(5430.5), 40)]).unwrap();
+        let n = |h, preco, qtd, ag| NegocioB3 { hora_ms: h, preco_micros: p(preco), qtd, agressor: ag };
+        f.negocio(1500, &n(1490, 5430.5, 3, Aggressor::Buy), "mt5_flags").unwrap();
+        f.negocio(2000, &n(1990, 5430.0, 2, Aggressor::Sell), "mt5_flags").unwrap();
+        f.negocio(2500, &n(2490, 5430.0, 4, Aggressor::Unknown), "mt5_flags").unwrap();
+        f.livro(3000, &[(p(5431.0), 30)], &[(p(5431.5), 20)]).unwrap();
+        f.fim(4000).unwrap();
+        let meta = f.meta(&ativo_b3_conhecido("WDOF27").unwrap(), "teste", "oficial");
+        let texto = String::from_utf8(f.into_inner()).unwrap();
+        let linhas: Vec<Value> = texto.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let dir = sessao_sintetica("wdo", &linhas);
+        std::fs::write(dir.join("captura.json"), meta.to_string()).unwrap();
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        processar_proxima(&mut st); // livro
+        // compra 1 contrato a mercado (aprovada): pega 5430,5
+        let id = st.ordens.propor(&ordens::Pedido { lado: "compra".into(), qtd_sats: 100_000_000,
+            tipo: ordens::Tipo::Mercado, preco_micros: None }).unwrap();
+        st.ordens.aprovar(id).unwrap();
+        assert!(st.ordens.propor(&ordens::Pedido { lado: "compra".into(), qtd_sats: 50_000_000,
+            tipo: ordens::Tipo::Mercado, preco_micros: None }).unwrap_err().contains("inteiros"));
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        assert_eq!(e["ativo"]["mercado"], "b3");
+        assert_eq!(e["ativo"]["moeda_resultado"], "BRL");
+        assert_eq!(e["ativo"]["tick_micros"], 500_000);
+        // saldo: +3 −2 = 1 contrato; o desconhecido só no volume
+        assert_eq!(st.metricas.n_contados, 3);
+        assert_eq!(e["ordens_sim"]["posicao_sats"], 100_000_000);
+        assert_eq!(e["ordens_sim"]["moeda_resultado"], "BRL");
+        // meio dos 5431,0/5431,5 = 5431,25: +0,75 ponto × R$ 10 = R$ 7,50
+        assert_eq!(e["ordens_sim"]["resultado_aberto_micros"], 7_500_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ir_para_instante_igual_a_tocar_ate_ali() {
+        let linhas = [
+            snapshot(1000),
+            trade(1, 1500, "90000.00", "0.10000000", Some(false)),
+            trade(2, 2000, "90002.00", "0.30000000", Some(true)),
+            trade(3, 2600, "90001.00", "0.20000000", Some(false)),
+            trade(4, 3000, "90003.00", "0.40000000", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 9000}),
+        ];
+        let dir = sessao_sintetica("ir-para", &linhas);
+        let mut st = EstadoFeed::novo();
+        assert!(cmd_ir_para(&mut st, 2000).is_err(), "sem sessão");
+        carregar_no_estado(&mut st, dir.to_str().unwrap()).unwrap();
+        // referência: tocar linha a linha até 2600
+        let mut ref_ = EstadoFeed::novo();
+        carregar_no_estado(&mut ref_, dir.to_str().unwrap()).unwrap();
+        while hora_linha(&ref_.sessao.as_ref().unwrap().fita[ref_.pos]).is_some_and(|h| h <= 2600) {
+            processar_proxima(&mut ref_);
+        }
+        assert_eq!(cmd_ir_para(&mut st, 2600).unwrap(), 2600);
+        assert!(st.pausado);
+        assert_eq!((st.pos, st.negocios_vistos), (ref_.pos, ref_.negocios_vistos));
+        assert_eq!((st.metricas.vwap_num, st.metricas.vwap_den),
+                   (ref_.metricas.vwap_num, ref_.metricas.vwap_den));
+        assert_eq!(st.instante_ms, Some(2600));
+        assert_eq!(st.tempo_replay_ms, 1600, "relógio no alvo");
+        // para frente não recarrega; para trás refaz do começo
+        let seq = st.carga_seq;
+        cmd_ir_para(&mut st, 3000).unwrap();
+        assert_eq!((st.negocios_vistos, st.carga_seq), (4, seq));
+        cmd_ir_para(&mut st, 1700).unwrap();
+        assert_eq!(st.negocios_vistos, 1, "só o primeiro negócio");
+        assert_eq!(st.metricas.vwap_num, 90_000_000_000i128 * 10_000_000);
+        assert!(st.carga_seq > seq);
+        // fora da gravação: prende no início e no fim
+        assert_eq!(cmd_ir_para(&mut st, 0).unwrap(), 1000);
+        assert_eq!(st.negocios_vistos, 0);
+        assert_eq!(cmd_ir_para(&mut st, i64::MAX).unwrap(), 9000);
+        assert!(st.terminou);
+        let e = estado_json(&st);
+        assert_eq!(e["linha_tempo"]["inicio_ms"], 1000);
+        assert_eq!(e["linha_tempo"]["fim_ms"], 9000);
+        // retomar segue do alvo no ritmo escolhido
+        cmd_ir_para(&mut st, 1500).unwrap();
+        st.pausado = false;
+        st.velocidade_pct = 100;
+        let t0 = Instant::now();
+        st.ultimo_tick = t0;
+        tick(&mut st, t0 + Duration::from_millis(600));
+        assert_eq!(st.negocios_vistos, 2, "600 ms depois de 1500 chega o de 2000");
+    }
+
+    #[test]
+    fn desvio_da_vwap_decima_junto_com_a_serie() {
+        let mut m = Metricas::novo(1000);
+        for i in 0..9000i64 {
+            let preco = 90_000_000_000 + (i % 7) * 10_000;
+            m.vwap_num += preco as i128;
+            m.vwap_den += 1;
+            m.vwap_serie.push((i, (m.vwap_num / m.vwap_den) as i64));
+            m.vwap_desvio_serie.push((i, i));
+            while m.vwap_serie.len() > 8192 {
+                decimar(&mut m.vwap_serie);
+                decimar(&mut m.vwap_desvio_serie);
+            }
+        }
+        assert_eq!(m.vwap_serie.len(), m.vwap_desvio_serie.len());
+        assert!(m.vwap_serie.iter().zip(&m.vwap_desvio_serie).all(|(a, b)| a.0 == b.0));
+        assert_eq!(m.vwap_desvio_serie.last().unwrap().0, 8999);
     }
 
     #[test]
@@ -3216,6 +4718,365 @@ mod testes {
         assert_eq!(ur.saldo_venda_sats, uv.saldo_venda_sats);
         assert_eq!(st_r.bloqueios, st_v.bloqueios);
         assert_eq!(ur.conta, uv.conta);
+        // r21: a leitura de agressão também é a mesma nos dois caminhos
+        assert_eq!(st_r.metricas.agressao.json(20), st_v.metricas.agressao.json(20));
+    }
+
+    #[test]
+    fn agressao_no_estado_da_mesa() {
+        // negócios com T/E da bolsa; o reenvio fica fora da leitura
+        let tr = |t: i64, hora: i64, p: &str, q: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora + 30,
+            "raw": {"e": "trade", "E": hora + 2, "t": t, "p": p, "q": q, "T": hora, "m": m}});
+        let dir = sessao_sintetica("agressao-estado", &[
+            snapshot(1000),
+            tr(10, 1500, "90000.00", "0.10000000", false),
+            tr(11, 1500, "90000.01", "0.20000000", false), // mesma rajada (mesma hora, subindo)
+            tr(12, 1600, "90000.00", "0.05000000", true),
+            tr(12, 1600, "90000.00", "0.05000000", true), // reenvio exato
+            json!({"tipo": "fim_coleta", "received_local_ms": 2000}),
+        ]);
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        let a = &e["agressao"];
+        assert_eq!(a["estado"], "ok", "{a}");
+        assert_eq!(a["trecho"], 1);
+        assert_eq!(a["negocios_no_trecho"], 3);
+        assert_eq!(a["saldo_trecho_sats"], 30_000_000 - 5_000_000);
+        assert_eq!(a["as_of_ms"], 1602); // maior E processado (hora da bolsa)
+        assert_eq!(a["tendencia"]["motivo"], "aquecendo");
+        assert_eq!(a["rajada_aberta"]["lado"], "venda");
+        assert_eq!(a["rajadas_fechadas"], 1); // a rajada de compra com 2 negócios
+        // r23: a leitura só de leitura do núcleo (usada pelo MCP) dá o mesmo bloco
+        let mut nucleo = wt_core::fita_mesa::leitura_agressao_pasta(&dir, Default::default(), 20).unwrap();
+        nucleo.as_object_mut().unwrap().remove("fonte");
+        assert_eq!(&nucleo, a);
+        // recorte no meio da fita: igual à mesa parada no mesmo ponto
+        let mut st2 = estado_com(&dir);
+        while st2.pos < 3 { processar_proxima(&mut st2); }
+        let mut meio = wt_core::fita_mesa::leitura_agressao_pasta(
+            &dir, wt_core::fita_mesa::Corte { ate_ms: Some(1530), ate_linha: None }, 20).unwrap();
+        assert_eq!(meio["fonte"]["linhas_lidas"], 3);
+        meio.as_object_mut().unwrap().remove("fonte");
+        assert_eq!(meio, st2.metricas.agressao.json(20));
+        let mut por_linha = wt_core::fita_mesa::leitura_agressao_pasta(
+            &dir, wt_core::fita_mesa::Corte { ate_ms: None, ate_linha: Some(3) }, 20).unwrap();
+        por_linha.as_object_mut().unwrap().remove("fonte");
+        assert_eq!(por_linha, meio);
+    }
+
+    #[test]
+    fn marcas_de_agressao_no_grafico_pela_recepcao() {
+        // 300 rajadas pequenas montam a referência de tamanho; depois uma
+        // compra grande e negócios até passar o horizonte de 5 s
+        let tr = |t: i64, hora: i64, p: &str, q: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora + 30,
+            "raw": {"e": "trade", "E": hora + 2, "t": t, "p": p, "q": q, "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        let (mut t, mut hora) = (1i64, 1_000_000i64);
+        for i in 0..300 {
+            let (p, m) = if i % 2 == 0 { ("90000.00", false) } else { ("89999.99", true) };
+            linhas.push(tr(t, hora, p, "0.00001000", m));
+            t += 1;
+            hora += 50;
+        }
+        let hora_grande = hora;
+        linhas.push(tr(t, hora, "90000.00", "1.50000000", false));
+        t += 1;
+        for _ in 0..120 {
+            hora += 50;
+            linhas.push(tr(t, hora, "89999.99", "0.00001000", true));
+            t += 1;
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": hora + 1000}));
+        let dir = sessao_sintetica("marcas-grafico", &linhas);
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        let marcas = e["metricas"]["marcas_agressao"].as_array().expect("marcas").clone();
+        let grande = marcas.iter()
+            .find(|k| k["lado"] == "compra" && k["grande"] == true)
+            .unwrap_or_else(|| panic!("sem marca da compra grande: {marcas:?}"));
+        // eixo do gráfico = recepção local (30 ms depois do T no teste)
+        assert_eq!(grande["recep_ms"], hora_grande + 30);
+        assert_eq!(grande["hora_ms"], hora_grande);
+        assert_eq!(grande["quantidade_sats"], 150_000_000);
+        // tudo dentro da janela das velas exibidas
+        let vel = e["metricas"]["velas"].as_array().unwrap();
+        let per = e["metricas"]["periodo_ms"].as_i64().unwrap();
+        let ini = vel.first().unwrap()["ini_ms"].as_i64().unwrap();
+        let fim = vel.last().unwrap()["ini_ms"].as_i64().unwrap() + per;
+        assert!(marcas.iter().all(|k| {
+            let r = k["recep_ms"].as_i64().unwrap();
+            r >= ini && r < fim
+        }));
+        // r25: Super DOM no mesmo instante: só o que já passou
+        let d = &e["dom"];
+        assert_eq!(d["linhas"].as_array().unwrap().len(), 2 * dom::LINHAS + 1, "{d}");
+        assert_eq!(d["ultimo"]["lado"], "venda");
+        assert_eq!(d["agora_ms"], e["relogio_ms"]);
+        // janela de 60 s: a compra grande (6 s antes do fim) entra inteira
+        assert!(d["exec_janela"]["compra_sats"].as_u64().unwrap() >= 150_000_000);
+        st.dom_passo = dom::validar_passo(1).unwrap();
+        assert_eq!(estado_json(&st)["dom"]["passo_micros"], 10_000);
+        // r60: escada parada, rolada 3 linhas para cima, e centralizar de novo
+        assert_eq!(d["centralizar"]["modo"], "sempre");
+        set_dom_centro(&mut st, Some("nunca"), None, None, 0).unwrap();
+        let c0 = estado_json(&st)["dom"]["centro_micros"].as_i64().unwrap();
+        set_dom_centro(&mut st, None, None, Some("rolar"), 3).unwrap();
+        let d2 = estado_json(&st)["dom"].clone();
+        assert_eq!(d2["centro_micros"].as_i64().unwrap(), c0 + 3 * 10_000);
+        assert_eq!(d2["centralizar"]["modo"], "nunca");
+        set_dom_centro(&mut st, None, None, Some("rolar"), 100).unwrap();
+        assert_eq!(estado_json(&st)["dom"]["centralizar"]["preco_atual"], "abaixo");
+        set_dom_centro(&mut st, None, None, Some("centralizar"), 0).unwrap();
+        assert_eq!(estado_json(&st)["dom"]["centralizar"]["preco_atual"], "dentro");
+        assert!(set_dom_centro(&mut st, Some("cada"), Some(0), None, 0).is_err());
+        assert!(set_dom_centro(&mut st, None, None, Some("pular"), 0).is_err());
+        set_dom_centro(&mut st, Some("sempre"), None, None, 0).unwrap();
+        assert!(set_dom_centro(&mut st, None, None, Some("rolar"), 1).is_err());
+        // r26: a compra grande vira alerta, com o aviso de que não é sinal
+        let al = &e["alertas"];
+        assert!(al["lista"].as_array().unwrap().iter()
+            .any(|x| x["lado"] == "compra" && x["quantidade_sats"] == 150_000_000), "{al}");
+        assert!(al["aviso"].as_str().unwrap().contains("não sinal de entrada"));
+        // r27: mapa de calor só entra no estado quando ligado; o livro do
+        // snapshot (antes das velas) vale desde o início da janela
+        assert!(e["metricas"]["mapa_calor"].is_null());
+        st.calor_on = true;
+        let ec = estado_json(&st);
+        let mc = &ec["metricas"]["mapa_calor"];
+        let cel = mc["celulas"].as_array().expect("celulas");
+        assert_eq!(cel.len(), 1, "{mc}");
+        assert_eq!(cel[0][0], ini);
+        assert_eq!(cel[0][1], ec["relogio_ms"]);
+        assert_eq!(cel[0][2], 90_000_000_000i64);
+        assert_eq!(cel[0][3], 100_000_000); // 1 BTC de compra em 90000,00
+        assert_eq!(cel[0][4], 0); // venda em 90001,00: faixa além do pior nível, fora
+        st.calor_on = false;
+        // período de 5 min aceito pela mesma rotina do seletor
+        set_periodo_ui(&mut st, 300_000).unwrap();
+        let e5 = estado_json(&st);
+        assert_eq!(e5["metricas"]["periodo_ms"], 300_000);
+        assert_eq!(e5["metricas"]["marcas_agressao"], e["metricas"]["marcas_agressao"]);
+        assert!(set_periodo_ui(&mut st, 120_000).is_err());
+    }
+
+    #[test]
+    fn backtest_na_gravacao_carregada() {
+        let tr = |t: i64, hora: i64, p: &str, q: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": p, "q": q, "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        for i in 0..40 {
+            linhas.push(tr(i + 1, 1100 + i * 100, "90001.00", "0.50000000", false));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 9000}));
+        let dir = sessao_sintetica("backtest", &linhas);
+        let st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        let (fita, meta) = backtest_sessao(&st).unwrap();
+        let p = ParamsBacktest { limiar_sats: 500_000_000, latencia_ms: 0, sem_entrada_no_fim: false, ..Default::default() };
+        let r = backtest_fita(&fita, &meta, None, &p).unwrap();
+        // saldo comprador de 5 BTC: uma compra a mercado no ask da gravação
+        assert_eq!(r["resumo"]["propostas"], 1, "{r}");
+        assert_eq!(r["execucoes"][0]["lado"], "compra");
+        assert_eq!(r["execucoes"][0]["preco_micros"], 90_001_000_000i64);
+        assert_eq!(r["resumo"]["conflitos"], 0);
+        // sem sessão: erro claro, sem rodar nada
+        assert!(backtest_sessao(&EstadoFeed::novo()).is_err());
+    }
+
+    #[test]
+    fn fita_filtra_por_tamanho_e_lado_sem_mexer_no_saldo() {
+        let tr = |t: i64, hora: i64, q: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": "90001.00", "q": q, "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        for i in 0..300 {
+            // a cada 50, um negócio grande de venda (2 BTC); o resto 0,01 de compra
+            let (q, m) = if i % 50 == 0 { ("2.00000000", true) } else { ("0.01000000", false) };
+            linhas.push(tr(i + 1, 1100 + i * 10, q, m));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 9000}));
+        let dir = sessao_sintetica("fita-filtro", &linhas);
+        let mut st = estado_com(&dir);
+        while processar_proxima(&mut st) {}
+        let sem = estado_json(&st);
+        assert_eq!(sem["negocios"].as_array().unwrap().len(), FITA_EXIBIDA);
+        assert_eq!(sem["fita_filtro"]["ativo"], false);
+        // só os grandes: os 6 aparecem, mesmo fora das últimas 140 linhas
+        set_fita_filtro(&mut st, 100_000_000, "todos", 0).unwrap();
+        let e = estado_json(&st);
+        let rows = e["negocios"].as_array().unwrap();
+        assert_eq!(rows.len(), 6);
+        assert!(rows.iter().all(|r| r["agressor"] == "sell"), "{rows:?}");
+        assert_eq!(e["fita_filtro"]["varridos"], 300);
+        assert_eq!(e["fita_filtro"]["limite_busca"], false);
+        // saldo da linha e totais não mudam com o filtro
+        assert_eq!(e["metricas"], sem["metricas"]);
+        // só compra, com realce a partir de 0,01
+        set_fita_filtro(&mut st, 0, "buy", 1_000_000).unwrap();
+        let e = estado_json(&st);
+        let rows = e["negocios"].as_array().unwrap();
+        assert_eq!(rows.len(), FITA_EXIBIDA);
+        assert!(rows.iter().all(|r| r["agressor"] == "buy" && r["grande"] == true));
+        assert!(set_fita_filtro(&mut st, 0, "qualquer", 0).is_err());
+        // ordem de chegada preservada (mais antigo primeiro)
+        let ts: Vec<i64> = rows.iter().map(|r| r["t"].as_i64().unwrap()).collect();
+        assert!(ts.windows(2).all(|w| w[0] < w[1]));
+        // r59: regra "menor que 1": nenhum dos 6 grandes; corretora vazia na Binance
+        set_fita_filtro_r59(&mut st, 100_000_000, "todos", 0, "menor", 0).unwrap();
+        let e = estado_json(&st);
+        let rows = e["negocios"].as_array().unwrap();
+        assert!(!rows.is_empty() && rows.iter().all(|r| r["agressor"] != "sell" || r["qtd_btc"] != "1.00000000"));
+        assert!(rows.iter().all(|r| r["compradora"].is_null() && r["vendedora"].is_null()));
+        assert_eq!(e["fita_filtro"]["regra"], "menor");
+        assert!(set_fita_filtro_r59(&mut st, 0, "todos", 0, "quase", 0).is_err());
+        assert!(set_fita_filtro_r59(&mut st, 0, "todos", 0, "igual", -1).is_err());
+        // período curto: só o fim da fita
+        set_fita_filtro_r59(&mut st, 0, "todos", 0, "maior_igual", 1).unwrap();
+        let n = estado_json(&st)["negocios"].as_array().unwrap().len();
+        assert!(n < FITA_EXIBIDA, "{n}");
+        // abas: Ordem Original e Saldo por faixa com o que já foi processado
+        let o = fita_abas_json(&st, "ordem_original", &json!({"side": "sell", "lot": 100_000_000}), 50, 60_000).unwrap();
+        assert_eq!(o["total"], 6, "{o}");
+        let sd = fita_abas_json(&st, "saldo", &json!({}), 50, 60_000).unwrap();
+        assert_eq!(sd["agrupado"]["por"], "faixa");
+        assert!(fita_abas_json(&st, "x", &json!({}), 50, 60_000).is_err());
+    }
+
+    #[test]
+    fn range_segue_a_fita_e_recomeca_na_sessao_nova() {
+        let tr = |t: i64, hora: i64, p: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": p, "q": "0.10000000", "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        // sobe de 0,01 em 0,01 por 40 negócios: com 10 passos, 4 velas
+        for i in 0..40 {
+            let p = format!("{:.2}", 90001.00 + i as f64 * 0.01);
+            linhas.push(tr(i + 1, 1100 + i * 10, &p, i % 4 == 0));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 9000}));
+        let dir = sessao_sintetica("range", &linhas);
+        let mut st = estado_com(&dir);
+        assert!(estado_json(&st)["range"].is_null());
+        set_range(&mut st, 10).unwrap();
+        for _ in 0..21 {
+            processar_proxima(&mut st);
+        }
+        let meio = estado_json(&st)["range"].clone();
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        let v = e["range"]["velas"].as_array().unwrap();
+        assert_eq!(e["range"]["passos"], 10);
+        assert_eq!(v.len(), 4, "{v:?}");
+        assert!(v.iter().all(|x| x["h"].as_i64().unwrap() - x["l"].as_i64().unwrap() <= 100_000));
+        assert_eq!(v.iter().map(|x| x["n"].as_u64().unwrap()).sum::<u64>(), 40);
+        assert_eq!(v[3]["parcial"], true);
+        assert_eq!(v[0]["parcial"], false);
+        // sem futuro: no meio só os negócios já processados
+        let n_meio: u64 = meio["velas"].as_array().unwrap().iter().map(|x| x["n"].as_u64().unwrap()).sum();
+        assert_eq!(n_meio as usize, st_negocios_ate(&linhas, 21));
+        // desligar e valores inválidos
+        assert!(set_range(&mut st, -1).is_err());
+        set_range(&mut st, 0).unwrap();
+        assert!(estado_json(&st)["range"].is_null());
+    }
+
+    #[test]
+    fn exportar_so_o_que_foi_processado() {
+        let tr = |t: i64, hora: i64, p: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": p, "q": "0.10000000", "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        for i in 0..10 {
+            linhas.push(tr(i + 1, 1100 + i * 300, "90001.00", i % 2 == 0));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 9000}));
+        let dir = sessao_sintetica("exportar", &linhas);
+        let mut st = estado_com(&dir);
+        assert!(exportar_csv(&st, 0).is_err(), "nada processado não exporta");
+        for _ in 0..5 {
+            processar_proxima(&mut st);
+        }
+        let r = exportar_csv(&st, 1_765_674_123_004).unwrap();
+        let pasta = std::path::PathBuf::from(r["pasta"].as_str().unwrap());
+        assert!(pasta.starts_with(std::path::Path::new(&dir).join("exportacoes")));
+        let neg = std::fs::read_to_string(pasta.join("negocios.csv")).unwrap();
+        // 5 linhas processadas = snapshot + 4 negócios; nada adiante
+        assert_eq!(neg.lines().count(), 1 + st_negocios_ate(&linhas, 5));
+        assert_eq!(r["negocios"], st_negocios_ate(&linhas, 5));
+        let velas = std::fs::read_to_string(pasta.join("velas.csv")).unwrap();
+        let soma: u64 = velas.lines().skip(1)
+            .map(|l| l.split(',').last().unwrap().parse::<u64>().unwrap()).sum();
+        assert_eq!(soma as usize, st_negocios_ate(&linhas, 5));
+        let vp = std::fs::read_to_string(pasta.join("volume_preco.csv")).unwrap();
+        assert!(vp.lines().nth(1).unwrap().starts_with("90001,90001000000,0.4,"), "{vp}");
+        // segunda exportação no mesmo instante vai para outra pasta
+        let r2 = exportar_csv(&st, 1_765_674_123_004).unwrap();
+        assert_ne!(r["pasta"], r2["pasta"]);
+    }
+
+    #[test]
+    fn saldo_acumulado_parte_da_sessao_nao_da_janela() {
+        let tr = |t: i64, hora: i64, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": "90001.00", "q": "0.10000000", "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        // 1000 velas de 1 s: compra nas 100 primeiras, depois alterna
+        for i in 0..1000i64 {
+            linhas.push(tr(i + 1, 2_000 + i * 1000, i >= 100 && i % 2 == 1));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 2_000_000}));
+        let dir = sessao_sintetica("cvd", &linhas);
+        let mut st = estado_com(&dir);
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        let v = e["metricas"]["velas"].as_array().unwrap();
+        assert_eq!(v.len(), 900);
+        let soma: i128 = v.iter().map(|x| x["liq_sats"].as_i64().unwrap() as i128).sum();
+        let ult = v.last().unwrap()["saldo_acum_sats"].as_i64().unwrap() as i128;
+        // 100 compras fora da janela entram no acumulado
+        assert_eq!(ult, soma + 100 * 10_000_000);
+        assert_eq!(ult, (100 + 450 - 450) * 10_000_000);
+        let pri = &v[0];
+        assert_eq!(pri["saldo_acum_sats"].as_i64().unwrap() as i128,
+                   100 * 10_000_000 + pri["liq_sats"].as_i64().unwrap() as i128);
+    }
+
+    fn st_negocios_ate(linhas: &[Value], n: usize) -> usize {
+        linhas[..n].iter().filter(|v| v["tipo"] == "trade").count()
+    }
+
+    #[test]
+    fn backtest_sem_tela_igual_ao_da_mesa() {
+        let tr = |t: i64, hora: i64, p: &str, q: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": p, "q": q, "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        for i in 0..40 {
+            linhas.push(tr(i + 1, 1100 + i * 100, "90001.00", "0.50000000", false));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 9000}));
+        let dir = sessao_sintetica("backtest-sem-tela", &linhas);
+        let pasta = dir.to_str().unwrap();
+        let st = estado_com(&dir);
+        let (fita, meta) = backtest_sessao(&st).unwrap();
+        let p = ParamsBacktest { limiar_sats: 500_000_000, latencia_ms: 0, sem_entrada_no_fim: false, ..Default::default() };
+        let tela = backtest_fita(&fita, &meta, None, &p).unwrap();
+        let cli = backtest_pasta(pasta, Some(r#"{"limiar_sats":500000000,"latencia_ms":0,"sem_entrada_no_fim":false}"#)).unwrap();
+        assert_eq!(cli, tela);
+        assert_eq!(cli["resumo"]["propostas"], 1);
+        // campo desconhecido ou JSON inválido: erro, sem rodar
+        assert!(backtest_pasta(pasta, Some(r#"{"alavancagem":10}"#)).unwrap_err().contains("desconhecido"));
+        assert!(backtest_pasta(pasta, Some("{")).is_err());
+        // gravação sem fim de coleta: bloqueada pelo mesmo portão
+        let aberta = sessao_sintetica("backtest-sem-fim", &linhas[..linhas.len() - 1]);
+        assert!(backtest_pasta(aberta.to_str().unwrap(), None).is_err());
     }
 
     #[test]
@@ -3876,9 +5737,10 @@ mod testes {
             m.registrar(&LinhaNegocio {
                 linha: (i + 2) as u64, t: i, preco_micros: p, qtd_sats: q,
                 agressor: if i % 2 == 0 { "buy" } else { "sell" },
-                e_ms: None, recep_ms: 1000 + i * 1000,
+                e_ms: None, t_ms: None, recep_ms: 1000 + i * 1000,
                 saldo_compra_sats: 0, saldo_venda_sats: 0, conta: true,
-            });
+                compradora: None, vendedora: None,
+            }, None);
         }
         assert!(m.vwap_serie.len() <= 8192, "série com teto");
         assert!(m.vwap_serie.len() > 2000, "decimação gradual");
@@ -3934,7 +5796,7 @@ mod testes {
         assert!(bloqueios.is_empty(), "{:?}", bloqueios);
         let mut m = Metricas::novo(1000);
         for n in &s.negocios {
-            m.registrar(n);
+            m.registrar(n, None);
         }
         assert_eq!(m.n_contados, 4, "reenvio exato conta uma única vez");
         let c1 = m.candles.get(&1).unwrap();
@@ -4013,5 +5875,107 @@ mod testes {
         assert!(!e3["sessao"].is_null());
         assert_eq!(e3["progresso"]["processado"], 0);
         assert_eq!(e3["saldo"]["liquido_sats"], 0);
+    }
+
+    #[test]
+    fn r63_livro_cruzado_nao_serve_para_dom_simulador_agente() {
+        let dir = sessao_sintetica("r63-cruzado", &[
+            snapshot(1000),
+            trade(1, 1010, "90000.50", "0.50000000", Some(false)),
+            // compra em 90002 com a venda ainda em 90001: livro cruzado
+            depth(1100, 2, 2, &[("90002.00", "1.0")], &[]),
+            trade(2, 1200, "90001.00", "0.25000000", Some(true)),
+            trade(3, 5000, "90001.00", "0.25000000", Some(true)),
+            json!({"tipo": "fim_coleta", "received_local_ms": 6000}),
+        ]);
+        let mut st = estado_com(&dir);
+        assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
+        while st.pos < 3 { processar_proxima(&mut st); }
+        assert!(st.replay.livro.cruzado());
+        let d = dom_estado(&st);
+        assert_eq!(d["livro_valido"], false, "DOM não mostra profundidade de livro cruzado");
+        assert_eq!(d["melhor_compra_micros"], Value::Null);
+        let (_, _, livro_ok) = agente_contexto(&st, wall_ms());
+        assert!(!livro_ok, "agente não opera com livro cruzado");
+        let id = st.ordens.propor(&ordens::Pedido { lado: "compra".into(), qtd_sats: 1_000_000,
+                                                    tipo: ordens::Tipo::Mercado, preco_micros: None }).unwrap();
+        st.ordens.aprovar(id).unwrap();
+        while processar_proxima(&mut st) {}
+        let o = st.ordens.json();
+        assert_eq!(o["ordens"][0]["executado_sats"], 0, "simulador não executa contra livro cruzado: {o}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Gravação sintética coerente: livro que não cruza, negócios na melhor
+    /// oferta, um reenvio, um agressor desconhecido e um buraco no número.
+    fn sessao_coerente(nome: &str, passos: usize) -> std::path::PathBuf {
+        let mut semente: u64 = 42;
+        let mut rnd = move |n: u64| { semente = semente.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (semente >> 33) % n };
+        let px = |c: i64| format!("{}.{:02}", c / 100, c % 100);
+        let q8 = |x: u64| format!("{}.{:08}", x / 100_000_000, x % 100_000_000);
+        let t0 = 1_765_600_000_000i64;
+        let mut linhas = vec![json!({"tipo": "snapshot", "received_local_ms": t0, "last_update_id": 100,
+            "bids": (1..20).map(|k| json!([px(9_000_000 - k), "1.0"])).collect::<Vec<_>>(),
+            "asks": (1..20).map(|k| json!([px(9_000_000 + k), "1.0"])).collect::<Vec<_>>()})];
+        let (mut bb, mut ba) = (9_000_000 - 1, 9_000_000 + 1);
+        let (mut uid, mut tid, mut t) = (100u64, 5000i64, t0);
+        for passo in 0..passos {
+            t += 100;
+            let drift = rnd(3) as i64 - 1;
+            let (nb, na) = (bb + drift, bb + drift + 1 + rnd(2) as i64);
+            let mut b = Vec::new();
+            let mut a = Vec::new();
+            for p in (nb + 1)..=(bb.max(nb) + 1) { b.push(json!([px(p), "0"])); }
+            for p in (ba.min(na) - 1)..na { a.push(json!([px(p), "0"])); }
+            for k in 0..20 {
+                b.push(json!([px(nb - k), q8(1_000_000 * (1 + rnd(300)))]));
+                a.push(json!([px(na + k), q8(1_000_000 * (1 + rnd(300)))]));
+            }
+            bb = nb; ba = na;
+            uid += 1;
+            linhas.push(json!({"tipo": "depth", "received_local_ms": t + 3, "raw": {"e": "depthUpdate",
+                "E": t, "s": "BTCUSDT", "U": uid, "u": uid, "b": b, "a": a}}));
+            for k in 0..rnd(4) as i64 {
+                tid += if passo == passos / 3 && k == 0 { 2 } else { 1 };
+                let compra = rnd(2) == 0;
+                let mut raw = json!({"e": "trade", "E": t + 5 + k, "s": "BTCUSDT", "t": tid,
+                    "p": px(if compra { ba } else { bb }), "q": q8(1_000 * (1 + rnd(5_000))),
+                    "T": t + 4 + k, "m": !compra});
+                if passo == passos / 2 && k == 0 { raw.as_object_mut().unwrap().remove("m"); }
+                let l = json!({"tipo": "trade", "received_local_ms": t + 8 + k, "raw": raw});
+                linhas.push(l.clone());
+                if passo == passos / 4 && k == 0 { linhas.push(l); }
+            }
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": t + 500}));
+        sessao_sintetica(nome, &linhas)
+    }
+
+    #[test]
+    fn r63_conferencia_passa_numa_gravacao_coerente() {
+        let dir = sessao_coerente("r63-conferir", 1500);
+        let (v, texto) = conferir::conferir_pasta(dir.to_str().unwrap(), 10).unwrap();
+        assert_eq!(v["resultado"], "PASS", "{texto}");
+        let chaves: Vec<&str> = v["conferencias"].as_array().unwrap().iter()
+            .map(|c| c["chave"].as_str().unwrap()).collect();
+        for k in ["saldo", "fita", "desconhecido", "resumo", "vwap", "velas", "volpreco", "footprint",
+                  "fita_abas", "dom", "livro", "agressao", "tendencia", "alertas", "range", "calor",
+                  "ordens_mercado", "ordens_limite", "ordens_cancelar", "agente_aprovacao", "agente_autonomo",
+                  "agente_recusas", "agente_parada", "agente_fim", "leitor", "exportar", "backtest"] {
+            assert!(chaves.contains(&k), "faltou a conferência {k}: {chaves:?}");
+        }
+        assert!(texto.contains("Reenvios (contados uma vez): 1"), "{texto}");
+        assert!(texto.contains("buracos no número do negócio): 1"), "{texto}");
+        // só lê a gravação: nada novo na pasta da sessão
+        let mut arquivos: Vec<String> = std::fs::read_dir(&dir).unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+        arquivos.sort();
+        assert_eq!(arquivos, vec!["captura.json", "fita-raw.jsonl"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r63_conferencia_acusa_gravacao_inexistente() {
+        assert!(conferir::conferir_pasta("/caminho/que/nao/existe", 5).is_err());
     }
 }

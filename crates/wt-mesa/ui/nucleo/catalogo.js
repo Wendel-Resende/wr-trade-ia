@@ -1,0 +1,25 @@
+// Catálogo das ferramentas da mesa: id → [seção antiga, nome]. Os ids não
+// mudam: os desktops guardados dependem deles.
+const CATALOGO = {
+  livro:    ["sec-livro", "Livro de ofertas"],
+  fita:     ["sec-fita", "Fita de negócios"],
+  agressao: ["sec-agressao", "Leitura de agressão"],
+  alertas:  ["sec-alertas", "Alertas de fluxo"],
+  candles:  ["sec-candles", "Candles"],
+  cvd:      ["sec-cvd", "Saldo acumulado"],
+  forca:    ["sec-forca", "Força de Agressão"],
+  pivot:    ["sec-pivot", "Calculadora Pivot"],
+  coloracao: ["sec-coloracao", "Regras de coloração"],
+  cotacoes: ["sec-cotacoes", "Monitor de cotações"],
+  agente:   ["sec-agente", "Agente de IA"],
+  volliq:   ["sec-volliq", "Volume e saldo"],
+  perfil:   ["sec-perfil", "Perfil de volume"],
+  range:    ["sec-range", "Candles de range"],
+  foot:     ["sec-foot", "Footprint"],
+  dom:      ["sec-dom", "Super DOM"],
+  sim:      ["sec-sim", "Boleta simulada"],
+  repouso:  ["sec-repouso", "Repouso no livro"],
+  velas:    ["sec-velas", "Tabela de velas"],
+  volpreco: ["sec-volpreco", "Volume por preço"],
+  bt:       ["sec-bt", "Backtest"],
+};

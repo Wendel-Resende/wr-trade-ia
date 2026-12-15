@@ -58,6 +58,8 @@ A política de risco do backtest é a padrão da plataforma (R$ 10 mil de
 nocional, 20% de concentração), só sem o limite de propostas por hora.
 Para testar outra política, altere `bt.policy` antes de rodar.
 
+Para testar estratégias de fluxo na tela da mesa, veja `docs/BACKTEST-FLUXO.md` (r28).
+
 ## Limitações conhecidas
 
 - O modelo de fila é uma estimativa. Sem dados por ordem (MBO), não dá para

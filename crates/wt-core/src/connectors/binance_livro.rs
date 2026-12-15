@@ -72,12 +72,17 @@ pub fn parse_1e8(texto: &str) -> Option<i128> {
 /// E múltiplo do tick (0,01 USDT = 10.000 micros): fora disso é recusado,
 /// não arredondado.
 pub fn parse_preco_micros(texto: &str) -> Option<PrecoMicros> {
+    parse_preco_micros_tick(texto, TICK_MICROS)
+}
+
+/// Mesmo critério com o passo de preço do ativo da sessão (r34).
+pub fn parse_preco_micros_tick(texto: &str, tick: PrecoMicros) -> Option<PrecoMicros> {
     let v = parse_1e8(texto)?;
     if v % 100 != 0 {
         return None; // precisão além de milionésimos
     }
     let micros = (v / 100) as PrecoMicros;
-    if micros % TICK_MICROS != 0 {
+    if tick <= 0 || micros % tick != 0 {
         return None; // fora da grade do tick
     }
     Some(micros)
@@ -280,6 +285,18 @@ impl Livro {
         &self.estado
     }
 
+    /// Melhor compra acima da melhor venda (mesma regra do estado exibido).
+    /// O livro técnico pode seguir `Valido`, mas a profundidade não serve.
+    pub fn cruzado(&self) -> bool {
+        matches!((self.melhor_compra(), self.melhor_venda()), (Some((b, _)), Some((a, _))) if b > a)
+    }
+
+    /// r63: válido e sem cruzar. Só assim o livro serve para a escada do
+    /// DOM, o simulador, o agente, o repouso e o mapa de calor.
+    pub fn utilizavel(&self) -> bool {
+        matches!(self.estado, EstadoLivro::Valido) && !self.cruzado()
+    }
+
     pub fn ultimo_update_id(&self) -> Option<u64> {
         self.ultimo_update_id
     }
@@ -330,6 +347,24 @@ impl Livro {
     pub fn niveis(&self) -> (usize, usize) {
         (self.bids.len(), self.asks.len())
     }
+
+    /// Quantidade em repouso num preço de um lado (`compra` = bids).
+    /// `None` quando o livro não está válido, o lado está vazio ou o preço
+    /// fica além do pior nível conhecido daquele lado (fora da profundidade
+    /// mantida: não se inventa zero). Dentro da faixa e sem nível: `Some(0)`.
+    pub fn repouso_em(&self, compra: bool, preco: PrecoMicros) -> Option<QtdSats> {
+        if !matches!(self.estado, EstadoLivro::Valido) {
+            return None;
+        }
+        let lado = if compra { &self.bids } else { &self.asks };
+        let (min, max) = (*lado.keys().next()?, *lado.keys().next_back()?);
+        // bids: o pior é o menor preço; asks: o pior é o maior preço
+        let fora = if compra { preco < min } else { preco > max };
+        if fora {
+            return None;
+        }
+        Some(lado.get(&preco).copied().unwrap_or(0))
+    }
 }
 
 #[cfg(test)]
@@ -351,6 +386,25 @@ mod testes {
             },
         );
         l
+    }
+
+    #[test]
+    fn livro_cruzado_nao_e_utilizavel() {
+        let mut l = livro_base();
+        assert!(l.utilizavel());
+        assert!(!l.cruzado());
+        // compra acima da melhor venda: técnico segue válido, mas cruzou
+        let r = l.aplicar_diff(&DiffDepth { event_ms: 1_100, first_update_id: 101, last_update_id: 101,
+                                            bids: vec![(91_500, 10)], asks: vec![] });
+        assert!(matches!(r, Acao::Aplicado), "{r:?}");
+        assert!(matches!(l.estado(), EstadoLivro::Valido));
+        assert!(l.cruzado());
+        assert!(!l.utilizavel());
+        // a venda que cruzava sai: volta a servir
+        l.aplicar_diff(&DiffDepth { event_ms: 1_200, first_update_id: 102, last_update_id: 102,
+                                    bids: vec![], asks: vec![(91_000, 0)] });
+        assert!(!l.cruzado());
+        assert!(l.utilizavel());
     }
 
     #[test]

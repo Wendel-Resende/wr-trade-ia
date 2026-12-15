@@ -1194,6 +1194,36 @@ def caso_verificador_mutacao_idade():
     return True, "mutações de idade, estado exibido e índice de quadro -> FAIL"
 
 
+
+def caso_ativo_exchange_info():
+    """r34: passo de preço, base e cotação lidos da resposta pública de
+    exchangeInfo; símbolo inexistente, fora de negociação ou sem passo é
+    erro (nunca se chuta). Sem rede: só a função pura."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import binance_livro_capture as cap
+    dados = {"symbols": [{
+        "symbol": "ETHUSDT", "status": "TRADING", "baseAsset": "ETH", "quoteAsset": "USDT",
+        "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.01000000"},
+                    {"filterType": "LOT_SIZE", "stepSize": "0.00010000"}]}]}
+    a = cap.ativo_de_exchange_info(dados, "ethusdt")
+    if (a["simbolo"], a["tick"], a["base"], a["cotacao"]) != ("ETHUSDT", "0.01000000", "ETH", "USDT"):
+        return False, f"ativo errado: {a}"
+    erros = 0
+    for d, s in [(dados, "SOLUSDT"),
+                 ({"symbols": [dict(dados["symbols"][0], status="BREAK")]}, "ETHUSDT"),
+                 ({"symbols": [dict(dados["symbols"][0], filters=[])]}, "ETHUSDT"),
+                 (dados, "ETH-USDT")]:
+        try:
+            cap.ativo_de_exchange_info(d, s)
+        except ValueError:
+            erros += 1
+    if erros != 4:
+        return False, f"só {erros}/4 casos inválidos recusados"
+    snap, stream = cap.urls_do_simbolo("ethusdt")
+    if "symbol=ETHUSDT" not in snap or "ethusdt@trade/ethusdt@depth@100ms" not in stream:
+        return False, f"URLs erradas: {snap} {stream}"
+    return True, "ETHUSDT lido; inexistente, parado, sem passo e símbolo inválido recusados"
+
 CASOS = [
     ("snapshot + diffs contínuos", caso_snapshot_e_diffs),
     ("remoção por quantidade zero", caso_remocao_por_zero),
@@ -1226,6 +1256,7 @@ CASOS = [
     ("captura: estouro repetido", caso_estouro_repetido),
     ("idade: quadros unificados", caso_idade_quadros),
     ("verificador: mutação de idade/estado/índice", caso_verificador_mutacao_idade),
+    ("ativo: passo de preço da lista pública", caso_ativo_exchange_info),
 ]
 
 

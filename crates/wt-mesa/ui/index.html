@@ -3,1240 +3,664 @@
 <head>
 <meta charset="utf-8" />
 <title>WR Trade IA — Mesa de Replay</title>
-<style>
-  :root {
-    --bg: #0a0e14; --panel: #10151d; --panel2: #0d1219; --line: #1d2733;
-    --txt: #d7e0ea; --dim: #7a8699; --green: #2ecc71; --red: #e74c3c;
-    --amber: #d29922; --blue: #58a6ff; --bid: #16321f; --ask: #321616;
-  }
-  * { box-sizing: border-box; margin: 0; }
-  html, body { height: 100%; }
-  body { background: var(--bg); color: var(--txt);
-         font: 13px/1.4 Consolas, "Cascadia Mono", "Segoe UI", monospace;
-         display: flex; flex-direction: column; overflow: hidden; }
-  header { padding: 8px 14px; border-bottom: 1px solid var(--line);
-           display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
-           background: var(--panel); }
-  header h1 { font-size: 14px; letter-spacing: .4px; color: var(--txt); }
-  .chip { color: var(--dim); font-size: 12px; }
-  .chip b { color: var(--txt); font-weight: 600; }
-  .badge { padding: 2px 10px; border-radius: 4px; font-weight: 700; font-size: 12px; }
-  .badge.valido { background: #12351f; color: var(--green); border: 1px solid var(--green); }
-  .badge.defasado { background: #33270d; color: var(--amber); border: 1px solid var(--amber); }
-  .badge.ressinc { background: #331212; color: var(--red); border: 1px solid var(--red); }
-  .badge.final { background: var(--panel); color: var(--dim); border: 1px solid var(--line); }
-  .foot th.aberta { color: var(--amber); }
-  #tooltip-celula { position: fixed; z-index: 40; display: none; pointer-events: none;
-    background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
-    padding: 6px 10px; font-size: 12px; color: var(--txt); white-space: pre;
-    box-shadow: 0 4px 14px rgba(0,0,0,.5); }
-  .toolbar { padding: 6px 14px; border-bottom: 1px solid var(--line);
-             display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-             background: var(--panel2); }
-  .toolbar select { background: var(--panel); color: var(--txt);
-             border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
-  input[type=text] { flex: 1; background: var(--panel); color: var(--txt);
-                     border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px;
-                     font: inherit; }
-  button, select { background: var(--panel); color: var(--txt); border: 1px solid var(--line);
-                   border-radius: 4px; padding: 4px 12px; cursor: pointer; font: inherit; }
-  button:hover { border-color: var(--blue); }
-  button.primary { border-color: var(--green); color: var(--green); }
-  button.warn { border-color: var(--amber); color: var(--amber); }
-  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.1fr 1fr;
-         grid-template-rows: minmax(0, 1fr) minmax(0, 360px);
-         gap: 1px; background: var(--line); overflow: auto; }
-  .linha2 { grid-column: 1 / -1; display: grid; grid-template-columns: 1.2fr 1fr;
-            gap: 1px; background: var(--line); overflow: hidden; min-height: 0; }
-  .linha2.graficos { grid-template-columns: 1.5fr 1fr 1fr; }
-  .linha2 > section { background: var(--panel2); overflow: auto; padding: 6px 10px;
-                      min-height: 0; }
-  .chart { width: 100%; height: calc(100% - 24px); min-height: 240px; }
-  .chart svg { display: block; width: 100%; height: 100%; }
-  .empty { display: grid; place-content: center; height: 100%; color: var(--dim);
-           text-align: center; padding: 10px; }
-  @media (max-width: 1100px) {
-    /* janela estreita: controles fixos fora do main; o conteúdo rola
-       para os gráficos manterem altura legível (nada cortado) */
-    main { grid-template-columns: 1fr; overflow: auto;
-           grid-template-rows: minmax(240px, 320px) minmax(200px, 260px) auto; }
-    /* empilhamento com ALTURA FIXA por painel: o grid de main não
-       garante a altura da linha dos gráficos em janela estreita */
-    .linha2 { display: block; }
-    .linha2 > section { height: 300px; margin-bottom: 1px; }
-    /* trilha auto de main colapsa a 0 quando as outras trilhas já
-       consomem a altura; o mínimo força a linha a existir e rolar */
-    #linha2-graficos { min-height: 902px; }
-    /* visão estreita: rótulos legíveis e títulos sem corte — o título
-       da fita flui (não fica preso em 24 px de altura) e o cabeçalho
-       da tabela gruda no topo da seção ao rolar */
-    .chip { font-size: 13px; }
-    .badge { font-size: 13px; }
-    #sec-fita h2 { position: relative; height: auto; min-height: 0;
-                   line-height: 1.3; padding: 4px 0; }
-    #sec-fita thead th { top: 0; }
-  }
-  /* footprint: estilo GLOBAL (fora do @media estreito): largura toda,
-     preço e tempo fixos na rolagem, C/V distinguíveis sem cor */
-  #sec-foot { grid-column: 1 / -1; min-height: 340px; padding: 8px 12px; }
-  #sec-foot h2 { font-size: 13px; color: var(--dim); margin: 4px 0 8px; }
-  .foot-grid { overflow: auto; max-height: 56vh; }
-  table.foot { border-collapse: separate; border-spacing: 0; font-size: 12px; }
-  table.foot th, table.foot td { border: 1px solid var(--line); padding: 3px 8px;
-    text-align: right; white-space: nowrap; }
-  table.foot thead th { position: sticky; top: 0; z-index: 2;
-    background: var(--panel2); }
-  table.foot th.txt, table.foot td.txt { text-align: left;
-    position: sticky; left: 0; z-index: 1; background: var(--panel2); }
-  table.foot td.cell { cursor: pointer; }
-  table.foot td.cell:hover, table.foot td.cell.sel { background: var(--panel); }
-  .fb { color: var(--green); display: block; }
-  .fs { color: var(--red); display: block; }
-  .fu { color: var(--dim); display: block; font-size: 10px; }
-  .fd { color: var(--txt); display: block; font-size: 10px; }
-  .foot-det { margin-top: 8px; padding: 8px 10px; background: var(--panel);
-    border: 1px solid var(--line); font-size: 12px; color: var(--txt);
-    white-space: pre-wrap; }
-  section { background: var(--panel2); overflow: auto; padding: 8px 12px; }
-  h2 { font-size: 12px; color: var(--dim); text-transform: uppercase;
-       letter-spacing: .6px; margin: 6px 0; line-height: 1.3;
-       white-space: normal; overflow-wrap: anywhere; }
-  table { width: 100%; border-collapse: collapse; }
-  td, th { padding: 1px 6px; text-align: right; white-space: nowrap; }
-  th { color: var(--dim); font-size: 12px; font-weight: 600; }
-  td.txt, th.txt { text-align: left; }
-  .bid td { background: var(--bid); }
-  .ask td { background: var(--ask); }
-  .bid.topo td { background: #1d4a2c; font-weight: 700; }
-  .ask.topo td { background: #4a1d1d; font-weight: 700; }
-  .parcial { color: var(--amber); font-weight: 700; }
-  /* títulos da fita visíveis ao rolar, sem recorte de linhas atrás:
-     bloco contínuo e opaco (h2 fixo + cabeçalho da tabela fixo) */
-  /* sem padding-top na seção: linhas não espiam atrás do título fixo */
-  #sec-fita { padding: 0 12px 8px; }
-  #sec-fita h2 { position: sticky; top: 0; z-index: 3; background: var(--panel2);
-                 margin: 0; height: 24px; line-height: 24px; padding: 0;
-                 box-shadow: 0 1px 0 var(--line); }
-  #sec-fita thead th { position: sticky; top: 24px; z-index: 2; background: var(--panel2);
-                       box-shadow: 0 1px 0 var(--line); }
-  .spread-row td { background: var(--panel); color: var(--amber); font-weight: 700;
-                   text-align: center; border-top: 1px solid var(--line);
-                   border-bottom: 1px solid var(--line); }
-  .bar { display: inline-block; height: 9px; background: #2c4a33; vertical-align: middle; }
-  .ask .bar { background: #4a2c2c; }
-  .ag-compra { color: var(--green); font-weight: 700; }
-  .ag-venda { color: var(--red); font-weight: 700; }
-  .ag-desc { color: var(--dim); }
-  .pos { color: var(--green); } .neg { color: var(--red); }
-  #bloqueio { padding: 26px; display: none; }
-  #bloqueio h1 { color: var(--red); font-size: 17px; margin-bottom: 12px; }
-  #bloqueio li { margin: 6px 0 6px 18px; color: var(--txt); }
-  .aviso { color: var(--dim); font-size: 11px; padding: 4px 14px;
-           border-top: 1px solid var(--line); background: var(--panel); }
-</style>
+<link rel="stylesheet" href="tema.css" />
 </head>
 <body>
 <header>
-  <h1>WR Trade IA · Mesa <span class="chip" id="chip-modo">(somente replay, offline — sem conta, sem sinal)</span></h1>
-  <span class="chip">sessão <b id="pasta">—</b></span>
-  <span class="chip">origem <b id="origem">—</b></span>
-  <span class="chip">símbolo <b id="simbolo">—</b></span>
-  <span class="chip" title="relógio de parede da instância da mesa (recepção local); não é hora de bolsa">relógio recep. local <b id="relogio">—</b></span>
-  <span class="chip">ref <b id="ref-rel">—</b></span>
-  <span class="chip">ciclo <b id="ciclo">—</b></span>
-  <span class="chip" title="progresso da fila; fila drenada não é fim: o fim real vem do ref/ciclo">progresso <b id="progresso">—</b></span>
-  <span id="estado" class="badge ressinc">sem sessão</span>
-  <span class="chip" title="idade da última atualização de profundidade, medida pelo relógio de recepção local">idade prof. <b id="idade">—</b></span>
-  <span class="chip" title="idade do último negócio (marca m), pelo relógio de recepção local">negócios <b id="ultneg">—</b></span>
-  <span class="chip" title="idade do último evento de bolsa (snapshot/depth/trade) pela recepção local; a hora de bolsa (UTC) de cada evento aparece nas tabelas">bolsa <b id="bolsa">—</b></span>
-  <span class="chip">saldo líquido <b id="saldo">—</b></span>
-  <span class="chip" id="chip-aviso" style="display:none"></span>
-</header>
-<div class="toolbar">
-  <input type="text" id="inp-pasta" value="data/binance/livro-20261212T151902Z"
+  <nav id="menus" aria-label="menu da mesa">
+  <details class="menu mn" id="mn-arquivo">
+    <summary title="sessão gravada, leitura ao vivo e exportação">Arquivo</summary>
+    <div class="layout-menu">
+      <div class="mn-linha">
+        <input type="text" id="inp-pasta" value="data/binance/livro-20261212T151902Z"
          title="pasta da sessão (fita-raw.jsonl + captura.json)" />
   <button id="btn-carregar" class="primary">carregar sessão</button>
-  <button id="btn-pausar" class="warn">pausar</button>
-  <button id="btn-retomar">retomar</button>
-  <button id="btn-passo">passo (1 evento)</button>
-  <select id="sel-vel">
-    <option value="100">1× tempo real</option>
-    <option value="500">5×</option>
-    <option value="1000" selected>10×</option>
-    <option value="5000">50×</option>
-    <option value="10000">100×</option>
-  </select>
-  <select id="sel-periodo" title="período dos candles, volume, saldo por intervalo e footprint, pela recepção dos executados; VWAP e totais da sessão não mudam">
-    <option value="1000" selected>1 s</option>
-    <option value="5000">5 s</option>
-    <option value="15000">15 s</option>
-    <option value="60000">1 min</option>
-  </select>
+      </div>
+      <div class="mn-linha">
+  <input id="inp-simbolo" value="BTCUSDT" size="9" maxlength="20" style="display:none"
+         title="ativo da leitura ao vivo (mercado à vista da Binance, ex.: ETHUSDT, SOLUSDT); vale no próximo iniciar" />
   <button id="btn-vivo" class="warn" style="display:none" 
           title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
-  <button id="btn-tab" class="primary">tabelas</button>
-  <button id="btn-graf">gráficos</button>
-  <button id="btn-foot" title="volume executado por preço dentro da vela; lado desconhecido separado; com zoom/arrasto, a grade sincroniza com o recorte dos gráficos">footprint</button>
-  <button id="btn-repouso" title="ordens em repouso no livro por vela (estado na última atualização aplicada); clique num nível para drill-down da série do tempo">repouso</button>
-  <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte">−</button>
-  <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores">+</button>
-  <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações">voltar ao mais recente</button>
-  <span class="chip" id="zoom-chip" title="janela temporal exibida nos gráficos; o motor não é afetado por zoom/pan"></span>
+      </div>
+      <div class="mn-linha">
+  <button id="btn-exportar" title="grava em CSV os negócios, as velas do período na tela e o volume por preço já processados, numa pasta exportacoes dentro da pasta da sessão (E)">exportar CSV</button>
+      </div>
+    </div>
+  </details>
+  <details class="menu mn" id="det-paineis">
+    <summary title="marque o que fica nesta tela; arraste pela barra para mover e pelas bordas para mudar o tamanho">Exibir</summary>
+    <div class="layout-menu" id="lista-paineis"></div>
+  </details>
+  <details class="menu mn" id="det-layout">
+    <summary title="desktops: telas com janelas e ajustes, guardadas sozinhas com um nome neste computador">Desktops</summary>
+    <div class="layout-menu">
+      <div>desktop: <select id="sel-layout"></select>
+        <button id="btn-layout-usar">abrir</button>
+        <button id="btn-layout-favorito" title="o favorito é o que a mesa abre ao ligar (clique de novo para tirar)">★ favorito</button></div>
+      <div><input type="text" id="inp-layout" placeholder="nome" maxlength="40">
+        <button id="btn-layout-salvar" title="cria uma cópia do desktop aberto com este nome">salvar como…</button>
+        <button id="btn-layout-renomear" title="troca o nome do desktop escolhido pelo nome escrito ao lado">renomear</button></div>
+      <div><button id="btn-layout-duplicar" title="cria uma cópia do desktop escolhido">duplicar</button>
+        <button id="btn-layout-apagar" title="apaga o desktop escolhido (pede um segundo clique)">apagar</button>
+        <span id="layout-em-uso" class="ag-nota"></span></div>
+      <div>importar layout antigo: <select id="sel-importar"></select>
+        <button id="btn-importar" title="traz as telas desse layout antigo como desktops novos">importar</button></div>
+      <div><button id="btn-telas-fabrica" title="volta os desktops de fábrica (Day Trade e os outros); as suas cópias continuam">voltar aos de fábrica</button></div>
+      <div class="ag-nota">Cada desktop guarda as janelas (presas e soltas), período, marcas, mapa de calor, indicadores e agrupamento do DOM. Toda mudança é guardada sozinha. Mexer num desktop de fábrica cria uma cópia sua com o mesmo nome. Fica só neste computador.</div>
+    </div>
+  </details>
+  <details class="menu mn" id="mn-janela">
+    <summary title="arrumar, soltar, reabrir e travar as janelas desta tela">Janela</summary>
+    <div class="layout-menu" id="menu-janela">
+      <div class="mn-tit">arrumar as janelas desta tela</div>
+      <div class="mn-linha">
+  <button id="btn-organizar" title="arruma as janelas em grade">em grade</button>
+        <button id="btn-lado" title="uma coluna para cada janela">lado a lado</button>
+        <button id="btn-empilhar" title="uma linha para cada janela">empilhadas</button>
+        <button id="btn-cascata" title="uma sobre a outra, deslocadas">cascata</button>
+      </div>
+      <div class="mn-tit">janelas</div>
+      <div class="mn-linha">
+        <button id="btn-soltar-frente" title="leva a janela da frente para uma janela própria, que pode ir para outro monitor">soltar a da frente</button>
+        <button id="btn-fechar-outras" title="fecha as outras janelas desta tela; dá para reabrir abaixo">fechar as outras</button>
+        <button id="btn-fechar-todas" title="fecha todas as janelas desta tela; dá para reabrir abaixo">fechar todas</button>
+      </div>
+      <div id="lista-soltas"></div>
+      <div class="mn-tit">fechadas há pouco</div>
+      <div id="lista-fechadas"></div>
+      <div class="mn-tit">esta tela</div>
+      <div class="mn-linha">
+        <label><input type="checkbox" id="chk-travar"> travar as janelas (não movem, não mudam de tamanho, não fecham)</label>
+      </div>
+      <div class="mn-linha">
+        <label><input type="checkbox" id="chk-destacar" checked> destacar a janela da frente</label>
+      </div>
+      <div class="mn-linha">
+        <button id="btn-tela-duplicar" title="cria uma cópia desta tela, com as mesmas janelas">duplicar esta tela</button>
+      </div>
+    </div>
+  </details>
+  <details class="menu mn" id="mn-ferramentas">
+    <summary title="Força de Agressão, Calculadora Pivot, coloração, indicadores do gráfico, Fibonacci e aviso sonoro dos alertas">Ferramentas</summary>
+    <div class="layout-menu">
+      <div class="mn-tit">abrir na tela</div>
+      <div class="mn-linha">
+        <button data-mostrar="forca" title="compradores, vendedores e saldo por vela, com média">Força de Agressão</button>
+        <button data-mostrar="cvd" title="saldo de agressão acumulado com tipo de volume e quando zera">Saldo acumulado</button>
+        <button data-mostrar="pivot" title="suportes e resistências a partir de máxima, mínima e fechamento">Calculadora Pivot</button>
+        <button data-mostrar="coloracao" title="pinta os candles por regra">Regras de coloração</button>
+        <button data-mostrar="alertas" title="alertas de fluxo e de preço">Alertas</button>
+        <button data-mostrar="cotacoes" title="abas de ativos com último, variação, volume, VWAP, máxima, mínima e ofertas">Monitor de cotações</button>
+        <button data-mostrar="agente" title="pedidos do agente de IA ao simulador, modo aprovação ou sozinho com limites">Agente de IA</button>
+      </div>
+  <details id="det-fibo" class="menu sub">
+    <summary class="sub" title="níveis do Fibonacci de preço e da projeção">Fibonacci</summary>
+    <div class="layout-menu fibo-cfg">
+      <div>preço (%): <input type="text" id="inp-fibo-ret"></div>
+      <div>projeção (%): <input type="text" id="inp-fibo-proj"></div>
+      <div>texto na linha: <select id="sel-fibo-texto"><option value="direita">à direita</option><option value="esquerda">à esquerda</option><option value="nenhum">não mostrar</option></select>
+        <button id="btn-fibo-padrao">padrão</button></div>
+      <div class="ag-nota">Níveis separados por espaço, de −500 a 1000, até 12. No Fibonacci de preço, 0% fica no ponto final e 100% no inicial. A projeção sai do 3º ponto com a distância do 1º ao 2º. Desenho na tela, não é previsão.</div>
+    </div>
+  </details>
+  <details id="det-ind" class="menu sub">
+    <summary class="sub" title="médias, Bollinger e VWAP sobre os candles; o gráfico abre sem nenhum, cada um entra quando você adicionar; descrevem o que já aconteceu, não são previsão">indicadores</summary>
+    <div class="layout-menu"><div class="ind-lista" data-ind-host="menu"></div></div>
+  </details>
+      <div class="mn-linha">
+  <button id="btn-som" title="toca um aviso curto a cada alerta novo (desligado por padrão)">som: não</button>
+      </div>
+    </div>
+  </details>
+  <details class="menu mn" id="mn-aparencia">
+    <summary title="tema, cores de compra, venda e último preço e fita colorida">Aparência</summary>
+    <div class="layout-menu">
+      <div class="mn-linha">tema: <select id="sel-tema"><option value="wr">WR (padrão)</option><option value="referencia">escuro</option><option value="classico">clássico</option></select></div>
+      <div class="mn-linha">cor de compra <input type="color" id="cor-compra" title="cor de compra em todas as ferramentas">
+        cor de venda <input type="color" id="cor-venda" title="cor de venda em todas as ferramentas">
+        último preço <input type="color" id="cor-ultimo" title="cor do último preço"></div>
+      <div class="mn-linha">prontas: <button data-par="azul">azul e vermelho</button> <button data-par="verde">verde e vermelho</button>
+        <button id="btn-cores-padrao" title="volta às cores de fábrica">voltar ao padrão</button></div>
+      <div class="mn-linha"><label><input type="checkbox" id="chk-fita-linha" checked> fita com a linha inteira na cor do agressor</label></div>
+      <div class="mn-linha"><label><input type="checkbox" id="chk-agua" checked> ativo e período no fundo do gráfico</label></div>
+      <div class="ag-nota">Só muda a aparência e fica guardado neste computador. Agressor desconhecido fica em cinza.</div>
+    </div>
+  </details>
+  <button id="btn-ajuda" class="mn-botao" title="lista dos atalhos de teclado da mesa">Ajuda (?)</button>
+  </nav>
+  <span class="logo">WR Trade IA</span>
+  <h1>WR Trade IA · Mesa</h1>
+  <span class="esp-topo"></span>
+  <span class="chip">símbolo <b id="simbolo">—</b></span>
+  <span id="estado" class="badge ressinc">sem sessão</span>
+</header>
+<div class="toolbar">
+  <span class="tb-ativo" title="ativo da sessão aberta">Ativo <b id="tb-ativo">BTCUSDT</b></span>
+  <span class="sep"></span>
+  <span class="tb-rapido" title="abre a janela na tela (ou vai para a tela onde ela está)">
+    <button data-mostrar="candles">Gráfico</button><button data-mostrar="dom">DOM</button><button data-mostrar="livro">Livro</button><button data-mostrar="fita">Times &amp; Trades</button><button data-mostrar="cotacoes">Monitor</button><button data-mostrar="volpreco">Vol. Preço</button><button data-mostrar="foot">Footprint</button><button data-mostrar="agente">Agente IA</button>
+  </span>
+  <span class="sep"></span>
+  <nav id="barra-telas">
+    <span class="rot">Desktops:</span>
+    <div id="abas" role="tablist" aria-label="desktops"></div>
+    <button id="btn-tela-nova" title="cria um desktop vazio; escolha as ferramentas dele em Exibir">+</button>
+    <button id="btn-salvar-como" title="salva o desktop aberto com outro nome">salvar como…</button>
+  </nav>
 </div>
+
+
 <div id="bloqueio">
   <h1>SESSÃO BLOQUEADA — cotações não exibidas</h1>
   <ul id="motivos"></ul>
 </div>
 <main id="painel" style="display:none">
-  <section>
-    <h2>livro de ofertas — BTCUSDT spot (preço USDT · qty BTC)</h2>
+  <section id="sec-livro">
+    <h2>livro de ofertas — <span class="u-sim">BTCUSDT</span> spot (preço <span class="u-cot">USDT</span> · qty <span class="u-base">BTC</span>)</h2>
     <table id="livro"></table>
   </section>
   <section id="sec-fita">
     <h2>fita de negócios — agressor oficial (marca m) e saldo acumulado (mais recente visível)</h2>
+    <div class="fa-abas" id="fita-abas"></div>
+    <div class="fita-filtro cfg">
+      <select id="sel-fita-lado" title="negócio">
+        <option value="todos">todos</option><option value="buy">compra</option>
+        <option value="sell">venda</option><option value="unknown">desconhecido</option>
+      </select>
+      lote <select id="sel-fita-regra" title="regra do lote">
+        <option value="maior_igual">maior/igual a</option><option value="maior">maior que</option>
+        <option value="igual">igual a</option><option value="menor_igual">menor/igual a</option><option value="menor">menor que</option>
+      </select>
+      <input id="inp-fita-min" type="number" min="0" step="any" value="0" title="0 = sem filtro de lote. Só exibição: saldo e métricas usam todos os negócios" /> <span class="u-base">BTC</span>
+      <select id="sel-fita-periodo" title="período">
+        <option value="0">sessão inteira</option><option value="3600000">60 min</option><option value="1800000">30 min</option>
+        <option value="900000">15 min</option><option value="300000">5 min</option><option value="60000">1 min</option>
+        <option value="agora">a partir de agora</option>
+      </select>
+      corretora <input id="inp-fita-corretora" type="number" min="1" step="1" placeholder="todas" style="width:60px" title="código da corretora; só onde a fonte informa (B3). Na Binance não há corretora" />
+      <span id="fita-realce-box">realce ≥ <input id="inp-fita-realce" type="number" min="0" step="any" value="0" /> <span class="u-base">BTC</span></span>
+      <span id="fita-passo-box">passo <select id="sel-fita-passo"><option value="10000">10 s</option><option value="60000" selected>1 min</option><option value="300000">5 min</option><option value="900000">15 min</option></select></span>
+      <span id="fita-filtro-nota"></span>
+    </div>
     <table id="fita">
       <thead><tr>
-        <th class="txt">hora recep.</th><th>preço</th><th>qty BTC</th>
-        <th class="txt">agressor</th><th>saldo líquido BTC</th><th>t</th>
+        <th class="txt" title="hora de recepção local">Hora</th><th>Qtd</th><th>Preço</th>
+        <th class="corr txt">Compr.</th><th class="corr txt">Vend.</th><th class="txt">Agressor</th><th title="saldo líquido de agressão da sessão, na base do ativo">Saldo</th><th class="tid">t</th>
       </tr></thead>
       <tbody id="fita-corpo"></tbody>
     </table>
+    <div id="fita-aba-corpo" style="display:none"></div>
   </section>
-  <div id="linha2-tabelas" class="linha2">
+  <section id="sec-agressao">
+    <h2>leitura de agressão — tendência pelo fluxo (hora da bolsa)</h2>
+    <div id="ag-tend" class="tend neutra">—</div>
+    <div class="chip" id="ag-sub">—</div>
+    <h3>janelas</h3>
+    <table class="ag">
+      <thead><tr><th class="txt">janela</th><th title="pontuação / limiar de lateral: relativo ao dia (mediana das pontuações anteriores) ou fixo enquanto o dia aquece">pontuação / limiar</th><th>saldo <span class="u-base">BTC</span></th>
+        <th>desloc. <span class="u-cot">USDT</span></th><th>absorvida C/V</th><th>iniciativa C/V</th><th>varredura C/V</th></tr></thead>
+      <tbody id="ag-janelas"></tbody>
+    </table>
+    <h3>rajadas relevantes (mais recente em cima)</h3>
+    <table class="ag">
+      <thead><tr><th class="txt">hora bolsa</th><th class="txt">lado</th><th class="txt">tipo</th>
+        <th>qty <span class="u-base">BTC</span></th><th>preço</th><th>preços</th><th class="txt">depois de 5 s</th><th class="txt">livro no preço</th></tr></thead>
+      <tbody id="ag-rajadas"></tbody>
+    </table>
+    <h3>contagem do trecho (rajadas compra / venda)</h3>
+    <div id="ag-contagem" class="chip">—</div>
+    <h3>absorvidas pelo livro (compra / venda)</h3>
+    <div id="ag-livro" class="chip">—</div>
+    <div class="ag-nota" id="ag-nota">Leitura descritiva do fluxo. Absorção é hipótese (agressão grande sem o preço seguir). Não é previsão nem recomendação.</div>
+  </section>
+  <section id="sec-alertas">
+    <h2>alertas de fluxo — leitura do que já aconteceu, não sinal de entrada</h2>
+    <div class="alerta-regras cfg">
+      <label><input type="checkbox" data-r="iniciativa_grande" checked> iniciativa grande</label>
+      <label><input type="checkbox" data-r="absorcao_grande" checked> absorção grande</label>
+      <label><input type="checkbox" data-r="absorcao_parede" checked> absorção com parede</label>
+      <label><input type="checkbox" data-r="varredura_grande" checked> varredura grande</label>
+      <label><input type="checkbox" data-r="tendencia" checked> tendência confirmada</label>
+      <label>repetir após <select id="sel-alerta-int">
+        <option value="0">0 s</option><option value="5000">5 s</option>
+        <option value="10000" selected>10 s</option><option value="30000">30 s</option>
+        <option value="60000">60 s</option></select></label>
+    </div>
+    <table class="alertas-tab"><thead><tr><th class="txt">Hora</th><th class="txt">Evento</th><th>Qtd</th><th>Preço</th></tr></thead>
+      <tbody id="alertas-lista"><tr><td colspan="4" class="nd">sem alertas ainda</td></tr></tbody></table>
+    <h2>alertas de preço (níveis marcados no gráfico) <label style="font-weight:normal"><input type="checkbox" id="chk-alerta-preco" checked> avisar</label></h2>
+    <ul class="alertas alertas-preco" id="alertas-preco"><li class="nd">marque um nível no gráfico (ferramenta ─ ou + nível) para ser avisado quando o preço passar por ele</li></ul>
+    <div class="ag-nota" id="alertas-nota">Mesmo tipo e lado não repetem dentro do intervalo. A tendência descreve os últimos 300 s; no teste de 12/12 o preço andou contra ela na maior parte das vezes.</div>
+  </section>
   <section id="sec-velas">
     <h2 id="h2-velas">candles temporais OHLCV + saldo por intervalo (1 s) — fonte de horário: recepção local; vela parcial marcada</h2>
     <table id="velas">
       <thead><tr>
         <th class="txt">ini</th><th>O</th><th>H</th><th>L</th><th>C</th>
-        <th>vol BTC</th><th class="txt">compra</th><th class="txt">venda</th>
-        <th>saldo int. BTC</th><th>n</th><th class="txt">estado</th>
+        <th>vol <span class="u-base">BTC</span></th><th class="txt">compra</th><th class="txt">venda</th>
+        <th>saldo int. <span class="u-base">BTC</span></th><th>n</th><th class="txt">estado</th>
       </tr></thead>
       <tbody id="velas-corpo"></tbody>
     </table>
   </section>
-  <section>
-    <h2>volume negociado por preço (top 10 ticks de 0,01 USDT) · VWAP da sessão</h2>
-    <div class="chip">VWAP <b id="vwap">—</b> USDT · negócios contados <b id="vwap-n">—</b>
+  <section id="sec-volpreco">
+    <h2>volume negociado por preço (top 10 passos de <span class="u-tick">0,01</span> <span class="u-cot">USDT</span>) · VWAP da sessão</h2>
+    <div class="chip cfg">VWAP <b id="vwap">—</b> <span class="u-cot">USDT</span> · negócios contados <b id="vwap-n">—</b>
       · só negócios processados, cada um uma vez; desconhecido entra no volume/VWAP</div>
     <table id="volpreco">
       <thead><tr>
-        <th>preço</th><th>vol BTC</th><th>compra</th><th>venda</th>
+        <th>preço</th><th>vol <span class="u-base">BTC</span></th><th>compra</th><th>venda</th>
       </tr></thead>
       <tbody id="volpreco-corpo"></tbody>
     </table>
+    <div id="volpreco-barras" class="vp-barras"></div>
   </section>
-  </div>
-  <div id="linha2-graficos" class="linha2 graficos" style="display:none">
     <section id="sec-candles">
-      <h2 id="h2-candles">candles 1 s + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)</h2>
-      <div class="chart" id="ch-candles"></div>
+      <h2 id="h2-candles">candles 1 s (parcial em âmbar; fonte: recepção local)</h2>
+      <div class="niveis cfg">
+        nível <input id="inp-nivel" type="text" inputmode="decimal" placeholder="preço (vazio = último)" />
+        <button id="btn-nivel">+ nível</button>
+        <label title="posição, preço médio, ordens abertas e execuções do simulador sobre os candles; tudo simulado, nada sai da mesa"><input id="chk-sim-grafico" type="checkbox" checked> simulador</label>
+        <label title="saldo de agressão acumulado embaixo do gráfico, no mesmo eixo de tempo"><input id="chk-candles-saldo" type="checkbox"> saldo acumulado embaixo</label>
+        <span id="niveis-lista"></span>
+        <span id="desenhos-lista"></span>
+        <span id="niveis-nota" class="nota-nivel"></span>
+        <span id="desenhos-nota" class="nota-nivel"></span>
+        <input id="inp-desenho-texto" type="text" maxlength="80" placeholder="texto do desenho" title="texto da ferramenta T; com um texto selecionado, mudar aqui edita ele">
+        <label title="sem marcar, depois de cada desenho a barra volta ao cursor"><input id="chk-desenho-manter" type="checkbox"> manter ferramenta</label>
+        <select id="sel-desenho" hidden>
+          <option value="">nenhum</option>
+          <option value="nivel">nível de preço (1 clique)</option>
+          <option value="linha">segmento (2 cliques)</option>
+          <option value="raio">linha estendida à direita</option>
+          <option value="vertical">linha vertical</option>
+          <option value="zona">zona de preço e tempo</option>
+          <option value="elipse">elipse</option>
+          <option value="texto">texto</option>
+          <option value="seta_c">seta para cima</option>
+          <option value="seta_v">seta para baixo</option>
+          <option value="fibo">Fibonacci de preço</option>
+          <option value="projecao">projeção de Fibonacci</option>
+          <option value="canal">canal</option>
+          <option value="regressao">regressão linear</option>
+          <option value="desvio">canal de desvio padrão</option>
+          <option value="pitchfork">pitchfork</option>
+        </select>
+      </div>
+      <div class="graf-topo">
+        <span id="graf-periodos" class="graf-periodos" role="group" aria-label="período"></span>
+        <select id="sel-periodo" title="período dos candles, volume, saldo por intervalo e footprint, pela recepção dos executados; VWAP e totais da sessão não mudam">
+    <option value="1000" selected>1 s</option>
+    <option value="5000">5 s</option>
+    <option value="15000">15 s</option>
+    <option value="60000">1 min</option>
+    <option value="300000">5 min</option>
+  </select>
+        <button id="btn-marcas" title="marca no gráfico de candles as rajadas já resolvidas: iniciativa, absorvida, varredura e grandes; absorção é hipótese, não é previsão">Marcas</button>
+        <button id="btn-calor" title="mapa de calor do livro por baixo dos candles: ordens em repouso por faixa de 100 passos de preço ao longo do tempo (verde compra, vermelho venda); vazio = fora do livro conhecido, não zero">Calor</button>
+        <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte (-)">−</button>
+        <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores (+)">+</button>
+        <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações (F)">⇥</button>
+        <details id="det-ind-graf" class="menu">
+          <summary title="adicionar, configurar e remover indicadores do gráfico; o gráfico abre sem nenhum">ƒx<span id="ind-qtd"></span></summary>
+          <div class="layout-menu"><div class="ind-lista" data-ind-host="grafico"></div></div>
+        </details>
+      </div>
+      <div class="graf-linha">
+        <div class="ferramentas" role="toolbar" aria-label="ferramentas de desenho">
+          <button data-ferr="" class="on" title="cursor: arrastar e dar zoom no gráfico; clique num desenho seleciona, arrastar move, Delete apaga, Esc solta">↖</button>
+          <button id="btn-ima" title="ímã: o ponto gruda na máxima, mínima, abertura ou fechamento da vela">∩</button>
+          <span class="sep"></span>
+          <button data-ferr="nivel" title="nível de preço: um clique no gráfico marca uma linha horizontal">─</button>
+          <button data-ferr="linha" title="segmento de reta: dois cliques">╱</button>
+          <button data-ferr="raio" title="linha estendida à direita: dois cliques, segue até a borda">↗</button>
+          <button data-ferr="vertical" title="linha vertical: um clique no instante">│</button>
+          <button data-ferr="zona" title="zona de preço e tempo (retângulo): dois cliques nos cantos">▭</button>
+          <button data-ferr="elipse" title="elipse: dois cliques nos cantos">◯</button>
+          <button data-ferr="texto" title="texto: escreva no campo acima do gráfico e clique onde ele vai">T</button>
+          <button data-ferr="seta_c" title="seta para cima: um clique">▲</button>
+          <button data-ferr="seta_v" title="seta para baixo: um clique">▼</button>
+          <span class="sep"></span>
+          <button data-ferr="fibo" title="Fibonacci de preço: dois cliques (início e fim do movimento); níveis no menu Ferramentas">F%</button>
+          <button data-ferr="projecao" title="projeção de Fibonacci: três cliques (A, B, C); a projeção sai de C com a distância de A a B">Fp</button>
+          <button data-ferr="canal" title="canal: dois cliques na reta e um terceiro na paralela">⫽</button>
+          <button data-ferr="regressao" title="regressão linear do fechamento das velas entre dois instantes">R</button>
+          <button data-ferr="desvio" title="canal de desvio padrão: regressão ± 2 desvios dos fechamentos entre dois instantes">σ</button>
+          <button data-ferr="pitchfork" title="pitchfork (tridente): três cliques; a mediana sai do 1º pelo meio do 2º e do 3º">Ψ</button>
+          <span class="sep"></span>
+          <button id="btn-desenhos-limpar" title="apaga os desenhos deste ativo (os níveis ficam)">⌫</button>
+        </div>
+        <div class="chart" id="ch-candles"></div>
+      </div>
+      <div class="chart chart-saldo" id="ch-candles-saldo" hidden></div>
     </section>
     <section id="sec-volliq">
       <h2 id="h2-volliq">volume e saldo por intervalo (1 s)</h2>
       <div class="chart" id="ch-volliq"></div>
     </section>
+    <section id="sec-cvd">
+      <h2 id="h2-cvd">saldo de agressão acumulado (delta cumulativo) no fim de cada vela; desconhecido fora</h2>
+      <div class="ctl-fluxo cfg">
+        <label>tipo de volume <select data-fluxo="tipo"><option value="quantidade">quantidade</option><option value="financeiro">financeiro</option><option value="negocios">negócios</option></select></label>
+        <label>zerar <select data-fluxo="acumulo">
+          <option value="automatico">automático (por dia em velas menores que 1 dia)</option>
+          <option value="diario">todo dia</option><option value="anual">todo ano</option>
+          <option value="total">nunca</option></select></label>
+      </div>
+      <div class="chart" id="ch-cvd"></div>
+    </section>
+    <section id="sec-forca">
+      <h2 id="h2-forca">Força de Agressão: compradores acima, vendedores abaixo e saldo de cada vela; desconhecido fora</h2>
+      <div class="ctl-fluxo cfg">
+        <label>tipo de volume <select data-fluxo="tipo"><option value="quantidade">quantidade</option><option value="financeiro">financeiro</option><option value="negocios">negócios</option></select></label>
+        <label>média <select data-fluxo="media">
+          <option value="nenhuma">nenhuma</option><option value="aritmetica">aritmética</option>
+          <option value="exponencial">exponencial</option><option value="wilder">Welles Wilder</option>
+          <option value="ponderada">ponderada</option></select></label>
+        <label><input type="number" data-fluxo="periodos" min="2" max="500" step="1" value="9"> períodos</label>
+        <label><input type="checkbox" id="chk-forca-saldo" checked> linha do saldo</label>
+      </div>
+      <div class="chart" id="ch-forca"></div>
+      <div class="ag-nota" id="forca-nota">Descreve o fluxo já negociado em cada vela. O tipo de volume vale também para o saldo acumulado. Não é previsão.</div>
+    </section>
+    <section id="sec-pivot">
+      <h2>Calculadora Pivot: suportes e resistências a partir de um pregão (máxima, mínima, fechamento)</h2>
+      <div class="pv-ent">
+        <label>abertura</label><input id="inp-pv-o" type="text" inputmode="decimal">
+        <label>máxima</label><input id="inp-pv-h" type="text" inputmode="decimal">
+        <label>mínima</label><input id="inp-pv-l" type="text" inputmode="decimal">
+        <label>fechamento</label><input id="inp-pv-c" type="text" inputmode="decimal">
+      </div>
+      <div class="ctl-fluxo">
+        <label>fórmula <select id="sel-pv-formula">
+          <option value="3">(máx + mín + fech) / 3</option>
+          <option value="4">(abe + máx + mín + fech) / 4</option></select></label>
+        <button id="btn-pv-sessao" title="preenche com a abertura, máxima, mínima e o último preço do que a mesa já processou">usar a sessão até agora</button>
+        <button id="btn-pv-calc">calcular</button>
+        <label><input type="checkbox" id="chk-pv-grafico"> mostrar no gráfico</label>
+      </div>
+      <table id="pv-tab"><tbody><tr><td class="nd">preencha os preços e calcule</td></tr></tbody></table>
+      <div class="ag-nota" id="pv-nota">Níveis de referência calculados de preços passados. Não são previsão nem sinal.</div>
+    </section>
+    <section id="sec-coloracao">
+      <h2>regras de coloração dos candles</h2>
+      <div class="ctl-fluxo">
+        <label>colorir por <select id="sel-cl-modo">
+          <option value="alta">alta e baixa (fechamento contra abertura)</option>
+          <option value="saldo">saldo de agressão da vela</option>
+          <option value="regras">regras abaixo</option></select></label>
+        <button id="btn-cl-mais">+ regra</button>
+      </div>
+      <div id="cl-regras"></div>
+      <div class="ag-nota">As regras valem na ordem da lista: a primeira que bater pinta a vela; se nenhuma bater, fica alta e baixa. Saldo e percentuais usam o tipo de volume da Força de Agressão.</div>
+    </section>
+    <section id="sec-cotacoes">
+      <h2>Monitor de cotações: abas de ativos com as cotações públicas de 24 h da Binance e a sessão aberta na mesa</h2>
+      <div class="mc-abas" id="mc-abas"></div>
+      <div class="ctl-fluxo cfg">
+        <input id="inp-mc-simbolo" size="10" maxlength="20" placeholder="ex.: ADAUSDT" title="símbolo da Binance à vista">
+        <button id="btn-mc-add" title="põe o ativo na aba aberta">+ ativo</button>
+        <button id="btn-mc-aba" title="nova aba; o nome vem do campo ao lado, se preenchido">+ aba</button>
+        <label title="busca as cotações públicas da Binance, sem conta e sem chave"><input type="checkbox" id="chk-mc-binance"> cotações da Binance</label>
+        <label>a cada <input type="number" id="inp-mc-intervalo" min="2" max="120" step="1" value="5"> s</label>
+        <details class="menu sub" id="mc-colunas-menu"><summary>colunas</summary><div class="layout-menu" id="mc-colunas"></div></details>
+      </div>
+      <div class="mc-wrap"><table id="mc-tab"><thead></thead><tbody></tbody></table></div>
+      <div class="ag-nota" id="mc-nota">Clique no título de uma coluna para ordenar. Botão direito numa linha abre gráfico, livro, Super DOM e fita.</div>
+    </section>
+    <section id="sec-range">
+      <h2 id="h2-range">candles de range: cada vela fecha quando o preço anda N passos, não pelo relógio</h2>
+      <div class="ctl-range cfg">
+        <label><input id="chk-range" type="checkbox"> ligar</label>
+        <label>passos <input id="inp-range-passos" type="number" min="1" max="100000" step="1" value="10"></label>
+        <span id="range-nota"></span>
+      </div>
+      <div class="chart" id="ch-range"></div>
+    </section>
     <section id="sec-perfil">
-      <h2>perfil de volume por preço (ticks de 0,01 USDT)</h2>
+      <h2>perfil de volume por preço (passos de <span class="u-tick">0,01</span> <span class="u-cot">USDT</span>)</h2>
       <div class="chart" id="ch-perfil"></div>
     </section>
-  </div>
-  <section id="sec-foot" style="display:none">
+  <section id="sec-foot">
     <h2 id="foot-titulo">footprint — volume executado por preço dentro da vela</h2>
-    <div id="foot-det" class="foot-det">clique numa célula para ver o detalhe exato (sats) da vela × preço</div>
+    <div id="foot-det" class="foot-det cfg">clique numa célula para ver o detalhe exato (sats) da vela × preço</div>
     <div id="foot-grid" class="foot-grid"></div>
   </section>
-  <section id="sec-repouso" style="display:none">
+  <section id="sec-dom">
+    <h2>Super DOM com fluxo — ordens só simuladas (horário: recepção local)</h2>
+    <div class="chip cfg">agrupar
+      <select id="sel-dom-passo" title="tamanho de cada linha de preço">
+        <option value="1">0,01</option><option value="10">0,10</option>
+        <option value="100" selected>1,00</option><option value="1000">10,00</option>
+      </select> <span class="u-cot">USDT</span> · <span id="dom-resumo">—</span></div>
+    <div class="chip dom-op cfg">centralizar
+      <select id="sel-dom-centro" title="como a escada acompanha o preço">
+        <option value="sempre">sempre</option><option value="nunca">nunca</option><option value="cada">a cada</option>
+      </select>
+      <span id="dom-seg-box"><input id="inp-dom-seg" type="number" min="1" max="600" step="1" value="5" /> s</span>
+      <button id="btn-dom-centralizar" title="leva a escada ao preço atual (a roda do mouse rola a escada quando não é &quot;sempre&quot;)">centralizar</button>
+      <span id="dom-fora" class="dom-fora"></span>
+      · destaque lote <select id="sel-dom-regra" title="regra do destaque">
+        <option value="maior_igual">maior/igual a</option><option value="maior">maior que</option>
+        <option value="igual">igual a</option><option value="menor_igual">menor/igual a</option><option value="menor">menor que</option>
+        <option value="desligado">desligado</option>
+      </select>
+      <input id="inp-dom-lote" type="number" min="0" step="any" value="10" /> <span class="u-base">BTC</span>
+      <input id="inp-dom-cor" type="color" value="#e3c341" title="cor do destaque" />
+      <label title="destaca também as colunas de agressão (60 s)"><input type="checkbox" id="chk-dom-dest-exec" /> agressão</label></div>
+    <div id="dom-colunas" class="dom-colunas cfg" title="colunas do Super DOM"></div>
+    <div class="dom-wrap" id="dom-wrap"><table class="dom">
+      <thead><tr id="dom-cab"></tr></thead>
+      <tbody id="dom-corpo"></tbody>
+    </table></div>
+    <div class="dom-boleta" id="dom-boleta" title="boleta do simulador: toda ordem é só simulada e espera a sua aprovação">
+      <div class="db-botoes">
+        <button id="dom-bol-compra" class="db-c" title="propõe compra: limite no preço digitado, ou a mercado com o campo vazio; espera aprovação">Compra</button>
+        <button id="dom-bol-cmerc" class="db-c" title="propõe compra a mercado; espera aprovação">C Merc.</button>
+        <button id="dom-bol-zerar" class="db-n" title="propõe zerar a posição a mercado; espera aprovação">Zerar</button>
+        <button id="dom-bol-inverter" class="db-n" title="propõe a ordem a mercado do lado oposto com o dobro da posição; espera aprovação">Inverter</button>
+        <button id="dom-bol-vmerc" class="db-v" title="propõe venda a mercado; espera aprovação">V Merc.</button>
+        <button id="dom-bol-venda" class="db-v" title="propõe venda: limite no preço digitado, ou a mercado com o campo vazio; espera aprovação">Venda</button>
+      </div>
+      <div class="db-linha">
+        <label>Qtd <input id="dom-bol-qtd" type="number" min="0.00001" step="0.001" value="0.01" /></label>
+        <label>Preço <input id="dom-bol-preco" type="text" inputmode="decimal" placeholder="mercado" title="duplo clique num preço do DOM preenche aqui" /></label>
+        <button id="dom-bol-cancelar" title="cancela todas as ordens abertas no simulador">Cancelar ordens</button>
+        <button id="dom-bol-centro" title="leva a escada ao preço atual">⌖</button>
+        <span class="db-sim" title="nenhuma ordem sai daqui: sem corretora e sem conta">● SIMULADO</span>
+      </div>
+      <div id="dom-bol-pos" class="db-pos"></div>
+    </div>
+    <div class="ag-nota">Escada do que o livro e a fita já mostraram até o instante exibido. ▲▼ iniciativa, ○ absorvida (◎ com parede no livro), ◆ varredura; verde = compra agressora, vermelho = venda agressora. Absorção é hipótese. Não é previsão nem recomendação.</div>
+  </section>
+  <section id="sec-sim">
+    <h2>simulador de ordens — tudo simulado, nada sai da mesa</h2>
+    <div id="sim-painel">
+      <div class="sim-faixa">SIMULADO — nenhuma ordem sai daqui: sem corretora, sem conta, sem envio real. Cada proposta só vai ao simulador depois de você aprovar.</div>
+      <div class="sim-boleta">
+        <label><input type="checkbox" id="chk-sim-dom" /> propor clicando no DOM</label>
+        <label title="com o Super DOM na tela e fora de um campo de texto: C propõe compra a mercado, V propõe venda, Z propõe zerar, Esc cancela todas. Toda proposta ainda espera a sua aprovação."><input type="checkbox" id="chk-sim-atalhos" /> atalhos C/V/Z/Esc</label>
+        qtd <input id="inp-sim-qtd" type="number" min="0.00001" step="0.001" value="0.01" /> <span class="u-base">BTC</span>
+        tipo <select id="sel-sim-tipo" title="clique na coluna de repouso de compra (compra) ou de venda (venda)">
+          <option value="limite" selected>limite</option><option value="stop">stop</option>
+        </select>
+        <button id="btn-sim-compra" title="propõe compra a mercado (precisa de aprovação)">propor compra a mercado</button>
+        <button id="btn-sim-venda" title="propõe venda a mercado (precisa de aprovação)">propor venda a mercado</button>
+        <button id="btn-sim-zerar" class="warn" title="propõe zerar a posição a mercado (precisa de aprovação)">propor zerar</button>
+        <button id="btn-sim-cancelar" title="cancela todas as ordens abertas no simulador">cancelar todas</button>
+        limites: ordem <input id="inp-sim-lim-ordem" type="number" min="0.00001" step="0.1" value="1" />
+        posição <input id="inp-sim-lim-pos" type="number" min="0.00001" step="0.1" value="2" /> <span class="u-base">BTC</span>
+        <button id="btn-sim-limites">aplicar limites</button>
+      </div>
+      <div id="sim-erro"></div>
+      <div class="sim-pos" id="sim-pos">—</div>
+      <table class="sim"><thead><tr><th class="txt">proposta</th><th class="txt">lado</th><th class="txt">tipo</th>
+        <th>qtd</th><th>preço</th><th class="txt">estado</th><th class="txt"></th></tr></thead>
+        <tbody id="sim-propostas"></tbody></table>
+      <table class="sim"><thead><tr><th class="txt">ordem</th><th class="txt">lado</th><th class="txt">tipo</th>
+        <th>qtd</th><th>executado</th><th>preço</th><th>médio</th><th class="txt">status</th><th class="txt"></th></tr></thead>
+        <tbody id="sim-ordens"></tbody></table>
+      <table class="sim"><thead><tr><th class="txt">hora</th><th class="txt">ordem</th><th class="txt">lado</th>
+        <th>preço</th><th>qtd</th><th class="txt">liquidez</th></tr></thead>
+        <tbody id="sim-execucoes"></tbody></table>
+      <div class="ag-nota">Execução simulada: a ordem entra no fim da fila do preço, a fila só anda com agressão do outro lado (agressor desconhecido não anda a fila), mercado consome só o livro gravado e há 5 ms de latência. Voltar no tempo ou trocar de sessão zera as ordens simuladas. Resultado em <span class="u-cot">USDT</span>, sem custos.</div>
+    </div>
+  </section>
+  <section id="sec-agente">
+    <h2>Agente de IA no simulador — modo e limites só nesta tela</h2>
+    <div class="sim-faixa">SIMULADO — o agente só faz pedidos; nada sai da mesa. Sem corretora, sem conta, sem envio real. O agente não liga o modo, não muda limites e não aprova.</div>
+    <div class="ag-modo">
+      <label><input type="radio" name="ag-modo" value="aprovacao" id="rad-ag-aprov" checked /> aprovação na tela (padrão)</label>
+      <label><input type="radio" name="ag-modo" value="autonomo" id="rad-ag-auto" /> sozinho com limites</label>
+      <button id="btn-ag-parar" class="ag-parar" title="desliga o modo sozinho, cancela todas as ordens simuladas abertas e recusa as propostas do agente que esperavam">parada geral</button>
+      <span id="ag-estado" class="ag-estado">—</span>
+    </div>
+    <div class="sim-boleta ag-limites">
+      por ordem <input id="inp-ag-ordem" type="number" min="0" step="any" /> <span class="u-base">BTC</span>
+      posição máx. <input id="inp-ag-pos" type="number" min="0" step="any" /> <span class="u-base">BTC</span>
+      perda máx. do dia <input id="inp-ag-perda" type="number" min="0" step="any" /> <span id="ag-moeda">USDT</span>
+      ordens <input id="inp-ag-n" type="number" min="1" max="1000" step="1" class="curto" /> em <input id="inp-ag-per" type="number" min="1" max="86400" step="1" class="curto" /> s
+      horário <input id="inp-ag-ini" type="time" /> a <input id="inp-ag-fim" type="time" /> (Brasília)
+      ativos <input id="inp-ag-ativos" type="text" placeholder="BTCUSDT, ETHUSDT" />
+      <button id="btn-ag-limites">aplicar limites</button>
+    </div>
+    <div id="ag-erro"></div>
+    <div class="dom-wrap"><table class="bt">
+      <thead><tr><th class="txt">hora</th><th class="txt">pedido</th><th class="txt">ação</th><th class="txt">lado</th><th>qtd</th><th>preço</th><th class="txt">decisão</th><th class="txt">motivo do agente</th></tr></thead>
+      <tbody id="ag-registro"></tbody>
+    </table></div>
+    <div class="ag-nota">O agente pede pelo MCP (<code>sim.order</code>) com o motivo e os dados usados, e acompanha por <code>sim.status</code>. Em aprovação, cada pedido vira proposta na boleta simulada (marcada IA). Sozinho, vai ao simulador se passar nos limites desta tela e nos da boleta. Perda máxima do dia, parada geral, queda dos dados, troca de sessão e volta no tempo desligam o modo sozinho; só você religa. Passe o mouse no motivo para ver os dados.</div>
+  </section>
+  <section id="sec-bt">
+    <h2>Backtest de estratégia de fluxo — corretora simulada, nada é enviado</h2>
+    <div class="bt-form">
+      <label>estratégia <select id="bt-estrategia">
+        <option value="seguir_saldo">seguir o saldo de agressão</option>
+        <option value="iniciativa">seguir a iniciativa grande</option>
+        <option value="absorcao_reversao">contra a agressão absorvida</option>
+      </select></label>
+      <label>quantidade <span class="u-base">BTC</span> <input id="bt-qtd" type="number" step="0.001" min="0.00001" value="0.01"></label>
+      <label class="bt-saldo">janela s <input id="bt-janela" type="number" min="1" max="600" value="10"></label>
+      <label class="bt-saldo">saldo mínimo <span class="u-base">BTC</span> <input id="bt-limiar" type="number" step="0.1" min="0.01" value="5"></label>
+      <label class="bt-marca"><input id="bt-grande" type="checkbox" checked> só rajada grande</label>
+      <label class="bt-abs"><input id="bt-parede" type="checkbox"> só com parede no livro</label>
+      <label>alvo <span class="u-cot">USDT</span> <input id="bt-alvo" type="number" step="0.5" min="0.01" value="10"></label>
+      <label>stop <span class="u-cot">USDT</span> <input id="bt-stop" type="number" step="0.5" min="0.01" value="10"></label>
+      <label>tempo máx. s <input id="bt-tempo" type="number" min="1" value="60"></label>
+      <label>pausa s <input id="bt-pausa" type="number" min="0" value="5"></label>
+      <label>latência ms <input id="bt-lat" type="number" min="0" max="5000" value="20"></label>
+      <label>custo por lado bps <input id="bt-taxa" type="number" min="0" max="100" value="10"></label>
+      <label title="o alvo usado fica em pelo menos 2× o custo de ida e volta e o stop em pelo menos 1×; desmarque para usar os valores como digitados"><input id="bt-piso-custo" type="checkbox" checked> alvo e stop acima do custo</label>
+      <label title="não abre posição quando falta menos que o tempo máximo para o fim da gravação"><input id="bt-fim" type="checkbox" checked> sem entrada perto do fim</label>
+      <button id="btn-bt-rodar" class="primary">rodar na gravação</button>
+      <label><input id="bt-no-grafico" type="checkbox" checked> execuções no gráfico</label>
+    </div>
+    <div id="bt-saida" class="ag-nota">Escolha a estratégia e rode. Usa a gravação carregada inteira, linha a linha, sem olhar o futuro.</div>
+    <div id="bt-curva"></div>
+    <div class="dom-wrap"><table class="bt"><thead><tr>
+      <th class="txt">lado</th><th>entrada</th><th>saída</th><th><span class="u-base">BTC</span></th><th>preço entrada</th><th>preço saída</th>
+      <th>bruto <span class="u-cot">USDT</span></th><th>custo <span class="u-cot">USDT</span></th><th>líquido <span class="u-cot">USDT</span></th><th class="txt">por que entrou</th><th class="txt">saída</th>
+      <th title="até onde o preço foi a favor e contra antes da saída, pelo último negócio contra o preço médio">a favor / contra <span class="u-cot">USDT</span></th>
+    </tr></thead><tbody id="bt-corpo"></tbody></table></div>
+    <div class="ag-nota">Resultado sobre a gravação passada: não é previsão nem recomendação. Entradas e saídas a mercado varrendo o livro gravado; fila, latência e custo são estimativas; a ordem simulada não mexe no livro. Absorção é hipótese.</div>
+  </section>
+  <section id="sec-repouso">
     <h2 id="repouso-titulo">repouso — ordens em repouso no livro por vela</h2>
-    <div id="repouso-det" class="foot-det">clique num nível (DOM atual ou célula da grade) para ver a série do tempo naquele preço</div>
+    <div id="repouso-det" class="foot-det cfg">clique num nível (DOM atual ou célula da grade) para ver a série do tempo naquele preço</div>
     <div id="repouso-grid" class="foot-grid"></div>
   </section>
 </main>
+<div id="estacionamento" hidden></div>
+<div id="menu-aba" role="menu"></div>
+<div id="menu-mc" role="menu"></div>
 <div id="tooltip-celula"></div>
+<div id="ajuda-atalhos" style="display:none" role="dialog" aria-label="atalhos de teclado">
+  <h2>atalhos de teclado</h2>
+  <table id="ajuda-tabela"></table>
+  <p>Não valem com o cursor numa caixa de texto. C, V, Z e Esc só agem no simulador quando "atalhos C/V/Z/Esc" está marcado e o Super DOM ou a boleta simulada está na tela; nunca enviam ordem real.</p>
+  <button id="btn-ajuda-fechar">fechar (Esc)</button>
+</div>
 <div class="aviso" id="aviso">
   Dados gravados (replay): processamento sequencial pela gravação, sem evento
-  futuro. Preço em USDT, quantidade em BTC (satoshi na origem). Idade e estado
+  futuro. Preço em <span class="u-cot">USDT</span>, quantidade em <span class="u-base">BTC</span> (satoshi na origem). Idade e estado
   vêm do mesmo motor do replay. Lado desconhecido entra no volume e fica fora
   do saldo. Nenhum sinal de compra/venda nesta fatia.
 </div>
-<script>
-const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
-const $ = (id) => document.getElementById(id);
-
-// Motivos como TEXTO LITERAL: nunca markup, nunca innerHTML.
-function motivosPara(el, lista) {
-  el.replaceChildren();
-  for (const m of (lista || [])) {
-    const li = document.createElement("li");
-    li.textContent = m;
-    el.appendChild(li);
-  }
-}
-
-function badgeEstado(texto) {
-  const el = $("estado");
-  el.textContent = texto || "—";
-  el.className = "badge " + (texto && texto.startsWith("valido") ? "valido"
-                 : texto && texto.startsWith("final_captura") ? "final"
-                 : texto && (texto.startsWith("defasado")
-                             || texto.startsWith("pausado")) ? "defasado"
-                 : "ressinc");
-}
-
-function renderLivro(q) {
-  const t = $("livro");
-  const profundidade = q.profundidade || {};
-  const asks = (q.asks || []).slice().reverse(); // pior venda em cima, melhor embaixo
-  const bids = q.bids || [];
-  const maxQ = Math.max(1, ...(q.bids || []).map(x => x[1]), ...(q.asks || []).map(x => x[1]));
-  let html = "<tr><th class='txt'>compra</th><th>qty BTC</th><th>venda</th><th>qty BTC</th></tr>";
-  const n = Math.max(asks.length, bids.length);
-  for (let i = 0; i < n; i++) {
-    const a = asks[i], b = bids[i];
-    html += "<tr>";
-    html += b ? `<td class='txt${i === 0 ? " topo" : ""} bid'>${(b[0]/1e6).toFixed(2)}</td><td class='bid'>${(b[1]/1e8).toFixed(5)}</td>`
-              : "<td>—</td><td>—</td>";
-    html += a ? `<td class='ask${i === asks.length - 1 ? " topo" : ""}'>${(a[0]/1e6).toFixed(2)}</td><td class='ask'>${(a[1]/1e8).toFixed(5)}</td>`
-              : "<td>—</td><td>—</td>";
-    html += "</tr>";
-  }
-  if (q.spread_micros !== null && q.spread_micros !== undefined) {
-    html += `<tr class='spread-row'><td colspan='4'>spread ${(q.spread_micros/1e6).toFixed(2)} USDT`
-         + ` · níveis ${profundidade.compra_niveis ?? "?"} compra / ${profundidade.venda_niveis ?? "?"} venda`
-         + ` · uid ${q.ultimo_update_id ?? "n/d"}</td></tr>`;
-  }
-  t.innerHTML = html;
-}
-
-function renderFita(rows) {
-  const corpo = $("fita-corpo");
-  corpo.innerHTML = rows.map(r => {
-    const ag = r.agressor === "buy" ? "<span class='ag-compra'>COMPRA</span>"
-             : r.agressor === "sell" ? "<span class='ag-venda'>VENDA</span>"
-             : "<span class='ag-desc'>DESC</span>";
-    const liq = r.saldo_liquido_btc;
-    const cls = liq.startsWith("-") ? "neg" : "pos";
-    return `<tr><td class='txt'>${r.hora_recep.slice(11)}</td><td>${r.preco}</td>`
-         + `<td>${r.qtd_btc}</td><td class='txt'>${ag}</td>`
-         + `<td class='${cls}'>${liq}</td><td>${r.t}</td></tr>`;
-  }).join("");
-  // negócio mais recente visível (a menos que o usuário tenha subido a fita)
-  if (scroll_fita_ok) {
-    const el = $("sec-fita");
-    el.scrollTop = el.scrollHeight;
-  }
-}
-let scroll_fita_ok = true;
-document.addEventListener("DOMContentLoaded", () => {
-  const el = $("sec-fita");
-  if (!el) return;
-  el.addEventListener("scroll", () => {
-    scroll_fita_ok = el.scrollTop + el.clientHeight >= el.scrollHeight - 40;
-  });
-});
-
-// controles de modo atualizados em TODAS as ramificações (falha, espera,
-// bloqueio e sessão normal): terminal libera reiniciar/carregar direto
-function controles_vivo(e) {
-  const vivo_ativo = e.ao_vivo && !e.vivo_parado && !e.vivo_terminal;
-  $("btn-carregar").style.display = vivo_ativo ? "none" : "";
-  $("inp-pasta").style.display = vivo_ativo ? "none" : "";
-  $("sel-vel").style.display = vivo_ativo ? "none" : "";
-  const bv = $("btn-vivo");
-  bv.style.display = "";
-  bv.textContent = !e.ao_vivo ? "iniciar ao vivo"
-    : (e.vivo_parado || e.vivo_terminal ? "reiniciar ao vivo" : "parar ao vivo");
-}
-
-async function atualizar() {
-  try {
-    // r14 (C6): na visão footprint com recorte EXPLÍCITO (zoom/arrasto),
-    // o estado é pedido já recortado no mesmo [t0, t1] dos gráficos
-    // (critério único de interseção); sem recorte, janela padrão
-    // (últimas 12 velas, rotulada). Payload só quando a grade é exibida.
-    let args = {};
-    if (visao === "footprint" && view != null && e_ultimo) {
-      const tr = trechoAtual(e_ultimo);
-      // arrasto/zoom produzem ms fracionados; o IPC exige inteiro (i64)
-      if (tr) args.recorte = [Math.round(tr[0]), Math.round(tr[1])];
-    }
-    const e = await invoke("mesa_estado", args);
-    // r14 (C4): sessão NOVA (carregar, iniciar ao vivo, reinício por
-    // truncamento) avança carga_seq: recorte e seleção não atravessam
-    // segmentos (nenhum intervalo antigo se mistura com o novo)
-    if (e.carga_seq !== undefined && e.carga_seq !== ultima_carga_seq) {
-      ultima_carga_seq = e.carga_seq;
-      view = null;
-      foot_sel = null;
-      esconderTooltip();
-      $("foot-det").textContent =
-        "clique numa célula para ver o detalhe exato (sats) da vela × preço";
-    }
-    if (e.bloqueado || (e.motivos && e.motivos.length)) {
-      $("painel").style.display = "none";
-      $("bloqueio").style.display = "block";
-      motivosPara($("motivos"), e.motivos);
-      // cabeçalho sem dados antigos: tudo volta a "—"
-      for (const id of ["pasta", "origem", "simbolo", "relogio", "progresso",
-                        "idade", "ultneg", "bolsa", "saldo", "ref-rel"]) {
-        $(id).textContent = "—";
-      }
-      // painéis limpos imediatamente na troca inválida
-      $("fita-corpo").replaceChildren();
-      $("velas-corpo").replaceChildren();
-      $("volpreco-corpo").replaceChildren();
-      $("livro").replaceChildren();
-      $("vwap").textContent = "—";
-      $("vwap-n").textContent = "—";
-      // nada obsoleto em nenhum painel na troca/bloqueio/espera
-      $("foot-grid").replaceChildren();
-      $("foot-det").textContent =
-        "clique numa célula para ver o detalhe exato (sats) da vela × preço";
-      foot_sel = null;
-      $("ch-perfil") && $("ch-perfil").replaceChildren();
-      e_ultimo = null;
-      badgeEstado("bloqueada");
-      controles_vivo(e);
-      return;
-    }
-    if (!e.sessao) {
-      // sem sessão (espera da captura nova): nada da sessão passada visível
-      for (const id of ["pasta", "origem", "simbolo", "relogio", "progresso",
-                        "idade", "ultneg", "bolsa", "saldo", "ref-rel"]) {
-        $(id).textContent = "—";
-      }
-      $("fita-corpo").replaceChildren();
-      $("velas-corpo").replaceChildren();
-      $("volpreco-corpo").replaceChildren();
-      $("livro").replaceChildren();
-      $("vwap").textContent = "—";
-      $("vwap-n").textContent = "—";
-      $("foot-grid").replaceChildren();
-      $("foot-det").textContent =
-        "clique numa célula para ver o detalhe exato (sats) da vela × preço";
-      foot_sel = null;
-      $("ch-perfil") && $("ch-perfil").replaceChildren();
-      e_ultimo = null;
-      const cico0 = $("ciclo");
-      if (cico0) cico0.textContent = e.ciclo_vivo || "—";
-      $("ref-rel").textContent = e.relogio_ref || "—";
-      $("chip-modo").textContent = e.ao_vivo
-        ? "AO VIVO — dados públicos (sem conta, sem sinal)"
-        : "(somente replay, offline — sem conta, sem sinal)";
-      badgeEstado(e.ciclo_vivo === "aguardando"
-        ? "aguardando_leitura (sem dados da captura)" : "sem sessão");
-      controles_vivo(e);
-      return;
-    }
-    $("bloqueio").style.display = "none";
-    $("painel").style.display = "grid";
-    $("pasta").textContent = e.sessao.pasta.split(/[\\/]/).slice(-1)[0];
-    $("origem").textContent = e.sessao.origem;
-    $("simbolo").textContent = e.sessao.simbolo;
-    $("relogio").textContent = e.relogio_utc || "—";
-    $("ref-rel").textContent = e.relogio_ref || "—";
-    // ao vivo: fila vazia NÃO é fim; o fim é o fim da gravação (replay)
-    $("progresso").textContent = `${e.progresso.processado}/${e.progresso.total} (${e.progresso.pct}%)`
-      + (e.progresso.terminou && !e.ao_vivo ? " · fim"
-         : e.pausado ? " · PAUSADO"
-         : e.ao_vivo ? ` · fila ${e.fila} · ciclo ${e.ciclo_vivo || "—"}` : "");
-    const cico = $("ciclo");
-    if (cico) cico.textContent = e.ciclo_vivo || "—";
-    const q = e.quadro || {};
-    badgeEstado(q.estado_exibido);
-    $("idade").textContent = q.idade_recepcao_ms === null || q.idade_recepcao_ms === undefined
-      ? `sem evidência (${q.idade_fonte})` : `${q.idade_recepcao_ms} ms (${q.idade_fonte})`;
-    $("ultneg").textContent = q.ultimos_negocios_ms === null || q.ultimos_negocios_ms === undefined
-      ? "—" : `${q.ultimos_negocios_ms} ms`;
-    $("bolsa").textContent = q.idade_bolsa_ms === null || q.idade_bolsa_ms === undefined
-      ? "—" : `${q.idade_bolsa_ms} ms`;
-    // Modo explícito: replay (padrão) ou leitura pública ao vivo.
-    $("chip-modo").textContent = e.ao_vivo
-      ? "AO VIVO — dados públicos (sem conta, sem sinal)"
-      : "(somente replay, offline — sem conta, sem sinal)";
-    const av = $("chip-aviso");
-    if (av) {
-      av.style.display = e.aviso_ao_vivo ? "" : "none";
-      av.textContent = e.aviso_ao_vivo || "";
-    }
-    const sal = e.saldo || {};
-    const sb = $("saldo");
-    sb.textContent = sal.liquido_btc === undefined ? "—"
-      : `${sal.liquido_btc} BTC (${sal.negocios_vistos} negócios)`;
-    sb.className = (sal.liquido_sats !== undefined && sal.liquido_sats < 0) ? "neg" : "pos";
-    const sv = $("sel-vel"); // seletor espelha a velocidade efetiva (CLI incluída)
-    if (e.velocidade_pct && sv.value !== String(e.velocidade_pct)) {
-      sv.value = String(e.velocidade_pct);
-    }
-    const sp = $("sel-periodo"); // espelha o período exibido (CLI --periodo incluído)
-    if (e.periodo_exibido_ms && sp.value !== String(e.periodo_exibido_ms)) {
-      sp.value = String(e.periodo_exibido_ms);
-    }
-    // ao vivo ativo: controles de replay fora da barra (não se sobrepõe
-    // fitas); o botão vivo vira iniciar/parar/reiniciar
-    // estados terminais (encerrado/falha/interrompido) liberam reiniciar
-    // e carregar replay direto, sem alterar o fim normal
-    controles_vivo(e);
-    // rodapé distingue real de simulado por modo (muda só na troca)
-    const rodape = e.ao_vivo ? "vivo" : "replay";
-    if (rodape_modo !== rodape) {
-      rodape_modo = rodape;
-      $("aviso").textContent = e.ao_vivo
-        ? "Leitura pública ao vivo (Binance Spot BTCUSDT, dados públicos; sem conta, sem sinal): a mesa lê a fita gravada pelo procedimento oficial de captura com o mesmo motor do replay. Parada manual encerra a captura com segurança e preserva a fita; sem fim_coleta a captura é INCOMPLETA. Idade e estado vêm de relógio real por fonte (profundidade, negócios, bolsa)."
-        : "Dados gravados (replay): processamento sequencial pela gravação, sem evento futuro. Preço em USDT, quantidade em BTC (satoshi na origem). Idade e estado vêm do mesmo motor do replay. Lado desconhecido entra no volume e fica fora do saldo. Nenhum sinal de compra/venda nesta fatia.";
-    }
-    renderLivro(q);
-    renderFita(e.negocios || []);
-    const m = e.metricas || {};
-    const ps = (m.periodo_ms || 1000) / 1000;
-    $("h2-velas").textContent =
-      `candles temporais OHLCV + saldo por intervalo (${ps} s) — fonte de horário: recepção local; vela parcial marcada`;
-    $("h2-candles").textContent =
-      `candles de ${ps} s + VWAP cumulativo até cada instante (parcial em âmbar; fonte: recepção local)`;
-    $("h2-volliq").textContent =
-      `volume e saldo por intervalo de ${ps} s`;
-    atualizaZoomChip();
-    $("vwap").textContent = m.vwap || "—";
-    $("vwap-n").textContent = m.n_contados === undefined ? "—" : m.n_contados;
-    $("velas-corpo").innerHTML = (m.velas || []).slice(-12).map(v => {
-      const liqcls = v.liq_sats < 0 ? "neg" : "pos";
-      return `<tr><td class='txt'>${new Date(v.ini_ms).toISOString().slice(11, 23)}</td>`
-        + `<td>${v.o}</td><td>${v.h}</td><td>${v.l}</td><td>${v.c}</td>`
-        + `<td>${v.vol_btc}</td><td class='txt'>${v.vol_compra_btc}</td><td class='txt'>${v.vol_venda_btc}</td>`
-        + `<td class='${liqcls}'>${v.liq_btc}</td><td>${v.n}</td>`
-        + `<td class='txt'>${v.parcial ? "<span class='parcial'>parcial</span>" : "fechada"}</td></tr>`;
-    }).join("");
-    $("volpreco-corpo").innerHTML = [...(m.volume_preco || [])]
-      .sort((a, b) => b.tot_sats - a.tot_sats).slice(0, 10)
-      .map(p => `<tr><td>${p.preco}</td><td>${p.vol_btc}</td><td>${p.compra_btc}</td><td>${p.venda_btc}</td></tr>`).join("");
-    e_ultimo = e;
-    if (visao === "graficos") renderGraficos(e);
-    if (visao === "footprint") renderFoot(e);
-    if (visao === "repouso") renderRepouso(e);
-    reconciliaTooltip(e);
-  } catch (err) { /* janela fechando */ }
-}
-
-// ---- gráficos (SVG inline; mesmo motor, só dados já processados) ----
-let visao = "tabelas";
-let e_ultimo = null;
-let rodape_modo = "";
-
-const fmtH = (ms) => new Date(ms).toISOString().slice(11, 19);
-
-function vazio(box, txt) {
-  box.innerHTML = `<div class='empty'>${txt}</div>`;
-}
-
-function renderGraficos(e) {
-  const m = e.metricas || {};
-  const tr = trechoAtual(e); // MESMA janela nos dois painéis (sincronia)
-  const seguro = (fn, id) => {
-    try { fn(m, tr); } catch (err) { vazio($(id), "erro ao desenhar: " + err); }
-  };
-  seguro(renderCandles, "ch-candles");
-  seguro(renderVolLiq, "ch-volliq");
-  seguro(renderPerfil, "ch-perfil");
-}
-
-// ---- navegação temporal: zoom/deslocamento SINCRONIZADOS entre candles
-// e volume/saldo (e com a grade do footprint na visão footprint). Vista
-// de recorte `view` (ms); null = acompanhar o fim.
-// Puro: não toca relógio, pausa, acumulados nem consome eventos futuros;
-// o limite direito para no ponto processado (sem período futuro executado).
-let view = null;
-// identidade da última carga vista (r14 C4): troca de sessão/reinício
-let ultima_carga_seq = null;
-// critério ÚNICO de interseção com o recorte (bordas incluídas): a vela
-// aparece se [ini, ini+período) cruza [t0, t1). Contagem e desenho usam o
-// mesmo critério, então o chip e as barras nunca divergem.
-function interseca(v, tr, per) {
-  return v.ini_ms < tr[1] && v.ini_ms + per > tr[0];
-}
-function limitesGraficos(e) {
-  const m = (e || {}).metricas || {};
-  const vel = m.velas || [];
-  const per = m.periodo_ms || 1000;
-  if (!vel.length) return null;
-  return { t0: vel[0].ini_ms, t1: vel[vel.length - 1].ini_ms + per, per, vel };
-}
-function clampView(L) {
-  // sanitização: vista não finita (evento sobre painel oculto, rect zero)
-  // nunca contamina o recorte; volta a acompanhar o fim
-  if (!Array.isArray(view) || !Number.isFinite(view[0])
-      || !Number.isFinite(view[1])) { view = null; return; }
-  const span = Math.min(Math.max(view[1] - view[0], L.per), L.t1 - L.t0);
-  let a = Math.min(Math.max(view[0], L.t0), L.t1 - span);
-  view = [a, a + span];
-}
-function trechoAtual(e) {
-  const L = limitesGraficos(e);
-  if (!L) return null;
-  if (view == null) return [L.t0, L.t1];
-  clampView(L);
-  return view;
-}
-function zoomPor(f) {
-  const e = e_ultimo, L = limitesGraficos(e), tr = trechoAtual(e);
-  if (!L || !tr) return;
-  const c = (tr[0] + tr[1]) / 2, half = (tr[1] - tr[0]) / 2 * f;
-  const span = Math.min(Math.max(half * 2, L.per), L.t1 - L.t0);
-  view = [c - span / 2, c + span / 2];
-  clampView(L);
-  esconderTooltip();
-  if (visao === "graficos") renderGraficos(e);
-  atualizaZoomChip();
-}
-function deslocarPor(ms) {
-  const e = e_ultimo, L = limitesGraficos(e), tr = trechoAtual(e);
-  if (!L || !tr) return;
-  const span = tr[1] - tr[0];
-  view = [tr[0] + ms, tr[1] + ms];
-  clampView(L);
-  esconderTooltip();
-  if (visao === "graficos") renderGraficos(e);
-  atualizaZoomChip();
-}
-function irAoFim() {
-  view = null;
-  esconderTooltip();
-  if (visao === "graficos" && e_ultimo) renderGraficos(e_ultimo);
-  atualizaZoomChip();
-}
-function atualizaZoomChip() {
-  const chip = $("zoom-chip");
-  if (!chip) return;
-  const e = e_ultimo, L = limitesGraficos(e);
-  if (!L) { chip.textContent = "recorte: —"; return; }
-  const tr = trechoAtual(e);
-  const nv = tr ? L.vel.filter(v => interseca(v, tr, L.per)).length : 0;
-  chip.textContent = view == null
-    ? `recorte: janela completa ${fmtH(tr[0])}–${fmtH(tr[1])} · ${nv} velas · seguindo o fim`
-    : `recorte histórico ${fmtH(tr[0])}–${fmtH(tr[1])} · ${nv} velas · botão “voltar ao mais recente” para acompanhar de novo`;
-}
-// tooltip: horário/valores da vela sob o cursor (mesmo caminho do mousemove)
-let mouse_xy = null;
-let tooltip_t = null; // instante da vela sob a dica (limpeza ao navegar)
-function tooltipEm(t, xy) {
-  const e = e_ultimo, L = limitesGraficos(e);
-  const el = $("tooltip-celula");
-  if (!L || !el) return;
-  // dica limitada à área e às velas VISÍVEIS: fora do recorte, some
-  const tr = trechoAtual(e);
-  const v = tr ? L.vel.find(x => t >= x.ini_ms && t < x.ini_ms + L.per
-                           && interseca(x, tr, L.per)) : null;
-  if (!v) { el.style.display = "none"; tooltip_t = null; return; }
-  tooltip_t = t;
-  el.textContent =
-    `vela ${fmtH(v.ini_ms)}–${fmtH(v.ini_ms + L.per)}${v.parcial ? " (aberta)" : ""}\n` +
-    `O ${v.o}  H ${v.h}  L ${v.l}  C ${v.c}\n` +
-    `vol ${v.vol_btc} BTC · n ${v.n}`;
-  el.style.display = "block";
-  const p = xy || mouse_xy || { x: innerWidth / 2, y: 120 };
-  el.style.left = Math.min(p.x + 14, innerWidth - 260) + "px";
-  el.style.top = Math.min(p.y + 12, innerHeight - 120) + "px";
-}
-function esconderTooltip() {
-  const el = $("tooltip-celula");
-  if (el) el.style.display = "none";
-  tooltip_t = null;
-}
-// ao receber eventos novos, a dica some se a vela sob o cursor saiu do
-// recorte ou da grade
-function reconciliaTooltip(e) {
-  const el = $("tooltip-celula");
-  if (!el || el.style.display !== "block" || tooltip_t == null) return;
-  const L = limitesGraficos(e);
-  const tr = trechoAtual(e);
-  const v = L && tr ? L.vel.find(x => tooltip_t >= x.ini_ms
-                              && tooltip_t < x.ini_ms + L.per) : null;
-  if (!v || !interseca(v, tr, L.per)) esconderTooltip();
-}
-
-function renderCandles(m, tr) {
-  const box = $("ch-candles");
-  const vel = m.velas || [];
-  const serie = m.vwap_serie || [];
-  if (!vel.length) return vazio(box, "sem velas processadas ainda");
-  // escala temporal do PERÍODO EXIBIDO e da janela de navegação: largura
-  // real das velas, lacunas de tempo vazias, sem futuro executado
-  const per = m.periodo_ms || 1000;
-  const W = 1000, H = 430, PL = 74, PR = 12, PT = 14, PB = 30;
-  const t0 = tr ? tr[0] : vel[0].ini_ms;
-  const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
-  let lo = Infinity, hi = -Infinity;
-  for (const v of vel) { lo = Math.min(lo, v.l_micros); hi = Math.max(hi, v.h_micros); }
-  for (const s of serie) { lo = Math.min(lo, s[1]); hi = Math.max(hi, s[1]); }
-  const pad = (hi - lo) * 0.08 || 100000;
-  lo -= pad; hi += pad;
-  const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
-  const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
-  let s = "";
-  for (let i = 0; i <= 4; i++) {
-    const p = lo + (hi - lo) * i / 4;
-    s += `<line x1='${PL}' y1='${Y(p).toFixed(1)}' x2='${W - PR}' y2='${Y(p).toFixed(1)}' stroke='#1d2733'/>`;
-    s += `<text x='${PL - 6}' y='${(Y(p) + 4).toFixed(1)}' fill='#7a8699' font-size='12' text-anchor='end'>${(p / 1e6).toFixed(2)}</text>`;
-  }
-  const passo = Math.max(10000, Math.ceil((t1 - t0) / 6 / 10000) * 10000);
-  for (let t = Math.ceil(t0 / passo) * passo; t <= t1; t += passo) {
-    s += `<text x='${X(t).toFixed(1)}' y='${H - 8}' fill='#7a8699' font-size='11' text-anchor='middle'>${fmtH(t)}</text>`;
-  }
-  // Largura pelo DURADOR REAL do eixo: lacunas de tempo ficam vazias.
-  // Recorte do desenho na área útil (clip): a barra não invade os eixos.
-  const cw = Math.max(1.5, per / (t1 - t0) * (W - PL - PR) * 0.6);
-  let plot = `<clipPath id='clip-c'><rect x='${PL}' y='${PT - 6}' ` +
-    `width='${W - PL - PR}' height='${H - PT - PB + 6}'/></clipPath><g clip-path='url(#clip-c)'>`;
-  for (const v of vel) {
-    if (tr && !interseca(v, tr, per)) continue; // critério único de interseção
-    const x = X(v.ini_ms + per / 2);
-    const cor = v.c_micros >= v.o_micros ? "#2ecc71" : "#e74c3c";
-    s += `<line x1='${x.toFixed(1)}' y1='${Y(v.h_micros).toFixed(1)}' x2='${x.toFixed(1)}' y2='${Y(v.l_micros).toFixed(1)}' stroke='${cor}'/>`;
-    const yO = Y(v.o_micros), yC = Y(v.c_micros);
-    const top = Math.min(yO, yC), hgt = Math.max(1, Math.abs(yO - yC));
-    plot += `<rect x='${(x - cw / 2).toFixed(1)}' y='${top.toFixed(1)}' width='${cw.toFixed(1)}' height='${hgt.toFixed(1)}' fill='${cor}'` +
-         (v.parcial ? ` stroke='#d29922' stroke-dasharray='3 2'` : "") + `/>`;
-  }
-  if (serie.length > 1) {
-    const pts = serie.filter(p => p[0] >= t0 - per && p[0] <= t1 + per)
-      .map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
-    plot += `<polyline points='${pts}' fill='none' stroke='#58a6ff' stroke-width='1.6'/>`;
-  }
-  s += plot + `</g>`;
-  s += `<text x='${PL}' y='${PT - 2}' fill='#7a8699' font-size='11'>` +
-       `■ alta ■ baixa · linha azul = VWAP até cada instante · tracejado âmbar = parcial</text>`;
-  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles de ${per / 1000} s e VWAP cumulativo'>${s}</svg>`;
-}
-
-function renderVolLiq(m, tr) {
-  const box = $("ch-volliq");
-  const vel = m.velas || [];
-  if (!vel.length) return vazio(box, "sem intervalos processados ainda");
-  const per = m.periodo_ms || 1000;
-  const W = 620, H = 430, PL = 64, PR = 10, PT = 12, PB = 26;
-  const t0 = tr ? tr[0] : vel[0].ini_ms;
-  const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
-  const vmax = Math.max(1, ...vel.map(v => v.vol_sats));
-  const lmax = Math.max(1, ...vel.map(v => Math.abs(v.liq_sats)));
-  const volTop = PT, volBase = PT + (H - PT - PB) * 0.55;
-  const zeroLiq = (volBase + H - PB) / 2;
-  const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
-  // barras pela largura REAL do período no eixo (lacunas ficam vazias);
-  // clip na área útil: sem invadir os eixos
-  const bw = Math.max(2, per / (t1 - t0) * (W - PL - PR) * 0.7);
-  let s = `<clipPath id='clip-v'><rect x='${PL}' y='${PT - 6}' ` +
-    `width='${W - PL - PR}' height='${H - PT - PB + 6}'/></clipPath><g clip-path='url(#clip-v)'>`;
-  s += `<text x='${PL - 6}' y='${volTop + 10}' fill='#7a8699' font-size='11' text-anchor='end'>${(vmax / 1e8).toFixed(3)}</text>`;
-  s += `<line x1='${PL}' y1='${volBase}' x2='${W - PR}' y2='${volBase}' stroke='#1d2733'/>`;
-  s += `<line x1='${PL}' y1='${zeroLiq}' x2='${W - PR}' y2='${zeroLiq}' stroke='#1d2733'/>`;
-  for (const v of vel) {
-    if (tr && !interseca(v, tr, per)) continue; // critério único
-    const x = X(v.ini_ms + per / 2);
-    const hvol = v.vol_sats / vmax * (volBase - volTop - 6);
-    s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${(volBase - hvol).toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hvol).toFixed(1)}' fill='#2c4a33'/>`;
-    // zero de saldo não vira barra positiva
-    if (v.liq_sats !== 0) {
-      const hliq = Math.abs(v.liq_sats) / lmax * ((H - PB - zeroLiq) - 4);
-      const cor = v.liq_sats > 0 ? "#2ecc71" : "#e74c3c";
-      const y = v.liq_sats > 0 ? zeroLiq - hliq : zeroLiq;
-      s += `<rect x='${(x - bw / 2).toFixed(1)}' y='${y.toFixed(1)}' width='${bw.toFixed(1)}' height='${Math.max(1, hliq).toFixed(1)}' fill='${cor}'/>`;
-    }
-  }
-  s += `</g>`;
-  s += `<text x='${PL}' y='${PT - 0}' fill='#7a8699' font-size='11'>` +
-       `volume do intervalo (bar) · saldo verde/vermelho; zero sem barra</text>`;
-  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='volume e saldo por intervalo de ${per / 1000} s'>${s}</svg>`;
-}
-
-function renderPerfil(m) {
-  const box = $("ch-perfil");
-  let vp = m.volume_preco || [];
-  if (!vp.length) return vazio(box, "sem volume processado ainda");
-  // Bandas de LARGURA MONETÁRIA constante (0,05 USDT = 5 ticks de 0,01):
-  // posição pelo preço (lacunas de preço ficam vazias), rótulo e unidade
-  // identificados, e soma de volume/lados conferida antes de desenhar.
-  const TICK = 10000;          // 0,01 USDT
-  const BANDA = TICK * 5;      // 0,05 USDT
-  const mapa = new Map();
-  let soma_tot = 0, soma_buy = 0, soma_sell = 0;
-  for (const p of vp) {
-    const k = Math.floor(p.preco_micros / BANDA);
-    const e = mapa.get(k) || { k, tot_sats: 0, buy_sats: 0, sell_sats: 0 };
-    e.tot_sats += p.tot_sats;
-    e.buy_sats += p.buy_sats;
-    e.sell_sats += p.sell_sats;
-    mapa.set(k, e);
-    soma_tot += p.tot_sats;
-    soma_buy += p.buy_sats;
-    soma_sell += p.sell_sats;
-  }
-  const bandas = [...mapa.values()].sort((a, b) => a.k - b.k);
-  const stot = bandas.reduce((a, b) => a + b.tot_sats, 0);
-  const sbuy = bandas.reduce((a, b) => a + b.buy_sats, 0);
-  const ssell = bandas.reduce((a, b) => a + b.sell_sats, 0);
-  if (stot !== soma_tot || sbuy !== soma_buy || ssell !== soma_sell) {
-    return vazio(box, "perfil: soma das faixas divergente — dados não exibidos");
-  }
-  const W = 620, H = 430, PL = 84, PR = 14, PT = 26, PB = 26;
-  const lo = bandas[0].k * BANDA;
-  const hi = bandas[bandas.length - 1].k * BANDA + BANDA;
-  const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
-  const rowH = BANDA / (hi - lo) * (H - PT - PB);
-  const vmax = Math.max(1, ...bandas.map(p => p.tot_sats));
-  let s = "";
-  s += `<text x='${PL}' y='${PT - 12}' fill='#7a8699' font-size='11'>` +
-       `faixa de ${(BANDA / 1e6).toFixed(2)} USDT (5 ticks) · vol BTC · ` +
-       `■ compra ■ venda · máx ${(vmax / 1e8).toFixed(4)} BTC</text>`;
-  const passo = Math.max(1, Math.ceil(bandas.length / 8));
-  for (let i = 0; i < bandas.length; i += passo) {
-    const p = bandas[i];
-    s += `<text x='${PL - 6}' y='${(Y(p.k * BANDA) + rowH / 2 + 4).toFixed(1)}' ` +
-         `fill='#7a8699' font-size='11' text-anchor='end'>${(p.k * BANDA / 1e6).toFixed(2)}</text>`;
-  }
-  for (const p of bandas) {
-    const y = Y(p.k * BANDA);
-    const h = Math.max(1, rowH - 1);
-    const wTot = p.tot_sats / vmax * (W - PL - PR);
-    const wBuy = p.buy_sats / vmax * (W - PL - PR);
-    const wSell = p.sell_sats / vmax * (W - PL - PR);
-    s += `<rect x='${PL}' y='${y.toFixed(1)}' width='${wTot.toFixed(1)}' height='${h.toFixed(1)}' fill='#233041'/>`;
-    s += `<rect x='${PL}' y='${y.toFixed(1)}' width='${wBuy.toFixed(1)}' height='${h.toFixed(1)}' fill='#2ecc71'/>`;
-    s += `<rect x='${(PL + wBuy).toFixed(1)}' y='${y.toFixed(1)}' width='${wSell.toFixed(1)}' height='${h.toFixed(1)}' fill='#e74c3c'/>`;
-  }
-  box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='perfil de volume por preço'>${s}</svg>`;
-}
-
-function setVisao(v) {
-  visao = v;
-  esconderTooltip(); // troca de modo: a dica não sobrevive ao modo
-  $("linha2-tabelas").style.display = v === "tabelas" ? "grid" : "none";
-  $("linha2-graficos").style.display = v === "graficos" ? "grid" : "none";
-  $("sec-foot").style.display = v === "footprint" ? "block" : "none";
-  $("sec-repouso").style.display = v === "repouso" ? "block" : "none";
-  $("btn-tab").className = v === "tabelas" ? "primary" : "";
-  $("btn-graf").className = v === "graficos" ? "primary" : "";
-  $("btn-foot").className = v === "footprint" ? "primary" : "";
-  $("btn-repouso").className = v === "repouso" ? "primary" : "";
-  if (e_ultimo) {
-    if (visao === "graficos") { renderGraficos(e_ultimo); atualizaZoomChip(); }
-    if (visao === "footprint") {
-      // primeiro pinta com o último estado; em seguida pede o estado já
-      // recortado (mesma rotina de polling, sem caminho paralelo)
-      renderFoot(e_ultimo); atualizaZoomChip();
-      atualizar();
-    }
-    if (visao === "repouso") { renderRepouso(e_ultimo); atualizar(); }
-  }
-}
-$("sel-periodo").onchange = async () => {
-  // trocar período limpa seleção/detalhe (a célula selecionada pode não
-  // existir no novo agregado); VWAP, totais, relógio, pausa e posição ficam
-  const p = Number($("sel-periodo").value);
-  try { await invoke("mesa_set_periodo", { periodo: p }); } catch (e) { /* inválido: estado não muda */ }
-  foot_sel = null;
-  $("foot-det").textContent =
-    "clique numa célula para ver o detalhe exato (sats) da vela × preço";
-  await atualizar();
-};
-$("btn-tab").onclick = () => setVisao("tabelas");
-$("btn-graf").onclick = () => setVisao("graficos");
-$("btn-foot").onclick = () => setVisao("footprint");
-$("btn-repouso").onclick = () => setVisao("repouso");
-$("btn-zoom+").onclick = () => zoomPor(0.5); // + aproxima
-$("btn-zoom-").onclick = () => zoomPor(2);    // − afasta
-$("btn-fim").onclick = () => irAoFim();
-
-// roda do mouse = zoom no instante sob o cursor; arrasto = deslocamento
-// horizontal. Ambos chamam as MESMAS funções nomedadas dos botões.
-function ligarNavegacao(id, W, PL, PR) {
-  const box = $(id);
-  // navegação sobre painel OCULTO (visão outra) tem rect zero: o evento
-  // não pode calcular ms fracionado/infinito — ignorado sem efeito
-  const rectOk = (r) => r.width > 0 && r.height > 0;
-  box.addEventListener("wheel", (ev) => {
-    ev.preventDefault();
-    const r = box.getBoundingClientRect();
-    if (!rectOk(r)) return;
-    const frac = Math.min(Math.max((ev.clientX - r.left - PL / W * r.width)
-      / ((W - PL - PR) / W * r.width), 0), 1);
-    const tr = trechoAtual(e_ultimo);
-    if (!tr) return;
-    const t = tr[0] + frac * (tr[1] - tr[0]);
-    const f = ev.deltaY < 0 ? 0.7 : 1.4;
-    const e = e_ultimo, L = limitesGraficos(e);
-    if (!L) return;
-    const half = (tr[1] - tr[0]) / 2 * f;
-    const span = Math.min(Math.max(half * 2, L.per), L.t1 - L.t0);
-    view = [t - span * frac, t + span * (1 - frac)];
-    clampView(L);
-    if (visao === "graficos") renderGraficos(e);
-    atualizaZoomChip();
-  }, { passive: false });
-  let arrasto = null;
-  box.addEventListener("mousedown", (ev) => {
-    const v = trechoAtual(e_ultimo);
-    if (!v) return; // sem dados: arrasto protegido
-    const r0 = box.getBoundingClientRect();
-    if (!rectOk(r0)) return; // painel oculto: sem arrasto
-    arrasto = { x: ev.clientX, v };
-  });
-  addEventListener("mousemove", (ev) => {
-    mouse_xy = { x: ev.clientX, y: ev.clientY };
-    if (!arrasto || !arrasto.v) return; // arrasto sem dados protegido
-    const r = box.getBoundingClientRect();
-    if (!rectOk(r)) return; // painel oculto: sem deslocamento
-    const span = arrasto.v[1] - arrasto.v[0];
-    const ms = (ev.clientX - arrasto.x) / ((W - PL - PR) / W * r.width) * span;
-    view = [arrasto.v[0] - ms, arrasto.v[1] - ms];
-    const L = limitesGraficos(e_ultimo);
-    if (L) clampView(L);
-    if (visao === "graficos") renderGraficos(e_ultimo);
-    atualizaZoomChip();
-  });
-  addEventListener("mouseup", () => { arrasto = null; });
-  box.addEventListener("mousemove", (ev) => {
-    mouse_xy = { x: ev.clientX, y: ev.clientY };
-    const r = box.getBoundingClientRect();
-    if (!rectOk(r)) return;
-    const tr = trechoAtual(e_ultimo);
-    if (!tr) return;
-    const frac = Math.min(Math.max((ev.clientX - r.left - PL / W * r.width)
-      / ((W - PL - PR) / W * r.width), 0), 1);
-    tooltipEm(tr[0] + frac * (tr[1] - tr[0]));
-  });
-  box.addEventListener("mouseleave", esconderTooltip);
-}
-ligarNavegacao("ch-candles", 1000, 74, 12);
-ligarNavegacao("ch-volliq", 620, 64, 10);
-
-// ---- footprint (executado por preço × vela; sem ordens em repouso) ----
-// método do detalhe: o listener de clique em #foot-grid chama
-// mostrarDetalheCelula(preco_micros, ini_ms) — handler nomeado, mesmo
-// caminho do clique real; sem Computer Use nesta rodada o clique não foi
-// executado em janela nativa (identificado abaixo na rodada).
-const btcSats = (s) => (Number(s) / 1e8).toFixed(8);
-// seleção estável entre atualizações: o grid é re-renderizado a cada
-// estado; a célula escolhida volta a ficar marcada
-let foot_sel = null;
-const btcSigned = (s) => {
-  const n = Number(s);
-  return (n > 0 ? "+" : n < 0 ? "−" : "") + (Math.abs(n) / 1e8).toFixed(8);
-};
-function renderFoot(e) {
-  const fp = e.footprint || {};
-  const per = fp.periodo_ms || 1000;
-  const recorte = fp.recorte_ms || null;
-  // r14 (C6): a grade exibe EXATAMENTE as velas do recorte dos gráficos
-  // (o servidor já cortou; o filtro client-side aplica o MESMO critério
-  // único de interseção, conferência dupla sem divergir)
-  let velas = fp.velas || [];
-  if (recorte) velas = velas.filter(v => interseca(v, recorte, per));
-  const precos = [];
-  const vistos = new Set();
-  for (const v of velas)
-    for (const r of (v.rows || []))
-      if (!vistos.has(r.preco_micros)) { vistos.add(r.preco_micros); precos.push(r.preco_micros); }
-  precos.sort((a, b) => b - a);
-  // sem truncamento silencioso: todos os preços DA JANELA EXIBIDA,
-  // cobertura explícita; totais da sessão sempre à parte (C10)
-  let totC = 0, totV = 0, totU = 0;
-  for (const v of velas) {
-    totC += Number(v.buy); totV += Number(v.sell); totU += Number(v.unk);
-  }
-  // vela aberta (C7): marcada na grade; fora do recorte o título diz
-  const aberta = fp.aberta_ms;
-  let txt_aberta;
-  if (aberta == null) txt_aberta = "nenhuma — todas fechadas";
-  else {
-    const visivel = velas.some(v => v.ini_ms === aberta);
-    txt_aberta = visivel ? fmtH(aberta) : `${fmtH(aberta)} (fora do recorte)`;
-  }
-  const nv = (e.metricas || {}).velas || [];
-  const janela_txt = recorte
-    ? `RECORTE DOS GRÁFICOS (${fmtH(recorte[0])}–${fmtH(recorte[1])}): ${velas.length} velas · compra ${btcSats(totC)} · venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} BTC`
-    : `JANELA PADRÃO DE LEITURA (seguindo o fim): últimas ${velas.length} velas · recorte completo do gráfico: ${nv.length} velas · zoom/arrasto sincroniza a grade com o recorte · compra ${btcSats(totC)} · venda ${btcSats(totV)} · desconhecido ${btcSats(totU)} BTC`;
-  $("foot-titulo").textContent =
-    `footprint — executado por preço dentro da vela (${per / 1000} s, recepção local) · ` +
-    `SESSÃO: compra ${btcSats(fp.total_compra_sats)} · venda ${btcSats(fp.total_venda_sats)} · ` +
-    `desconhecido ${btcSats(fp.total_desconhecido_sats)} BTC · ${fp.negocios} negócios · ` +
-    `${janela_txt} · ` +
-    `lacunas de tempo: ${(e.lacunas || []).length} · ` +
-    `vela aberta (parcial): ${txt_aberta} · ` +
-    `cobertura: ${precos.length} preços × ${velas.length} velas exibidas, sem truncamento · sem ordens em repouso`;
-  let s = `<table class="foot"><thead><tr><th class="txt">preço</th>` +
-    velas.map(v => `<th${v.parcial ? ` class="aberta" title="vela aberta: o intervalo ainda não fechou no instante processado"` : ""}>${fmtH(v.ini_ms)}${v.parcial ? " ◐" : ""}</th>`).join("") +
-    `</tr></thead><tbody>`;
-  for (const p of precos) {
-    s += `<tr><td class="txt">${(p / 1e6).toFixed(2)}</td>`;
-    for (const v of velas) {
-      const r = (v.rows || []).find(x => x.preco_micros === p);
-      if (r) {
-        s += `<td class="cell" data-p="${p}" data-i="${v.ini_ms}" ` +
-          `title="preço ${(p / 1e6).toFixed(2)} · vela ${fmtH(v.ini_ms)} · ` +
-          `C ${btcSats(r.buy)} · V ${btcSats(r.sell)} · ? ${btcSats(r.unk)} · ` +
-          `Δ ${btcSigned(r.liq_sats)} BTC">` +
-          `<span class="fb">C ${btcSats(r.buy)}</span>` +
-          `<span class="fs">V ${btcSats(r.sell)}</span>` +
-          (Number(r.unk) > 0 ? `<span class="fu">? ${btcSats(r.unk)}</span>` : "") +
-          (Number(r.liq_sats) !== 0 ? `<span class="fd">Δ ${btcSigned(r.liq_sats)}</span>` : "") +
-          `</td>`;
-      } else {
-        s += `<td></td>`;
-      }
-    }
-    s += `</tr>`;
-  }
-  s += `</tbody></table>`;
-  $("foot-grid").innerHTML = s;
-  if (foot_sel) {
-    // seleção estável e DETALHE ATUALIZADO: a célula selecionada volta a
-    // ficar marcada e o detalhe é recomputado com os novos valores; se a
-    // célula saiu da grade (período/sessão trocados), a seleção se limpa.
-    const td = document.querySelector(
-      `td.cell[data-p="${foot_sel.p}"][data-i="${foot_sel.i}"]`);
-    if (td) {
-      td.classList.add("sel");
-      const txt = texto_detalhe(foot_sel.p, foot_sel.i);
-      if (txt) $("foot-det").textContent = txt;
-    } else {
-      foot_sel = null;
-      $("foot-det").textContent =
-        "clique numa célula para ver o detalhe exato (sats) da vela × preço";
-    }
-  }
-}
-// ---- repouso (r15): ordens em repouso no livro por vela + drill-down ----
-let repouso_sel = null;
-
-function renderRepouso(e) {
-  const rp = e.repouso || {};
-  const per = rp.periodo_ms || 1000;
-  const velas = rp.velas || [];
-  const precos = [];
-  const vistos = new Set();
-  for (const v of velas)
-    for (const r of (v.rows || []))
-      if (!vistos.has(r.preco_micros)) { vistos.add(r.preco_micros); precos.push(r.preco_micros); }
-  precos.sort((a, b) => b - a);
-  $("repouso-titulo").textContent =
-    `repouso — ordens em repouso na última atualização aplicada da vela ` +
-    `(${per / 1000} s, recepção local) · últimas ${velas.length} velas · ` +
-    `top ${rp.niveis_lim ?? "?"} níveis por lado · velas sem atualização ausentes · ` +
-    `sem futuro · sem duplicidade`;
-  // DOM atual (quadro do motor): escada com clique para drill-down
-  const q = e.quadro || {};
-  const asks = (q.asks || []).slice().reverse();
-  const bids = q.bids || [];
-  let s = `<table class="foot"><thead><tr><th class="txt">DOM atual (agora)</th><th>repouso BTC</th><th class="txt"></th><th>repouso BTC</th></tr></thead><tbody>`;
-  const n = Math.max(asks.length, bids.length);
-  for (let i = 0; i < n; i++) {
-    const b = bids[i], a = asks[i];
-    s += "<tr>";
-    s += b ? `<td class="txt bid cell" data-p="${b[0]}" title="preço ${(b[0] / 1e6).toFixed(2)} — clique: drill-down">C ${(b[0] / 1e6).toFixed(2)}</td><td class="bid">${(b[1] / 1e8).toFixed(5)}</td>`
-              : "<td>—</td><td>—</td>";
-    s += a ? `<td class="txt ask cell" data-p="${a[0]}" title="preço ${(a[0] / 1e6).toFixed(2)} — clique: drill-down">V ${(a[0] / 1e6).toFixed(2)}</td><td class="ask">${(a[1] / 1e8).toFixed(5)}</td>`
-              : "<td>—</td><td>—</td>";
-    s += "</tr>";
-  }
-  s += `</tbody></table>`;
-  // grade por vela: repouso por preço (estado da última atualização aplicada)
-  let t = `<table class="foot"><thead><tr><th class="txt">preço</th>` +
-    velas.map(v => `<th${v.parcial ? ` class="aberta"` : ""} title="as_of ${v.as_of_ms != null ? fmtH(v.as_of_ms) : "n/d"} · uid ${v.update_id ?? "n/d"}">${fmtH(v.ini_ms)}${v.parcial ? " ◐" : ""}</th>`).join("") +
-    `</tr></thead><tbody>`;
-  for (const p of precos) {
-    t += `<tr><td class="txt">${(p / 1e6).toFixed(2)}</td>`;
-    for (const v of velas) {
-      const r = (v.rows || []).find(x => x.preco_micros === p);
-      if (r) {
-        t += `<td class="cell" data-p="${p}" data-i="${v.ini_ms}" ` +
-          `title="preço ${(p / 1e6).toFixed(2)} · vela ${fmtH(v.ini_ms)} · ` +
-          `repouso C ${btcSats(r.bid_sats)} · V ${btcSats(r.ask_sats)} BTC">` +
-          (Number(r.bid_sats) > 0 ? `<span class="fb">C ${btcSats(r.bid_sats)}</span>` : "") +
-          (Number(r.ask_sats) > 0 ? `<span class="fs">V ${btcSats(r.ask_sats)}</span>` : "") +
-          `</td>`;
-      } else {
-        t += `<td></td>`;
-      }
-    }
-    t += `</tr>`;
-  }
-  t += `</tbody></table>`;
-  $("repouso-grid").innerHTML = s + t;
-  document.querySelectorAll("#repouso-grid td.cell").forEach(td => {
-    td.onclick = () => drillRepouso(Number(td.dataset.p));
-  });
-  if (repouso_sel != null) {
-    document.querySelectorAll(`#repouso-grid td.cell[data-p="${repouso_sel}"]`)
-      .forEach(td => td.classList.add("sel"));
-  }
-}
-
-async function drillRepouso(p) {
-  repouso_sel = p;
-  document.querySelectorAll("#repouso-grid td.cell.sel").forEach(td => td.classList.remove("sel"));
-  document.querySelectorAll(`#repouso-grid td.cell[data-p="${p}"]`)
-    .forEach(td => td.classList.add("sel"));
-  let d;
-  try { d = await invoke("repouso_nivel", { precoMicros: p }); } catch (err) { return; }
-  if (d.erro) { $("repouso-det").textContent = d.erro; return; }
-  const pts = (d.serie || []).slice(-40);
-  const linhas = pts.map(([ini, bid, ask]) =>
-    `${fmtH(ini)}  C ${(bid / 1e8).toFixed(5)}  V ${(ask / 1e8).toFixed(5)}`).join("\n");
-  $("repouso-det").textContent =
-    `drill-down nível ${(p / 1e6).toFixed(2)} USDT · ${d.pontos} velas com repouso ` +
-    `(últimas ${pts.length} exibidas) · atual no livro: ` +
-    (d.atual_sats == null ? "ausente" : `${(d.atual_sats / 1e8).toFixed(5)} BTC`) + "\n" +
-    (linhas || "sem velas registradas");
-}
-
-function texto_detalhe(p_str, i_str) {
-  const fp = (e_ultimo || {}).footprint || {};
-  const v = (fp.velas || []).find(x => String(x.ini_ms) === i_str);
-  const r = v && (v.rows || []).find(x => String(x.preco_micros) === p_str);
-  if (!r) return null;
-  return `vela ${fmtH(v.ini_ms)} (período ${(fp.periodo_ms || 1000) / 1000} s) × preço ${ (p_str / 1e6).toFixed(2) } USDT\n` +
-    `C (compra)  ${btcSats(r.buy)} BTC  (${r.buy} sats)\n` +
-    `V (venda)   ${btcSats(r.sell)} BTC  (${r.sell} sats)\n` +
-    `? (desconhecido) ${btcSats(r.unk)} BTC  (${r.unk} sats)\n` +
-    `Δ saldo da célula ${btcSigned(r.liq_sats)} BTC  (${r.liq_sats} sats)`;
-}
-function mostrarDetalheCelula(p_str, i_str) {
-  const txt = texto_detalhe(p_str, i_str);
-  if (!txt) return;
-  foot_sel = { p: p_str, i: i_str };
-  document.querySelectorAll("td.cell.sel").forEach(td => td.classList.remove("sel"));
-  const td = document.querySelector(
-    `td.cell[data-p="${p_str}"][data-i="${i_str}"]`);
-  if (td) {
-    td.classList.add("sel");
-    // só na seleção nova: traz a célula (e o cabeçalho da vela) para a
-    // tela; o re-render não reposiciona, não briga com o scroll do usuário
-    td.scrollIntoView({ block: "nearest", inline: "center" });
-  }
-  $("foot-det").textContent = txt;
-}
-$("foot-grid").addEventListener("click", (ev) => {
-  const td = ev.target.closest("td.cell");
-  if (!td) return;
-  mostrarDetalheCelula(td.dataset.p, td.dataset.i);
-});
-
-// Caminho real do botão “carregar sessão” (a troca automática da janela
-// usa o MESMO handler, com texto literal nos motivos).
-async function carregarPasta(p) {
-  // troca de sessão: recorte temporal e seleção/detalhe do footprint
-  // não sobrevivem à troca (recorte reinicia no fim)
-  view = null;
-  esconderTooltip();
-  foot_sel = null;
-  $("foot-det").textContent =
-    "clique numa célula para ver o detalhe exato (sats) da vela × preço";
-  const r = await invoke("mesa_carregar", { pasta: p });
-  if (r && r.motivos && r.motivos.length) {
-    $("painel").style.display = "none";
-    $("bloqueio").style.display = "block";
-    motivosPara($("motivos"), r.motivos);
-    for (const id of ["pasta", "origem", "simbolo", "relogio", "progresso",
-                      "idade", "ultneg", "bolsa", "saldo", "ref-rel"]) {
-      $(id).textContent = "—";
-    }
-    $("fita-corpo").replaceChildren();
-    $("velas-corpo").replaceChildren();
-    $("volpreco-corpo").replaceChildren();
-    $("livro").replaceChildren();
-    badgeEstado("bloqueada");
-  }
-}
-$("btn-carregar").onclick = () => carregarPasta($("inp-pasta").value);
-$("btn-pausar").onclick = () => invoke("mesa_pausar");
-$("btn-retomar").onclick = () => invoke("mesa_retomar");
-$("btn-passo").onclick = () => invoke("mesa_passo");
-$("sel-vel").onchange = (ev) => invoke("mesa_velocidade", { pct: parseInt(ev.target.value, 10) });
-
-atualizar();
-setInterval(atualizar, 150);
-// Sequência válida→inválida→válida para verificação na janela
-// (--auto-troca): dispara o handler real do botão em cada passo.
-(async () => {
-  try {
-    if (!window.__TAURI__) return;
-    const cfg = await invoke("mesa_config");
-    // iniciar/parar/reiniciar ao vivo: mesmo caminho em qualquer modo
-    $("btn-vivo").style.display = "";
-    $("btn-vivo").onclick = async () => {
-      const e = e_ultimo;
-      if (e && e.ao_vivo && !e.vivo_parado && !e.vivo_terminal) {
-        await invoke("mesa_ao_vivo_parar");
-      } else {
-        try { await invoke("mesa_ao_vivo_iniciar", { duracao: 90 }); }
-        catch (err) { /* já ativa: nada a fazer */ }
-      }
-    };
-    if (cfg && cfg.visao === "repouso") {
-      setVisao("repouso");
-    } else if (cfg && (cfg.visao === "graficos" || cfg.visao === "footprint")) {
-      setVisao(cfg.visao === "footprint" ? "footprint" : "graficos");
-      // janela estreita: leva os gráficos para a visão ao abrir
-      // (main é o container rolável; nada fica cortado fora da tela)
-      // main nasce escondido até a sessão carregar, e a janela pode ser
-      // redimensionada depois do load: a cada volta, confere tamanho
-      // atual e estado visível antes de rolar até os gráficos.
-      for (let i = 0; i < 150; i++) {
-        await new Promise(r => setTimeout(r, 150));
-        const el = document.getElementById("ch-candles");
-        const pn = $("painel");
-        if (window.innerWidth <= 1100
-            && pn.style.display !== "none"
-            && el && el.innerHTML) {
-          el.scrollIntoView({ block: "start" });
-          if (pn.scrollTop < 100) pn.scrollTop = pn.scrollHeight;
-          break;
-        }
-      }
-    }
-    if (!cfg || !cfg.auto_troca) return;
-    const [inv, val] = cfg.auto_troca;
-    const espera = (ms) => new Promise(r => setTimeout(r, ms));
-    // Confirmação de estado VISÍVEL em cada etapa (nada de atrasos
-    // cegos entre passos): bloqueio confirmado antes de esperar a
-    // captura; recuperação confirmada antes do passo final.
-    const poll = async (fn) => {
-      for (let i = 0; i < 100; i++) {
-        if (fn()) return true;
-        await new Promise(r => setTimeout(r, 100));
-      }
-      return false;
-    };
-    const marca = (t) => { $("aviso").textContent = "auto-troca: " + t; };
-    marca("iniciou; aguarda sessão válida inicial");
-    await espera(6000); // sessão válida inicial reconhecível (ponto fixo)
-    marca("passo 1: carregando sessão inválida");
-    await carregarPasta(inv);
-    const okInv = await poll(() => $("bloqueio").style.display === "block"
-                               && $("motivos").children.length > 0);
-    marca(`bloqueio confirmado=${okInv}; janela para captura`);
-    await espera(6000); // janela para a captura do bloqueio
-    marca("passo 2: chamando carregarPasta(val)");
-    await carregarPasta(val);
-    marca("passo 2: carregou; chamando mesa_retomar");
-    await invoke("mesa_retomar"); // recuperação corre até o fim: ponto distinto
-    marca("passo 2: retomado; aguardando 3006/3006");
-    const okVal = await poll(() => $("painel").style.display === "grid"
-                               && $("saldo").textContent !== "—"
-                               && $("progresso").textContent.includes("3006/3006"));
-    marca(`recuperação confirmada=${okVal}`);
-    await espera(6000); // janela para a captura da recuperação
-  } catch (err) { /* janela fechando */ }
-})();
-// Auto-carga na abertura: a UI conduz o carregamento (mesmo caminho do
-// botão; o portão vale igual).
-(async () => {
-  try {
-    if (!window.__TAURI__) return;
-    const e = await invoke("mesa_estado");
-    if (!e.sessao && !e.bloqueado && !e.carga_requisitada) {
-      await invoke("mesa_carregar", { pasta: $("inp-pasta").value });
-    }
-  } catch (err) { /* janela fechando */ }
-})();
-</script>
+<footer id="barra-status">
+  <span class="st-replay"><button id="btn-pausar" class="warn" title="pausar o replay (Espaço)">❚❚</button>
+<button id="btn-retomar" title="retomar o replay (Espaço)">▶</button>
+<button id="btn-passo" title="avança 1 evento com o replay pausado (.)">▶|</button>
+<select id="sel-vel">
+    <option value="100">1×</option>
+    <option value="500">5×</option>
+    <option value="1000" selected>10×</option>
+    <option value="5000">50×</option>
+    <option value="10000">100×</option>
+  </select>
+<span id="replay-tempo" class="chip" style="display:none" title="linha do tempo da gravação: arraste para ir a um instante; a mesa refaz tudo até ali, sem nada do futuro, e fica pausada">
+    <button id="btn-tempo-" title="voltar 1 minuto">«</button>
+    <input type="range" id="rng-tempo" min="0" max="1000" step="1" value="0" style="width:140px">
+    <button id="btn-tempo+" title="avançar 1 minuto">»</button>
+    <b id="txt-tempo">—</b>
+  </span></span>
+  <span class="chip" title="progresso da fila; fila drenada não é fim: o fim real vem do ref/ciclo"><b id="progresso">—</b></span>
+  <span class="chip" title="relógio de parede da instância da mesa (recepção local); não é hora de bolsa">⏱ <b id="relogio">—</b></span>
+  <span class="chip">saldo <b id="saldo">—</b></span>
+  <span class="chip" title="estado da janela longa da leitura de agressão; descritivo, não é previsão">fluxo <b id="chip-tend">—</b></span>
+  <span class="chip" id="chip-aviso" style="display:none"></span>
+  <span class="chip" id="alerta-chip" title="alertas de fluxo da sessão; leitura do que já aconteceu, não sinal de entrada">alertas: —</span>
+  <span class="chip" id="zoom-chip" title="janela temporal exibida nos gráficos; o motor não é afetado por zoom/pan"></span>
+  <span id="exportar-nota" class="chip" style="display:none"></span>
+  <details id="det-sessao" class="chip menu sobe">
+    <summary title="pasta, origem, referência do relógio e idades dos dados">sessão</summary>
+    <div class="layout-menu">
+      <span class="chip" id="chip-modo">(somente replay, offline — sem conta, sem sinal)</span>
+      <span class="chip">sessão <b id="pasta">—</b></span>
+      <span class="chip">origem <b id="origem">—</b></span>
+      <span class="chip">ref <b id="ref-rel">—</b></span>
+      <span class="chip">ciclo <b id="ciclo">—</b></span>
+      <span class="chip" title="idade da última atualização de profundidade, medida pelo relógio de recepção local">idade prof. <b id="idade">—</b></span>
+      <span class="chip" title="idade do último negócio (marca m), pelo relógio de recepção local">negócios <b id="ultneg">—</b></span>
+      <span class="chip" title="idade do último evento de bolsa (snapshot/depth/trade) pela recepção local; a hora de bolsa (UTC) de cada evento aparece nas tabelas">bolsa <b id="bolsa">—</b></span>
+    </div>
+  </details>
+  <span id="st-modo" class="st-modo">sem sessão — sem conexão com corretora</span>
+  <span id="st-hora">—</span>
+  <span id="st-desktop">Desktop: —</span>
+  <span id="st-janelas">—</span>
+  <span id="st-agente" class="st-agente">IA: aprovação na tela</span>
+  <span id="st-msg" class="st-msg"></span>
+</footer>
+<script src="nucleo/cores.js"></script>
+<script src="nucleo/desktops.js"></script>
+<script src="nucleo/catalogo.js"></script>
+<script src="nucleo/registro.js"></script>
+<script src="nucleo/molde.js"></script>
+<script src="legado/00-comum.js"></script>
+<script src="legado/01-aparencia.js"></script>
+<script src="legado/02-ativo-livro.js"></script>
+<script src="ferramentas/agressao.js"></script>
+<script src="legado/04-fita.js"></script>
+<script src="ferramentas/alertas.js"></script>
+<script src="ferramentas/sim.js"></script>
+<script src="ferramentas/agente.js"></script>
+<script src="ferramentas/livro.js"></script>
+<script src="ferramentas/dom.js"></script>
+<script src="ferramentas/candles.js"></script>
+<script src="legado/10-graficos.js"></script>
+<script src="ferramentas/forca-cvd.js"></script>
+<script src="ferramentas/coloracao.js"></script>
+<script src="ferramentas/pivot.js"></script>
+<script src="legado/14-alertas-preco.js"></script>
+<script src="legado/15-publicar-tela.js"></script>
+<script src="ferramentas/cotacoes.js"></script>
+<script src="ferramentas/fita.js"></script>
+<script src="legado/18-visoes-exportar-bt.js"></script>
+<script src="ferramentas/volpreco.js"></script>
+<script src="legado/19-janelas.js"></script>
+<script src="legado/20-layouts.js"></script>
+<script src="ferramentas/foot.js"></script>
+<script src="ferramentas/repouso.js"></script>
+<script src="legado/23-atalhos-replay.js"></script>
 </body>
 </html>
