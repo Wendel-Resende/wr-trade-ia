@@ -1,6 +1,7 @@
 // Desenho dos indicadores (parte 2): os de preço sobre o gráfico (médias,
 // Bollinger, VWAP, Keltner, HiLo) e os de painel embaixo dele (TR - Volume
-// de Agressão, TR - Saldo Acumulado de Agressão, TR - Cumulative Delta), no mesmo eixo X do gráfico
+// de Agressão, TR - Saldo Acumulado de Agressão, Cumulative Delta,
+// TR - Histograma de Agressão), no mesmo eixo X do gráfico
 // — de tempo ou por ordem (Renko e Range). Cálculos em nucleo/indicadores.js.
 const ind_vis = (x) => x && !x.oculto && IND_CATALOGO[x.tipo];
 // cada indicador é calculado uma vez por lista de barras (o redesenho usa a
@@ -174,12 +175,13 @@ function painelSaldo(barras, posX, i0, i1, H) {
     `<polygon points='${area}' fill='${COR.compra}' fill-opacity='0.75' clip-path='url(#${id}c)'/>` +
     `<polygon points='${area}' fill='${COR.venda}' fill-opacity='0.75' clip-path='url(#${id}v)'/>` +
     `<line x1='0' x2='100%' y1='${z}' y2='${z}' stroke='${COR.eixo}' stroke-opacity='0.6'/>`;
-  return { svg: s, valor: `${agSats(vals[i1 - 1])} ${ATIVO.base}` };
+  return { svg: s, valor: `${agSats(vals[i1 - 1])} ${ATIVO.base}`, Y, lo, hi, ult: vals[i1 - 1], cor: vals[i1 - 1] < 0 ? COR.venda : COR.compra };
 }
 // candles do saldo: escala própria, pelas barras visíveis (o zero só aparece
 // quando está na faixa, senão os candles sumiriam longe dele)
 function painelCumDelta(x, barras, posX, i0, i1, H, cw) {
   const vs = candlesDelta(barras, x.modo);
+  if (!x.sombra) for (const v of vs) if (v) { v.hMax = v.h; v.lMin = v.l; v.h = Math.max(v.o, v.c); v.l = Math.min(v.o, v.c); }
   let lo = Infinity, hi = -Infinity;
   for (let i = i0; i < i1; i++) if (vs[i]) { lo = Math.min(lo, vs[i].l); hi = Math.max(hi, vs[i].h); }
   if (!isFinite(lo)) return { svg: "", valor: "sem o delta dentro da barra" };
@@ -191,11 +193,50 @@ function painelCumDelta(x, barras, posX, i0, i1, H, cw) {
     if (b) s += barraSvg("candle", posX(i), cw, b, Y, b.c > b.o ? COR.compra : b.c < b.o ? COR.venda : COR.eixo);
   }
   const u = vs[i1 - 1];
-  const valor = u ? `Abr ${agSats(u.o)} · Máx ${agSats(u.h)} · Mín ${agSats(u.l)} · Fch ${agSats(u.c)} ${ATIVO.base}` +
+  const valor = u ? `Abr ${agSats(u.o)} · Máx ${agSats(u.hMax ?? u.h)} · Mín ${agSats(u.lMin ?? u.l)} · Fch ${agSats(u.c)} ${ATIVO.base}` +
     (u.desconhecido ? ` · desconhecido ${agSats(u.desconhecido)} (fora do saldo)` : "") : "—";
-  return { svg: s, valor };
+  return { svg: s, valor, Y, lo, hi, ult: u ? u.c : null, cor: u && u.c < u.o ? COR.venda : COR.compra };
 }
-const PAINEIS = { volagr: painelVolagr, cumdelta: painelCumDelta,
+// colunas sempre para cima, na cor do lado que está agredindo
+function painelHistograma(x, barras, posX, i0, i1, H, cw) {
+  const vs = histogramaAgressao(barras);
+  let mx = 0;
+  for (let i = i0; i < i1; i++) mx = Math.max(mx, Math.abs(vs[i].soma));
+  if (!mx) mx = 1;
+  const Y = (v) => H - 2 - v / mx * (H - 5);
+  let s = `<line x1='0' x2='100%' y1='${H - 2}' y2='${H - 2}' stroke='${COR.grade}'/>`;
+  for (let i = i0; i < i1; i++) {
+    const v = Math.abs(vs[i].soma);
+    if (!v) continue;
+    const y = Math.min(Y(v), H - 3);
+    s += `<rect x='${(posX(i) - cw / 2).toFixed(1)}' y='${y.toFixed(1)}' width='${cw.toFixed(1)}' height='${(H - 2 - y).toFixed(1)}' fill='${vs[i].soma > 0 ? COR.compra : COR.venda}'/>`;
+  }
+  const u = vs[i1 - 1];
+  if (!u) return { svg: s, valor: "—" };
+  const lado = u.soma > 0 ? "compra" : u.soma < 0 ? "venda" : "sem agressão";
+  return { svg: s, Y, lo: 0, hi: mx, ult: Math.abs(u.soma), cor: u.soma < 0 ? COR.venda : COR.compra,
+    valor: `${agSats(Math.abs(u.soma))} ${ATIVO.base} (${lado})` + (u.desconhecido ? ` · desconhecido ${agSats(u.desconhecido)} (fora do saldo)` : "") };
+}
+// quantidade curta para a escala: 14,51k · 3,52 · 0,0312
+function qtdEscala(sats) {
+  const v = sats / 1e8, a = Math.abs(v);
+  const t = a >= 1e6 ? (v / 1e6).toFixed(2) + "M" : a >= 1000 ? (v / 1000).toFixed(2) + "k" : a >= 1 || a === 0 ? v.toFixed(2) : v.toFixed(4);
+  return t.replace(".", ",");
+}
+// escala à direita do painel: alguns valores e o atual numa etiqueta
+function escalaPainel(r, W, PR, H) {
+  if (!r.Y || !Number.isFinite(r.ult)) return "";
+  const yu = Math.max(7, Math.min(H - 7, r.Y(r.ult))), passo = passoRedondo((r.hi - r.lo) / Math.max(2, Math.floor(H / 26)), 1);
+  let s = "";
+  for (let v = Math.ceil(r.lo / passo) * passo; v <= r.hi; v += passo) {
+    const y = r.Y(v);
+    if (Math.abs(y - yu) < 13 || y < 6 || y > H - 4) continue;
+    s += `<text x='${W - PR + 6}' y='${(y + 4).toFixed(1)}' fill='${COR.eixo}' font-size='10'>${qtdEscala(v)}</text>`;
+  }
+  return s + `<rect x='${W - PR + 1}' y='${(yu - 7).toFixed(1)}' width='${PR - 2}' height='14' fill='${r.cor}'/>` +
+    `<text x='${W - PR + 6}' y='${(yu + 4).toFixed(1)}' fill='#fff' font-size='10'>${qtdEscala(r.ult)}</text>`;
+}
+const PAINEIS = { volagr: painelVolagr, cumdelta: painelCumDelta, histagr: painelHistograma,
   saldoacum: (x, barras, posX, i0, i1, H) => painelSaldo(barras, posX, i0, i1, H) };
 // altura de cada painel: 20% da janela, menos quando há vários, para o gráfico
 // de preço manter os seus 120 px e nenhum título ficar coberto
@@ -210,6 +251,15 @@ function renderPaineis(e) {
   if (!lista.length || !ESCALA_C) { box.innerHTML = ""; box.hidden = true; return; }
   box.hidden = false;
   const { barras, eixo } = barrasDoTipo(e);
+  // mesma margem e largura do gráfico de preço, para cada barra cair embaixo da sua
+  const graf = document.getElementById("ch-candles");
+  if (graf && graf.clientWidth > 0) {
+    const rg = graf.getBoundingClientRect(), rp = box.parentElement.getBoundingClientRect();
+    const dentro = box.parentElement.clientLeft + (parseFloat(getComputedStyle(box.parentElement).paddingLeft) || 0);
+    const m = `${Math.round(rg.left - rp.left - dentro)}px`, l = `${graf.clientWidth}px`;
+    if (box.style.marginLeft !== m) box.style.marginLeft = m;
+    if (box.style.width !== l) box.style.width = l;
+  }
   const W = ESCALA_C.W, sec = document.getElementById("sec-candles");
   const H = alturaPainel((sec && sec.clientHeight) || 400, lista.length);
   let i0, i1, posX, cw;
@@ -228,7 +278,7 @@ function renderPaineis(e) {
   box.innerHTML = lista.map(x => {
     const r = PAINEIS[x.tipo](x, barras, posX, i0, i1, H, cw);
     return `<div class="chart-painel"><div class="painel-tit"><b>${esc(indRotulo(x))}</b> <span>${esc(r.valor)}</span>${esc(corte)}</div>` +
-      `<svg viewBox='0 0 ${W} ${H}' preserveAspectRatio='none' style='height:${H}px'>${r.svg}</svg></div>`;
+      `<svg viewBox='0 0 ${W} ${H}' preserveAspectRatio='none' style='height:${H}px'>${r.svg}${escalaPainel(r, W, ESCALA_C.PR, H)}</svg></div>`;
   }).join("");
 }
 const IND_DESENHO = Object.fromEntries(Object.keys(IND_CATALOGO).map(id =>
