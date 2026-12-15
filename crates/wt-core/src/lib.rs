@@ -20,6 +20,7 @@ pub mod fita_mesa;
 pub mod ativo;
 pub mod fita_b3;
 pub mod grafico_range;
+pub mod grafico_renko;
 pub mod indicadores_fluxo;
 pub mod cotacoes;
 pub mod fita_abas;
