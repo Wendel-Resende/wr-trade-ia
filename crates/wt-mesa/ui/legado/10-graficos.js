@@ -76,6 +76,7 @@ function indRotulo(x) {
   if (x.tipo === "keltner") return `${def.nome} ${x.media === "simples" ? "S" : "E"} [${x.n}]`;
   if (x.tipo === "boll") return `Bollinger [${x.n}, ${x.k}]`;
   if (x.tipo === "volagr") return `${def.nome} (${def.params.modo.opcoes[x.modo] || x.modo})`;
+  if (x.tipo === "cumdelta") return x.modo === "barra" ? `${def.nome} (${def.params.modo.opcoes.barra})` : def.nome;
   return "n" in x ? `${def.nome} [${x.n}]` : def.nome;
 }
 function indLegenda() {

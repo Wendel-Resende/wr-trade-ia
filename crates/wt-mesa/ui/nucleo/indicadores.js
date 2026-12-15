@@ -29,6 +29,8 @@ const IND_CATALOGO = {
            params: { modo: { nome: "mostrar", padrao: "saldo", opcoes: { saldo: "saldo", compra: "compra", venda: "venda", ambos: "compra e venda" } } } },
   saldoacum: { nome: "TR - Saldo Acumulado de Agressão", categoria: "Tape Reading", lugar: "painel", maisUsado: false,
            cor: "#d7e0ea", params: {} },
+  cumdelta: { nome: "TR - Cumulative Delta", categoria: "Tape Reading", lugar: "painel", maisUsado: true,
+           params: { modo: { nome: "acumular", padrao: "sessao", opcoes: { sessao: "na sessão", barra: "em cada barra" } } } },
 };
 const IND_CATEGORIAS = ["Tape Reading", "Tendência", "Volatilidade", "Volume"];
 
@@ -106,6 +108,21 @@ function hilo(barras, { n = 7 } = {}) {
     valor[i] = lado ? ml : mh;
   }
   return { valor, alta };
+}
+// TR - Cumulative Delta: um candle do saldo (compra − venda) por barra, em
+// quantidade. Fechamento = saldo acumulado no fim da barra; abertura = o de
+// antes do primeiro negócio dela; máxima e mínima = até onde o saldo foi
+// dentro da barra, negócio a negócio (vêm do motor; sem elas a barra fica
+// vazia, nada é estimado). Em "barra", cada candle parte de zero.
+function candlesDelta(barras, modo) {
+  return barras.map(b => {
+    const mx = b.delta_max_sats, mn = b.delta_min_sats, acum = b.saldo_qtd_sats;
+    if (!Number.isFinite(mx) || !Number.isFinite(mn) || (modo !== "barra" && !Number.isFinite(acum))) return null;
+    const saldo = Number(b.compra_sats || 0) - Number(b.venda_sats || 0);
+    const o = modo === "barra" ? 0 : acum - saldo;
+    return { o, h: o + mx, l: o + mn, c: o + saldo, saldo, parcial: !!b.parcial, salto: !!b.salto,
+      desconhecido: Number(b.desconhecido_sats || 0) };
+  });
 }
 // TR - Volume de Agressão por barra (quantidade na base do ativo, em sats);
 // desconhecido fica fora do saldo; tijolo de salto sai zerado e marcado

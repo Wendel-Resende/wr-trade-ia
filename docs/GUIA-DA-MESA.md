@@ -28,7 +28,8 @@ envia ordem real e não usa conta de corretora.
   Range N passos, com o tamanho do tijolo em preço) e seletor de estilo
   (Candlestick, Barras, Linha).
 - **ƒx** abre a janela de indicadores: Keltner, HiLo, TR - Volume de
-  Agressão, TR - Saldo Acumulado de Agressão, médias, Bollinger e VWAP.
+  Agressão, TR - Saldo Acumulado de Agressão, TR - Cumulative Delta
+  (candles do saldo), médias, Bollinger e VWAP.
   Detalhe em `docs/INDICADORES.md`.
 - Passe o mouse num tijolo do Renko para ver início, fim, OHLC, compra,
   venda e desconhecido.

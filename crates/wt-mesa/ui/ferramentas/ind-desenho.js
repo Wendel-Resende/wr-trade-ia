@@ -1,6 +1,6 @@
 // Desenho dos indicadores (parte 2): os de preço sobre o gráfico (médias,
 // Bollinger, VWAP, Keltner, HiLo) e os de painel embaixo dele (TR - Volume
-// de Agressão, TR - Saldo Acumulado de Agressão), no mesmo eixo X do gráfico
+// de Agressão, TR - Saldo Acumulado de Agressão, TR - Cumulative Delta), no mesmo eixo X do gráfico
 // — de tempo ou por ordem (Renko e Range). Cálculos em nucleo/indicadores.js.
 const ind_vis = (x) => x && !x.oculto && IND_CATALOGO[x.tipo];
 // cada indicador é calculado uma vez por lista de barras (o redesenho usa a
@@ -158,7 +158,7 @@ function painelSaldo(barras, posX, i0, i1, H) {
   let acum = 0;
   const vals = barras.map(b => {
     if (b.saldo_acum_sats !== null && b.saldo_acum_sats !== undefined && isFinite(b.saldo_acum_sats)) return Number(b.saldo_acum_sats);
-    acum += Number(b.compra_sats || 0) - Number(b.venda_sats || 0); return acum;   // Range: soma das barras recebidas
+    acum += Number(b.compra_sats || 0) - Number(b.venda_sats || 0); return acum;   // sem o acumulado do motor: soma das barras recebidas
   });
   let lo = 0, hi = 0;
   for (let i = i0; i < i1; i++) { lo = Math.min(lo, vals[i]); hi = Math.max(hi, vals[i]); }
@@ -176,6 +176,33 @@ function painelSaldo(barras, posX, i0, i1, H) {
     `<line x1='0' x2='100%' y1='${z}' y2='${z}' stroke='${COR.eixo}' stroke-opacity='0.6'/>`;
   return { svg: s, valor: `${agSats(vals[i1 - 1])} ${ATIVO.base}` };
 }
+// candles do saldo: escala própria, pelas barras visíveis (o zero só aparece
+// quando está na faixa, senão os candles sumiriam longe dele)
+function painelCumDelta(x, barras, posX, i0, i1, H, cw) {
+  const vs = candlesDelta(barras, x.modo);
+  let lo = Infinity, hi = -Infinity;
+  for (let i = i0; i < i1; i++) if (vs[i]) { lo = Math.min(lo, vs[i].l); hi = Math.max(hi, vs[i].h); }
+  if (!isFinite(lo)) return { svg: "", valor: "sem o delta dentro da barra" };
+  if (hi === lo) { hi += 1; lo -= 1; }
+  const Y = (v) => 3 + (hi - v) / (hi - lo) * (H - 6);
+  let s = lo <= 0 && hi >= 0 ? `<line x1='0' x2='100%' y1='${Y(0).toFixed(1)}' y2='${Y(0).toFixed(1)}' stroke='${COR.eixo}' stroke-opacity='0.6'/>` : "";
+  for (let i = i0; i < i1; i++) {
+    const b = vs[i];
+    if (b) s += barraSvg("candle", posX(i), cw, b, Y, b.c > b.o ? COR.compra : b.c < b.o ? COR.venda : COR.eixo);
+  }
+  const u = vs[i1 - 1];
+  const valor = u ? `Abr ${agSats(u.o)} · Máx ${agSats(u.h)} · Mín ${agSats(u.l)} · Fch ${agSats(u.c)} ${ATIVO.base}` +
+    (u.desconhecido ? ` · desconhecido ${agSats(u.desconhecido)} (fora do saldo)` : "") : "—";
+  return { svg: s, valor };
+}
+const PAINEIS = { volagr: painelVolagr, cumdelta: painelCumDelta,
+  saldoacum: (x, barras, posX, i0, i1, H) => painelSaldo(barras, posX, i0, i1, H) };
+// altura de cada painel: 20% da janela, menos quando há vários, para o gráfico
+// de preço manter os seus 120 px e nenhum título ficar coberto
+function alturaPainel(hJanela, n) {
+  const cabe = Math.floor((hJanela - 150) / n) - 18;   // 150 = gráfico + barra; 18 = título
+  return Math.max(30, Math.min(Math.max(60, Math.round(hJanela * 0.2)), cabe));
+}
 function renderPaineis(e) {
   const box = document.getElementById("ch-paineis");
   if (!box) return;
@@ -184,7 +211,7 @@ function renderPaineis(e) {
   box.hidden = false;
   const { barras, eixo } = barrasDoTipo(e);
   const W = ESCALA_C.W, sec = document.getElementById("sec-candles");
-  const H = Math.max(60, Math.round(((sec && sec.clientHeight) || 400) * 0.2));
+  const H = alturaPainel((sec && sec.clientHeight) || 400, lista.length);
   let i0, i1, posX, cw;
   if (eixo === "ordem") {
     i0 = ORD.ini || 0; i1 = ORD.fim || barras.length;
@@ -199,10 +226,10 @@ function renderPaineis(e) {
   const total = eixo === "ordem" ? ((GRAF.periodo.tipo === "renko" ? (e.renko || {}).total : (e.range || {}).total) || barras.length) : barras.length;
   const corte = total > barras.length ? ` · sobre as últimas ${barras.length} barras` : "";
   box.innerHTML = lista.map(x => {
-    const r = x.tipo === "volagr" ? painelVolagr(x, barras, posX, i0, i1, H, cw) : painelSaldo(barras, posX, i0, i1, H);
+    const r = PAINEIS[x.tipo](x, barras, posX, i0, i1, H, cw);
     return `<div class="chart-painel"><div class="painel-tit"><b>${esc(indRotulo(x))}</b> <span>${esc(r.valor)}</span>${esc(corte)}</div>` +
       `<svg viewBox='0 0 ${W} ${H}' preserveAspectRatio='none' style='height:${H}px'>${r.svg}</svg></div>`;
   }).join("");
 }
 const IND_DESENHO = Object.fromEntries(Object.keys(IND_CATALOGO).map(id =>
-  [id, IND_CATALOGO[id].lugar === "preco" ? desenharIndPreco : (id === "volagr" ? painelVolagr : painelSaldo)]));
+  [id, IND_CATALOGO[id].lugar === "preco" ? desenharIndPreco : PAINEIS[id]]));

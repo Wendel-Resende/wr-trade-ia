@@ -76,20 +76,23 @@ function barrasDoTipo(e) {
     const t = ((e || {}).renko || {}).tijolos || [];
     return { eixo: "ordem", barras: t.map(b => ({ ini_ms: b.ini_ms, fim_ms: b.fim_ms, o: b.o, h: b.max, l: b.min, c: b.c,
       compra_sats: b.compra_sats, venda_sats: b.venda_sats, desconhecido_sats: b.desconhecido_sats,
-      saldo_acum_sats: b.saldo_acum_sats, vwap_micros: b.vwap_micros ?? null, parcial: !!b.parcial, salto: !!b.salto })) };
+      saldo_acum_sats: b.saldo_acum_sats, saldo_qtd_sats: b.saldo_acum_sats, delta_max_sats: b.delta_max_sats, delta_min_sats: b.delta_min_sats,
+      vwap_micros: b.vwap_micros ?? null, parcial: !!b.parcial, salto: !!b.salto })) };
   }
   if (p.tipo === "range") {
     const v = ((e || {}).range || {}).velas || [];
     return { eixo: "ordem", barras: v.map(b => ({ ini_ms: b.ini_ms, fim_ms: b.fim_ms, o: b.o, h: b.h, l: b.l, c: b.c,
       compra_sats: b.compra_sats, venda_sats: b.venda_sats, desconhecido_sats: b.desconhecido_sats,
-      saldo_acum_sats: null, parcial: !!b.parcial, salto: false })) };
+      saldo_acum_sats: b.saldo_acum_sats ?? null, saldo_qtd_sats: b.saldo_acum_sats, delta_max_sats: b.delta_max_sats, delta_min_sats: b.delta_min_sats,
+      parcial: !!b.parcial, salto: false })) };
   }
   const v = (((e || {}).metricas) || {}).velas || [];
   return { eixo: "tempo", barras: v.map(b => {
     const c = Number(b.vol_buy_sats || 0), s = Number(b.vol_sell_sats || 0);
     return { ini_ms: b.ini_ms, fim_ms: b.ini_ms, o: b.o_micros, h: b.h_micros, l: b.l_micros, c: b.c_micros,
       compra_sats: c, venda_sats: s, desconhecido_sats: Math.max(0, Number(b.vol_sats || 0) - c - s),
-      saldo_acum_sats: typeof acumVela === "function" ? (acumVela(b) ?? null) : (b.saldo_acum_sats ?? null), parcial: !!b.parcial, salto: false };
+      saldo_acum_sats: typeof acumVela === "function" ? (acumVela(b) ?? null) : (b.saldo_acum_sats ?? null),
+      saldo_qtd_sats: b.acum_qtd_sats, delta_max_sats: b.delta_max_sats, delta_min_sats: b.delta_min_sats, parcial: !!b.parcial, salto: false };
   }) };
 }
 // uma barra no estilo escolhido (candle ou barras; a linha é desenhada à parte)

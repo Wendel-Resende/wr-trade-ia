@@ -44,6 +44,37 @@ pub struct VelaFluxo {
     pub n: u64,
 }
 
+/// Caminho do delta (compra − venda) DENTRO de uma barra, negócio a negócio,
+/// partindo de zero no início dela: saldo no fim, máximo (≥ 0) e mínimo
+/// (≤ 0). É o que dá a sombra dos candles do Cumulative Delta; não pode ser
+/// deduzido da compra e da venda totais da barra.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FaixaDelta {
+    pub saldo: i64,
+    pub max: i64,
+    pub min: i64,
+}
+
+impl FaixaDelta {
+    /// Soma um negócio; agressor desconhecido não mexe no delta.
+    pub fn somar(&mut self, agressor: &str, qtd_sats: u64) {
+        match agressor {
+            "buy" => self.saldo += qtd_sats as i64,
+            "sell" => self.saldo -= qtd_sats as i64,
+            _ => return,
+        }
+        self.max = self.max.max(self.saldo);
+        self.min = self.min.min(self.saldo);
+    }
+
+    /// Junta a barra seguinte (ex.: velas de 1 s formando a de 1 min).
+    pub fn juntar(&mut self, seguinte: &FaixaDelta) {
+        self.max = self.max.max(self.saldo + seguinte.max);
+        self.min = self.min.min(self.saldo + seguinte.min);
+        self.saldo += seguinte.saldo;
+    }
+}
+
 /// Velas do período pela hora de recepção de cada negócio (mesmo critério
 /// dos candles da mesa). Reenvio exato (`conta == false`) fica fora.
 pub fn velas_da_fita(negocios: &[LinhaNegocio], periodo_ms: i64) -> Vec<VelaFluxo> {
@@ -331,6 +362,23 @@ mod testes {
     }
 
     // a mesma fixture confere a conta da tela (JS) e a do núcleo
+    #[test]
+    fn faixa_delta_segue_o_caminho_e_junta_igual() {
+        let negs = [("buy", 5u64), ("sell", 8), ("unknown", 100), ("buy", 2), ("sell", 4), ("buy", 12)];
+        let mut uma = FaixaDelta::default();
+        for (a, q) in negs { uma.somar(a, q); }
+        // caminho: 5, −3, −3, −1, −5, 7
+        assert_eq!(uma, FaixaDelta { saldo: 7, max: 7, min: -5 });
+        // partir em qualquer ponto e juntar dá o mesmo
+        for k in 0..=negs.len() {
+            let (mut a, mut b) = (FaixaDelta::default(), FaixaDelta::default());
+            for (g, q) in &negs[..k] { a.somar(g, *q); }
+            for (g, q) in &negs[k..] { b.somar(g, *q); }
+            a.juntar(&b);
+            assert_eq!(a, uma, "corte em {k}");
+        }
+    }
+
     #[test]
     fn fixture_saldo_acumulado_e_forca() {
         let f = fixture();
