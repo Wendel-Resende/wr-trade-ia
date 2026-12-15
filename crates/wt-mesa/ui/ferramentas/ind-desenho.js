@@ -215,7 +215,7 @@ function renderPaineis(e) {
   let i0, i1, posX, cw;
   if (eixo === "ordem") {
     i0 = ORD.ini || 0; i1 = ORD.fim || barras.length;
-    posX = (i) => ESCALA_C.PL + (i - i0 + 0.5) * ORD.passoX; cw = Math.max(1, ORD.passoX * 0.7);
+    posX = (i) => ESCALA_C.PL + (ORD.vazio + i - i0 + 0.5) * ORD.passoX; cw = Math.max(1, ORD.passoX * 0.7);
   } else {
     const { t0, t1, PL, PR } = ESCALA_C, per = ESCALA_C.per || 1000;
     i0 = barras.findIndex(b => b.ini_ms + per > t0); if (i0 < 0) i0 = barras.length;

@@ -257,6 +257,7 @@ function renderRange(r) {
 // o limite direito para no ponto processado (sem período futuro executado).
 let view = null;
 const VELAS_NA_TELA = 120;
+let velas_fim = VELAS_NA_TELA; // quantas velas cabem na tela ao acompanhar o fim (o zoom muda)
 // identidade da última carga vista (r14 C4): troca de sessão/reinício
 let ultima_carga_seq = null;
 // critério ÚNICO de interseção com o recorte (bordas incluídas): a vela
@@ -272,29 +273,41 @@ function limitesGraficos(e) {
   if (!vel.length) return null;
   return { t0: vel[0].ini_ms, t1: vel[vel.length - 1].ini_ms + per, per, vel };
 }
+// maior trecho: todos os dados, ou BARRAS_AFASTAR velas quando há poucas
+const spanMaximo = (L) => Math.max(L.t1 - L.t0, BARRAS_AFASTAR * L.per);
+// zoom acompanhando o fim: muda quantas velas cabem e segue o preço
+function zoomNoFim(L, f) {
+  const n = Math.min(velas_fim, spanMaximo(L) / L.per);
+  velas_fim = Math.max(5, Math.min(Math.round(n * f), Math.ceil(spanMaximo(L) / L.per)));
+}
 function clampView(L) {
   // sanitização: vista não finita (evento sobre painel oculto, rect zero)
   // nunca contamina o recorte; volta a acompanhar o fim
   if (!Array.isArray(view) || !Number.isFinite(view[0])
       || !Number.isFinite(view[1])) { view = null; return; }
-  const span = Math.min(Math.max(view[1] - view[0], L.per), L.t1 - L.t0);
+  const span = Math.min(Math.max(view[1] - view[0], L.per), spanMaximo(L));
   let a = Math.min(Math.max(view[0], L.t0), L.t1 - span);
   view = [a, a + span];
 }
 function trechoAtual(e) {
   const L = limitesGraficos(e);
   if (!L) return null;
-  if (view == null) return [Math.max(L.t0, L.t1 - VELAS_NA_TELA * L.per), L.t1]; // r65: acompanha o fim com as últimas velas
+  // r65: acompanha o fim com as últimas velas; com poucas, sobra espaço à esquerda
+  if (view == null) return [L.t1 - Math.min(velas_fim * L.per, spanMaximo(L)), L.t1];
   clampView(L);
   return view;
 }
 function zoomPor(f) {
   const e = e_ultimo, L = limitesGraficos(e), tr = trechoAtual(e);
   if (!L || !tr) return;
-  const c = (tr[0] + tr[1]) / 2, half = (tr[1] - tr[0]) / 2 * f;
-  const span = Math.min(Math.max(half * 2, L.per), L.t1 - L.t0);
-  view = [c - span / 2, c + span / 2];
-  clampView(L);
+  if (GRAF.periodo.tipo !== "tempo") zoomOrdem(f); // Renko e Range: por quantidade de barras
+  if (view == null) zoomNoFim(L, f);
+  else {
+    const c = (tr[0] + tr[1]) / 2;
+    const span = Math.min(Math.max((tr[1] - tr[0]) * f, L.per), spanMaximo(L));
+    view = [c - span / 2, c + span / 2];
+    clampView(L);
+  }
   esconderTooltip();
   if (vendoGraficos()) renderGraficos(e);
   atualizaZoomChip();
@@ -311,6 +324,8 @@ function deslocarPor(ms) {
 }
 function irAoFim() {
   view = null;
+  ORD.desloc = 0;
+  zoom_preco = 1;
   esconderTooltip();
   if (vendoGraficos() && e_ultimo) renderGraficos(e_ultimo);
   atualizaZoomChip();
@@ -913,7 +928,7 @@ function renderCandles(m, tr) {
   const fxi = indicadoresFaixa(barrasT, 0, vel.length);
   if (fxi) { lo = Math.min(lo, fxi.lo); hi = Math.max(hi, fxi.hi); }
   const pad = (hi - lo) * 0.08 || 100000;
-  lo -= pad; hi += pad;
+  [lo, hi] = faixaPreco(lo - pad, hi + pad);
   const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
   const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
   let s = "";
@@ -950,7 +965,7 @@ function renderCandles(m, tr) {
       plot += barraSvg("barras", x, cw, { o: v.o_micros, h: v.h_micros, l: v.l_micros, c: v.c_micros, parcial: v.parcial }, Y, cor);
       continue;
     }
-    s += `<line x1='${x.toFixed(1)}' y1='${Y(v.h_micros).toFixed(1)}' x2='${x.toFixed(1)}' y2='${Y(v.l_micros).toFixed(1)}' stroke='${cor}'/>`;
+    plot += `<line x1='${x.toFixed(1)}' y1='${Y(v.h_micros).toFixed(1)}' x2='${x.toFixed(1)}' y2='${Y(v.l_micros).toFixed(1)}' stroke='${cor}'/>`;
     const yO = Y(v.o_micros), yC = Y(v.c_micros);
     const top = Math.min(yO, yC), hgt = Math.max(1, Math.abs(yO - yC));
     plot += `<rect x='${(x - cw / 2).toFixed(1)}' y='${top.toFixed(1)}' width='${cw.toFixed(1)}' height='${hgt.toFixed(1)}' fill='${cor}'` +

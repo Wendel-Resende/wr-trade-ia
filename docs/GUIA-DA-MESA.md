@@ -31,6 +31,11 @@ envia ordem real e não usa conta de corretora.
   Agressão, TR - Saldo Acumulado de Agressão, TR - Cumulative Delta
   (candles do saldo), médias, Bollinger e VWAP.
   Detalhe em `docs/INDICADORES.md`.
+- **Zoom:** roda do mouse sobre o gráfico, botões **−** e **+** ou as teclas
+  `-` e `+` mostram mais ou menos barras, em qualquer periodicidade. Roda
+  sobre a **escala de preço** (à direita) achata ou alonga o gráfico;
+  duplo clique nela volta ao normal. Arraste para ver o passado; **⇥** (ou
+  `F`) volta ao mais recente. Com poucas barras, elas ficam à direita.
 - Passe o mouse num tijolo do Renko para ver início, fim, OHLC, compra,
   venda e desconhecido.
 
