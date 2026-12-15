@@ -184,6 +184,7 @@ function vazio(box, txt) {
 
 function renderGraficos(e) {
   const m = e.metricas || {};
+  ajustarRenkoAoAtivo(e);
   sim_grafico = e.ordens_sim || null;
   const tr = trechoAtual(e); // MESMA janela nos dois painéis (sincronia)
   const seguro = (fn, id) => {
