@@ -66,8 +66,9 @@ gravador → fita → o mesmo motor da Binance.
 - `WR_B3_FONTE=mt5` volta ao gravador do MT5. `PROFIT_DLL` muda o caminho da DLL.
 
 Medido com dados simulados (599.159 negócios, 9h30): baixar e abrir em 8 s, ir
-ao fim em 6 s, 1,3 GB de memória. Um pregão real pode ter mais negócios: abra
-por trechos enquanto isso não for otimizado.
+ao fim em 8 s, 370 MB de memória no processo da mesa (antes, 1,36 GB). A fita
+fica em memória como texto compacto (`wt_core::fita_texto`) e cada linha é
+interpretada na hora do uso. Um pregão real pode ter mais negócios.
 
 Conferido em 2026-12-15 sem carregar a DLL: todas as funções usadas pelo
 conector existem na tabela de exportação da `ProfitDLL.dll` x64 da pasta.
@@ -77,8 +78,16 @@ conector existem na tabela de exportação da `ProfitDLL.dll` x64 da pasta.
 - Modo padrão: **só dados** (`DLLInitializeMarketLogin`). Nesse modo toda
   ordem é recusada pelo próprio conector. Roteamento exige
   `ProfitMode::Routing` explícito.
-- Chave de ativação, usuário, senhas e conta vêm de variáveis de ambiente e
-  nunca vão para log, `Debug` ou banco:
+- **Chave pela mesa:** menu Arquivo, "chave da ProfitDLL". Chave, usuário e
+  senha vão para o Gerenciador de Credenciais do Windows, cifrados com a conta
+  do usuário (`cofre.rs`). A tela só sabe se existe, nunca lê de volta; quem lê
+  é o gravador, na hora do login, e só para dados. Outro programa aberto na
+  mesma conta do Windows consegue ler o cofre: a proteção é contra outras
+  contas e contra cópia de arquivo. O preenchimento automático da janela fica
+  desligado, para não gravar em disco o que se digita.
+- As variáveis de ambiente, quando as três existem, valem mais que o cofre.
+- Chave de ativação, usuário, senhas e conta vêm do cofre ou de variáveis de
+  ambiente e nunca vão para log, `Debug` ou banco:
   `PROFIT_ACTIVATION_KEY`, `PROFIT_USER`, `PROFIT_PASSWORD` e, só para
   roteamento, `PROFIT_ROUTING_PASSWORD`, `PROFIT_BROKER_ID`,
   `PROFIT_ACCOUNT_ID`, `PROFIT_SUBACCOUNT_ID` (opcional).
@@ -136,7 +145,7 @@ contra conta.
 - `cancel_all` não informa quantas ordens cancelou: cada cancelamento chega
   pelo callback.
 - A ligação com o MCP fica para depois do teste com a DLL real.
-- Chave, usuário e senha ainda são lidos só de variáveis de ambiente.
+- Só o login de dados usa o cofre; o de roteamento continua só por ambiente.
 
 ## Testes
 

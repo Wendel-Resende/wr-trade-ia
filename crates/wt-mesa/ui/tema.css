@@ -121,7 +121,7 @@
              background: var(--panel2); }
   .toolbar select { background: var(--panel); color: var(--txt);
              border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
-  input[type=text] { flex: 1; background: var(--panel); color: var(--txt);
+  input[type=text], input[type=password] { flex: 1; background: var(--panel); color: var(--txt);
                      border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px;
                      font: inherit; }
   button, select { background: var(--panel); color: var(--txt); border: 1px solid var(--line);

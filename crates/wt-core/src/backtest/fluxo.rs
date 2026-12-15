@@ -19,6 +19,7 @@ use super::runner::{Action, Backtest};
 use super::sim::{SimConfig, SimFill};
 use crate::agressao::sessao::{LeituraLivro, LeituraSessao};
 use crate::ativo::Ativo;
+use crate::fita_texto::Linhas;
 use crate::fita_mesa::{hora_linha, raw_e, validar_sessao, AcumuladorNegocios, LinhaNegocio};
 use crate::governance::limits::ExecutionLimits;
 use crate::governance::types::Side;
@@ -281,32 +282,30 @@ fn limites(p: &Params, simbolo: &str) -> ExecutionLimits {
 
 /// Roda a estratégia na fita (até `ate` linhas; `None` = fita inteira).
 /// Sessão bloqueada devolve `Err` com os motivos.
-pub fn backtest_fita(fita: &[Value], meta: &Value, ate: Option<usize>, p: &Params) -> Result<Value, String> {
+pub fn backtest_fita(fita: &(impl Linhas + ?Sized), meta: &Value, ate: Option<usize>, p: &Params) -> Result<Value, String> {
     p.validar()?;
     let mut bloqueios = validar_sessao(fita, meta);
     let ativo = Ativo::da_meta(meta).map_err(|e| format!("sessão bloqueada: {e}"))?;
     let mut acc = AcumuladorNegocios::com_tick(ativo.tick_micros);
-    let negocios: Vec<Option<LinhaNegocio>> = fita
-        .iter()
-        .enumerate()
-        .map(|(n, v)| acc.acumular(v, n + 1, &mut bloqueios))
+    let negocios: Vec<Option<LinhaNegocio>> = (0..fita.total())
+        .map(|n| acc.acumular(&fita.linha(n), n + 1, &mut bloqueios))
         .collect();
     if !bloqueios.is_empty() {
         return Err(format!("sessão bloqueada: {}", bloqueios.join("; ")));
     }
-    let ate = ate.unwrap_or(fita.len()).min(fita.len());
+    let ate = ate.unwrap_or(fita.total()).min(fita.total());
     // primeiro preço conhecido só para o custo por BTC (taxa sobre nocional)
     let preco_ref = negocios[..ate].iter().flatten().map(|n| n.preco_micros).next();
     let custo_por_btc = preco_ref.map(|x| x / 10_000 * p.taxa_bps).unwrap_or(0);
     // r46: fim da parte lida (hora de recepção da última linha considerada)
-    let fim_ms = fita[..ate].iter().filter_map(hora_linha).max().unwrap_or(i64::MAX);
+    let fim_ms = (0..ate).filter_map(|i| fita.hora(i)).max().unwrap_or(i64::MAX);
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .map_err(|e| format!("backtest: {e}"))?;
     rt.block_on(rodar(fita, &negocios, ate, p.clone(), custo_por_btc, ativo, preco_ref.unwrap_or(0), fim_ms))
 }
 
-async fn rodar(fita: &[Value], negocios: &[Option<LinhaNegocio>], ate: usize, p: Params,
+async fn rodar(fita: &(impl Linhas + ?Sized), negocios: &[Option<LinhaNegocio>], ate: usize, p: Params,
                custo_por_btc: i64, ativo: Ativo, preco_ref: i64, fim_ms: i64) -> Result<Value, String> {
     let cfg = SimConfig {
         symbol: ativo.simbolo.clone(),
@@ -336,7 +335,7 @@ async fn rodar(fita: &[Value], negocios: &[Option<LinhaNegocio>], ate: usize, p:
     let mut agora = 0i64;
     let mut ultimo_preco: Option<i64> = None;
     for n in 0..ate {
-        let v = &fita[n];
+        let v = &*fita.linha(n);
         let tipo = v.get("tipo").and_then(Value::as_str).unwrap_or("");
         replay.alimentar(v, (n + 1) as u64);
         if matches!(tipo, "snapshot" | "depth") {
@@ -375,7 +374,7 @@ async fn rodar(fita: &[Value], negocios: &[Option<LinhaNegocio>], ate: usize, p:
     let aberta = aberta_no_fim(&rel.fills, pos.net_qty, ultimo_preco, custo_por_btc,
                                motor.pedidos.last());
     let ef = Efetivos { alvo, stop, custo_rt_ticks };
-    Ok(resumo(&p, &rel, ops, curva, ate, fita.len(), custo_por_btc, &ef, aberta))
+    Ok(resumo(&p, &rel, ops, curva, ate, fita.total(), custo_por_btc, &ef, aberta))
 }
 
 async fn decidir(bt: &mut Backtest, motor: &mut Motor, leitura: &LeituraSessao, agora: i64,
@@ -852,7 +851,7 @@ mod tests {
 
     #[test]
     fn fita_bloqueada_nao_roda() {
-        assert!(backtest_fita(&[], &Value::Null, None, &Params::default()).is_err());
+        assert!(backtest_fita(&[] as &[Value], &Value::Null, None, &Params::default()).is_err());
     }
 
     /// r53: preço parado com saldo comprador: as saídas são todas por tempo

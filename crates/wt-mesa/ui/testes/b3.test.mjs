@@ -24,3 +24,15 @@ test("pedido de pregão é conferido antes de enviar", () => {
   assert.match(erro({ ate: "" }), /horários/);
   assert.match(erro({ ate: "09:00" }), /depois do inicial/);
 });
+
+test("chave da ProfitDLL: estado e conferência antes de guardar", () => {
+  const estado = (s) => avaliar(c, `textoChave(${JSON.stringify(s)})`);
+  assert.equal(estado({ guardada: false, ambiente: false }), "não guardada");
+  assert.match(estado({ guardada: true, ambiente: false }), /^guardada/);
+  assert.match(estado({ guardada: true, ambiente: true }), /fora da mesa/);
+  const erro = (o) => avaliar(c, `erroChave(${JSON.stringify({ chave: "a", usuario: "b", senha: "c", ...o })})`);
+  assert.equal(erro({}), "");
+  assert.match(erro({ chave: "  " }), /chave/);
+  assert.match(erro({ usuario: "" }), /usuário/);
+  assert.match(erro({ senha: "" }), /senha/);
+});

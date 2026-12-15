@@ -55,3 +55,68 @@ async function abrirPregao() {
   $("btn-pregao").textContent = "abrir pregão";
 }
 if ($("btn-pregao")) $("btn-pregao").onclick = abrirPregao;
+
+// ---- chave da ProfitDLL (Arquivo > chave da ProfitDLL) ----
+// a tela manda para o cofre do Windows e esquece: os campos são limpos e o
+// conteúdo nunca volta
+
+function textoChave(s) {
+  if (s.ambiente) return "configurada fora da mesa";
+  return s.guardada ? "guardada ✓" : "não guardada";
+}
+
+function erroChave(c) {
+  if (!c.chave.trim()) return "preencha a chave de ativação";
+  if (!c.usuario.trim()) return "preencha o usuário";
+  if (!c.senha) return "preencha a senha";
+  return "";
+}
+
+function mostrarChave(s) {
+  $("chave-estado").textContent = textoChave(s);
+  $("btn-chave-apagar").style.display = s.guardada ? "" : "none";
+  $("btn-chave-guardar").textContent = s.guardada ? "trocar" : "guardar";
+}
+
+function limparChave() {
+  for (const id of ["inp-chave", "inp-chave-usuario", "inp-chave-senha"]) $(id).value = "";
+  verChave(false);
+}
+
+function verChave(sim) {
+  $("chk-chave-ver").checked = sim;
+  $("inp-chave").type = $("inp-chave-senha").type = sim ? "text" : "password";
+}
+
+async function guardarChave() {
+  const c = { chave: $("inp-chave").value, usuario: $("inp-chave-usuario").value, senha: $("inp-chave-senha").value };
+  const erro = erroChave(c);
+  if (erro) { $("chave-nota").textContent = erro; return; }
+  try {
+    mostrarChave(await invoke("mesa_chave_guardar", c));
+    limparChave();
+    $("chave-nota").textContent = "Guardada. Ela é conferida pela Nelogica quando você iniciar um WIN ou WDO.";
+  } catch (err) { $("chave-nota").textContent = String(err && err.message || err); }
+}
+
+async function apagarChave() {
+  try {
+    mostrarChave(await invoke("mesa_chave_apagar"));
+    limparChave();
+    $("chave-nota").textContent = "Apagada deste computador.";
+  } catch (err) { $("chave-nota").textContent = String(err && err.message || err); }
+}
+
+if ($("det-chave")) {
+  $("btn-chave-guardar").onclick = guardarChave;
+  $("btn-chave-apagar").onclick = apagarChave;
+  $("chk-chave-ver").onchange = (ev) => verChave(ev.target.checked);
+  $("inp-chave-senha").onkeydown = (ev) => { if (ev.key === "Enter") guardarChave(); };
+  $("det-chave").addEventListener("input", () => { $("chave-nota").textContent = ""; });
+  // fechar sem guardar não deixa a senha digitada na tela
+  $("det-chave").addEventListener("toggle", () => { if (!$("det-chave").open) limparChave(); });
+  $("mn-arquivo").addEventListener("toggle", async () => {
+    if (!$("mn-arquivo").open) { limparChave(); $("chave-nota").textContent = ""; return; }
+    try { mostrarChave(await invoke("mesa_chave_situacao")); } catch { $("chave-estado").textContent = "não consegui conferir"; }
+  });
+}

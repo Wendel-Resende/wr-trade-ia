@@ -20,6 +20,8 @@
 pub mod abi;
 pub mod api;
 #[cfg(windows)]
+pub mod cofre;
+#[cfg(windows)]
 pub mod ffi;
 pub mod gravador;
 pub mod market;
