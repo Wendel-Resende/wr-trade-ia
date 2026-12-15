@@ -63,8 +63,8 @@ document.querySelectorAll("[data-fluxo]").forEach(el => el.addEventListener("cha
 
 // Saldo acumulado no fim de cada vela, pelas opções da tela. Descreve o que
 // já aconteceu; não é previsão.
-function renderCvd(m, tr) {
-  const box = $("ch-cvd");
+function renderCvd(m, tr, boxId = "ch-cvd") {
+  const box = $(boxId), clip = `clip-${boxId}`;
   aplicarFluxoOp(m.fluxo_op);
   const vel = (m.velas || []).filter(v => Number.isFinite(acumVela(v)));
   if (!vel.length) return vazio(box, "sem velas processadas ainda");
@@ -83,7 +83,7 @@ function renderCvd(m, tr) {
   const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
   const Y = (q) => PT + (hi - q) / (hi - lo) * (H - PT - PB);
   const fmtQ = (q) => fmtFluxo(q, null, true);
-  let s = `<clipPath id='clip-cvd'><rect x='${PL}' y='${PT - 4}' width='${W - PL - PR}' height='${H - PT - PB + 4}'/></clipPath>`;
+  let s = `<clipPath id='${clip}'><rect x='${PL}' y='${PT - 4}' width='${W - PL - PR}' height='${H - PT - PB + 4}'/></clipPath>`;
   for (const q of [hi - pad, 0, lo + pad]) {
     s += `<line x1='${PL}' y1='${Y(q).toFixed(1)}' x2='${W - PR}' y2='${Y(q).toFixed(1)}' stroke='${q === 0 ? COR.eixo : COR.grade}'` +
          (q === 0 ? ` stroke-dasharray='4 3'` : "") + `/>`;
@@ -100,7 +100,7 @@ function renderCvd(m, tr) {
     pts += ` ${xi},${y} ${xf},${y}`;
     ant = y;
   }
-  s += `<g clip-path='url(#clip-cvd)'><polyline points='${pts.trim()}' fill='none' stroke='#d7e0ea' stroke-width='1.4'/></g>`;
+  s += `<g clip-path='url(#${clip})'><polyline points='${pts.trim()}' fill='none' stroke='#d7e0ea' stroke-width='1.4'/></g>`;
   const ult = vis[vis.length - 1], ua = acumVela(ult);
   const cor = ua > 0 ? COR.compra : ua < 0 ? COR.venda : COR.eixo;
   const zera = FLUXO_OP.acumulo === "automatico"

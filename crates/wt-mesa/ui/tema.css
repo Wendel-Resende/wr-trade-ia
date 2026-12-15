@@ -626,3 +626,6 @@
   body.tema-wr #sec-cotacoes .mc-abas { height: 24px; align-items: stretch; flex-wrap: nowrap; overflow: hidden; }
   body.tema-wr #sec-cotacoes .mc-aba { border: 0; border-radius: 0; background: transparent; font-size: 11px; padding: 0 10px; white-space: nowrap; }
   body.tema-wr #sec-cotacoes .mc-aba.ativa { background: var(--panel2); color: var(--txt); font-weight: 400; box-shadow: inset 0 2px 0 var(--ultimo); }
+
+  /* ---- parte 1: saldo acumulado embaixo do gráfico */
+  #sec-candles .chart-saldo { flex: none; border-top: 1px solid var(--line); margin-left: 34px; }

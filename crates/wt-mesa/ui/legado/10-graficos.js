@@ -227,6 +227,7 @@ function renderGraficos(e) {
   seguro(renderVolLiq, "ch-volliq");
   seguro(renderPerfil, "ch-perfil");
   seguro(renderCvd, "ch-cvd");
+  if (saldoCandlesLigado()) seguro((mm, t) => renderCvd(mm, t, "ch-candles-saldo"), "ch-candles-saldo");
   seguro(renderForca, "ch-forca");
   try { renderRange(e.range); } catch (err) { vazio($("ch-range"), "erro ao desenhar: " + err); }
 }

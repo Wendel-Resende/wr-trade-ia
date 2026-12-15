@@ -22,12 +22,12 @@ const TELAS_FABRICA_V1 = [
   { id: "repouso", nome: "Repouso e livro", jan: [DJ(0, 0, .72, 1, "repouso"), DJ(.72, 0, .28, 1, "livro", "dom")] },
   { id: "backtest", nome: "Backtest", jan: [DJ(0, 0, 1, 1, "bt")] },
 ];
-const desktopFab = (t) => ({ id: t.id, nome: t.nome, fabrica: true, jan: copiar(t.jan), max: null, soltas: [], travada: false, ajustes: {} });
+const desktopFab = (t, ajustes) => ({ id: t.id, nome: t.nome, fabrica: true, jan: copiar(t.jan), max: null, soltas: [], travada: false, ajustes: ajustes || {} });
 const DESKTOPS_FABRICA = Object.freeze([
   desktopFab({ id: "operacao", nome: "Day Trade", jan: [
     DJ(0, 0, .22, .5, "livro"), DJ(.22, 0, .2, 1, "dom"), DJ(.42, 0, .2, .5, "cotacoes"), DJ(.62, 0, .38, .5, "candles"),
-    DJ(.42, .5, .2, .5, "fita"), DJ(.62, .5, .19, .5, "volpreco"), DJ(.81, .5, .19, .5, "alertas")] }),
-  ...TELAS_FABRICA_V1.filter(t => t.id !== "operacao").map(desktopFab),
+    DJ(.42, .5, .2, .5, "fita"), DJ(.62, .5, .19, .5, "volpreco"), DJ(.81, .5, .19, .5, "alertas")] }, { saldo: true }),
+  ...TELAS_FABRICA_V1.filter(t => t.id !== "operacao").map(t => desktopFab(t)),
 ].map(d => Object.freeze(d)));
 const IDS_FABRICA = DESKTOPS_FABRICA.map(d => d.id);
 const estadoFabrica = () => ({ versao: 2, desktops: DESKTOPS_FABRICA.map(copiar), ativo: IDS_FABRICA[0] });
@@ -49,6 +49,7 @@ function limparAjustes(a) {
   if (typeof o.marcas === "boolean") ok.marcas = o.marcas;
   if (typeof o.calor === "boolean") ok.calor = o.calor;
   if ([1, 10, 100, 1000].includes(o.dom_passo)) ok.dom_passo = o.dom_passo;
+  if (typeof o.saldo === "boolean") ok.saldo = o.saldo;
   if (Array.isArray(o.ind)) ok.ind = copiar(o.ind);
   return ok;
 }

@@ -143,7 +143,7 @@ test("sincronizar sem mudança mantém o estado igual", () => {
   const f = json(ev("estadoFabrica()"));
   const { telas, i } = telasDe(f);
   ctx.__f = f;
-  const r = json(ev(`sincronizar(__f, ${JSON.stringify(telas)}, ${i}, {})`));
+  const r = json(ev(`sincronizar(__f, ${JSON.stringify(telas)}, ${i}, __f.desktops[${i}].ajustes)`));
   assert.deepEqual(r.estado, f);
   assert.deepEqual(r.renomeados, {});
 });

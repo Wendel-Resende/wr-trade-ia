@@ -260,6 +260,7 @@
         nível <input id="inp-nivel" type="text" inputmode="decimal" placeholder="preço (vazio = último)" />
         <button id="btn-nivel">+ nível</button>
         <label title="posição, preço médio, ordens abertas e execuções do simulador sobre os candles; tudo simulado, nada sai da mesa"><input id="chk-sim-grafico" type="checkbox" checked> simulador</label>
+        <label title="saldo de agressão acumulado embaixo do gráfico, no mesmo eixo de tempo"><input id="chk-candles-saldo" type="checkbox"> saldo acumulado embaixo</label>
         <span id="niveis-lista"></span>
         <span id="desenhos-lista"></span>
         <span id="niveis-nota" class="nota-nivel"></span>
@@ -330,6 +331,7 @@
         </div>
         <div class="chart" id="ch-candles"></div>
       </div>
+      <div class="chart chart-saldo" id="ch-candles-saldo" hidden></div>
     </section>
     <section id="sec-volliq">
       <h2 id="h2-volliq">volume e saldo por intervalo (1 s)</h2>
@@ -643,6 +645,7 @@
 <script src="legado/08-agente.js"></script>
 <script src="ferramentas/livro.js"></script>
 <script src="ferramentas/dom.js"></script>
+<script src="ferramentas/candles.js"></script>
 <script src="legado/10-graficos.js"></script>
 <script src="legado/11-forca-cvd.js"></script>
 <script src="legado/12-coloracao.js"></script>
