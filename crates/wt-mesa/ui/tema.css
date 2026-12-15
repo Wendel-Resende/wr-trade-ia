@@ -591,3 +591,18 @@
   body.tema-wr .dom-boleta .db-sim { margin-left: auto; color: #f0a030; font-size: 11px; }
   body.tema-wr .dom-boleta .db-pos { border-top: 1px solid var(--line); padding-top: 3px; color: var(--dim); }
   body.tema-wr .dom-boleta .db-pos b { color: var(--txt); }
+
+  /* ---- parte 1: Livro de ofertas no tema WR */
+  body.tema-wr #livro th { background: var(--panel2); color: var(--dim); font: 10px var(--fonte); padding: 2px 4px; text-align: right; }
+  body.tema-wr #livro td { font-size: 11px; line-height: 14px; padding: 0 5px; border-bottom: 1px solid #14181d; text-align: right; }
+  body.tema-wr #livro td.p.bid { color: var(--compra); text-align: right; }
+  body.tema-wr #livro td.p.ask { color: var(--venda); text-align: left; }
+  body.tema-wr #livro td.p.topo { font-weight: 700; }
+  body.tema-wr #livro td.q.grande { background: var(--dom-dest, #e3c341); color: #111; }
+  body.tema-wr #livro .livro-falta { white-space: normal; text-align: left; padding: 8px; color: var(--dim); }
+  body.tema-wr #livro .spread-row td { white-space: normal; text-align: left; }
+  /* ---- parte 1: rodapé de visões do molde (Preços/Ofertas, Negócios/Ordem Original…) */
+  .jan-visoes { gap: 0; align-items: stretch; }
+  .jan-visoes .jan-visao { background: transparent; border: 0; border-radius: 0; color: var(--dim); padding: 0 10px; font-size: 11px; height: 100%; }
+  .jan-visoes .jan-visao:hover { color: var(--txt); }
+  .jan-visoes .jan-visao.ativa { color: var(--txt); background: var(--panel2); box-shadow: inset 0 2px 0 var(--ultimo); }
