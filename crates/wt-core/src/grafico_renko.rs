@@ -18,6 +18,7 @@
 use serde::Serialize;
 
 use crate::fita_mesa::LinhaNegocio;
+use crate::indicadores_fluxo::FaixaDelta;
 
 pub const N_MIN: i64 = 2;
 pub const N_MAX: i64 = 100_000;
@@ -40,6 +41,9 @@ pub struct Tijolo {
     pub n: u64,
     /// compra − venda acumulado da sessão no último negócio do tijolo
     pub saldo_acum_sats: i64,
+    /// maior e menor delta dentro do tijolo, a partir de zero no início dele
+    pub delta_max_sats: i64,
+    pub delta_min_sats: i64,
     /// VWAP da sessão no último negócio do tijolo (None sem volume)
     pub vwap_micros: Option<i64>,
 }
@@ -63,6 +67,7 @@ struct Formacao {
     venda: u64,
     desc: u64,
     n: u64,
+    faixa: FaixaDelta,
 }
 
 #[derive(Debug, Clone)]
@@ -141,12 +146,14 @@ impl Renko {
                     ini_ms: f.ini_ms, fim_ms: f.fim_ms, o, c, max, min, alta, salto: false, parcial: false,
                     vol_sats: f.vol, compra_sats: f.compra, venda_sats: f.venda, desconhecido_sats: f.desc, n: f.n,
                     saldo_acum_sats: self.saldo_acum, vwap_micros: self.vwap,
+                    delta_max_sats: f.faixa.max, delta_min_sats: f.faixa.min,
                 }
             } else {
                 Tijolo {
                     ini_ms: neg.recep_ms, fim_ms: neg.recep_ms, o, c, max: o.max(c), min: o.min(c), alta,
                     salto: true, parcial: false, vol_sats: 0, compra_sats: 0, venda_sats: 0, desconhecido_sats: 0,
                     n: 0, saldo_acum_sats: self.saldo_acum, vwap_micros: self.vwap,
+                    delta_max_sats: 0, delta_min_sats: 0,
                 }
             };
             if matches!(self.tijolos.last(), Some(x) if x.parcial) {
@@ -174,6 +181,7 @@ impl Renko {
         f.min = f.min.min(neg.preco_micros);
         f.vol += neg.qtd_sats;
         f.n += 1;
+        f.faixa.somar(neg.agressor, neg.qtd_sats);
         match neg.agressor {
             "buy" => f.compra += neg.qtd_sats,
             "sell" => f.venda += neg.qtd_sats,
@@ -193,6 +201,7 @@ impl Renko {
             alta: preco >= o, salto: false, parcial: true,
             vol_sats: f.vol, compra_sats: f.compra, venda_sats: f.venda, desconhecido_sats: f.desc, n: f.n,
             saldo_acum_sats: self.saldo_acum, vwap_micros: self.vwap,
+            delta_max_sats: f.faixa.max, delta_min_sats: f.faixa.min,
         });
     }
 
@@ -318,6 +327,24 @@ mod tests {
         assert_eq!(t.saldo_acum_sats, 3);
         // (100000·1 + 100025·3) / 4 = 100018,75 pontos → piso em micros
         assert_eq!(t.vwap_micros, Some((100000 * P + 100025 * 3 * P) / 4));
+    }
+
+    #[test]
+    fn delta_maximo_e_minimo_dentro_do_tijolo() {
+        let mut r = Renko::novo(5, T).unwrap();
+        r.atualizar(&[
+            neg(1, 100000, 10, "buy", 10, 0),
+            neg(2, 100005, 30, "sell", 10, 30),
+            neg(3, 100010, 99, "unknown", 10, 30),
+            neg(4, 100075, 25, "buy", 35, 30), // fecha um tijolo e dois de salto
+            neg(5, 100080, 4, "sell", 35, 34), // formação nova: recomeça de zero
+        ]);
+        let f = fechados(&r);
+        assert_eq!((f[0].saldo_sats(), f[0].delta_max_sats, f[0].delta_min_sats), (5, 10, -20));
+        assert!(f[1..].iter().all(|t| t.salto && t.delta_max_sats == 0 && t.delta_min_sats == 0 && t.saldo_acum_sats == 5));
+        let p = r.tijolos.last().unwrap();
+        assert!(p.parcial);
+        assert_eq!((p.saldo_sats(), p.delta_max_sats, p.delta_min_sats, p.saldo_acum_sats), (-4, 0, -4, 1));
     }
 
     #[test]

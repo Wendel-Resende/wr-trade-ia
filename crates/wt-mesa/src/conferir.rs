@@ -249,6 +249,22 @@ fn checar_ponto(st: &EstadoFeed, brutos: &[Bruto], s: &Somas, r: &mut Relatorio)
                             mesa.len(), esperado.len(), dif));
     }
 
+    // Cumulative Delta: caminho do delta em cada vela, refeito negócio a negócio
+    for periodo in [1_000i64, 60_000, 300_000] {
+        let mut esperado: BTreeMap<i64, (i64, i64, i64)> = BTreeMap::new();
+        for b in brutos.iter().filter(|b| b.conta) {
+            let x = esperado.entry(b.recep.div_euclid(periodo)).or_default();
+            x.0 += match b.lado { 0 => b.qtd as i64, 1 => -(b.qtd as i64), _ => 0 };
+            x.1 = x.1.max(x.0);
+            x.2 = x.2.min(x.0);
+        }
+        let mesa: BTreeMap<i64, (i64, i64, i64)> = st.metricas.candles_periodo(periodo).iter()
+            .map(|(k, c)| (*k, (c.liq as i64, c.faixa.max, c.faixa.min))).collect();
+        r.checar("cumdelta", "Cumulative Delta (candles do saldo)", mesa == esperado,
+                 || format!("{onde}, período {periodo} ms: primeira diferença {:?}",
+                            esperado.iter().find(|(k, v)| mesa.get(k) != Some(v)).map(|(k, v)| (*k, *v, mesa.get(k).copied()))));
+    }
+
     // volume por preço e footprint
     let mut vp: BTreeMap<i64, (u64, u64, u64)> = BTreeMap::new();
     for b in brutos.iter().filter(|b| b.conta) {
