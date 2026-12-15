@@ -178,6 +178,12 @@ impl<W: Write> EscritorFita<W> {
 
     pub fn negocio(&mut self, recebido_ms: i64, n: &NegocioB3, origem: &str)
         -> std::io::Result<()> {
+        self.negocio_com(recebido_ms, n, origem, &[])
+    }
+
+    /// Negócio com campos a mais da fonte (corretoras, tipo, número da bolsa).
+    pub fn negocio_com(&mut self, recebido_ms: i64, n: &NegocioB3, origem: &str,
+                       extras: &[(&str, Value)]) -> std::io::Result<()> {
         self.aberta()?;
         self.seq_negocio += 1;
         let mut raw = json!({
@@ -191,9 +197,27 @@ impl<W: Write> EscritorFita<W> {
             Aggressor::Sell => raw["m"] = json!(true),
             Aggressor::Unknown => self.agressor_desconhecido += 1,
         }
-        let v = json!({"tipo": "trade", "received_local_ms": recebido_ms, "raw": raw});
+        let mut v = json!({"tipo": "trade", "received_local_ms": recebido_ms, "raw": raw});
+        for (k, x) in extras {
+            v[*k] = x.clone();
+        }
         self.negocios += 1;
         self.linha(&v, recebido_ms)
+    }
+
+    /// Livro deixou de valer (leilão: só há preço teórico). A mesa descarta o
+    /// livro até a próxima leitura completa.
+    pub fn livro_suspenso(&mut self, ms: i64, motivo: &str) -> std::io::Result<()> {
+        let v = json!({"tipo": "decisao", "decisao": "gap_detectado",
+                       "received_local_ms": ms, "em_ms": ms, "motivo": motivo});
+        self.linha(&v, ms)
+    }
+
+    /// Evento guardado só para conferência: não entra em volume nem saldo.
+    pub fn ignorado(&mut self, ms: i64, motivo: &str, detalhe: Value) -> std::io::Result<()> {
+        let v = json!({"tipo": "ignorado", "received_local_ms": ms,
+                       "motivo": motivo, "detalhe": detalhe});
+        self.linha(&v, ms)
     }
 
     /// Fecha a fita (última linha) e devolve a hora do fim.

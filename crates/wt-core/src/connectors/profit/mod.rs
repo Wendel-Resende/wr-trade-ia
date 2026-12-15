@@ -21,8 +21,10 @@ pub mod abi;
 pub mod api;
 #[cfg(windows)]
 pub mod ffi;
+pub mod gravador;
 pub mod market;
 pub mod queue;
+pub mod simulada;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +39,7 @@ use self::api::{ProfitApi, ProfitOrder, ProfitPosition, SendArgs};
 use self::market::{MarketStats, TradeNormalizer};
 use self::queue::{CallbackSource, RawEvent};
 use crate::events::{EventBus, MarketEvent};
+use crate::flow::Trade;
 use crate::model::{from_micros, to_micros, BookLevel, BookSide, BookSnapshot};
 use crate::orders::profit_status;
 use crate::orders::{
@@ -117,6 +120,26 @@ pub struct PumpStats {
     pub market: MarketStats,
 }
 
+/// Negócios de pregão passado já recebidos (ver `request_history`).
+#[derive(Debug, Clone, Default)]
+pub struct History {
+    /// Em ordem de horário e número; edições da bolsa já aplicadas.
+    pub trades: Vec<Trade>,
+    /// A DLL avisou que terminou (`TC_LAST_PACKET`).
+    pub done: bool,
+    /// Negócios perdidos na tradução: com algum, o pregão está incompleto.
+    pub lost: u64,
+    pub invalid: u64,
+    pub corrections: u64,
+}
+
+struct HistoryState {
+    normalizer: TradeNormalizer,
+    /// posição de cada negócio em `h.trades`, pelo número da bolsa
+    pos: HashMap<(String, String), usize>,
+    h: History,
+}
+
 #[derive(Default)]
 struct BookState {
     in_batch: bool,
@@ -133,6 +156,7 @@ struct State {
     reports: Vec<OrderReport>,
     last_price: HashMap<String, i64>,
     stats: PumpStats,
+    history: Option<HistoryState>,
 }
 
 pub struct ProfitConnector<A: ProfitApi> {
@@ -231,6 +255,7 @@ impl<A: ProfitApi> ProfitConnector<A> {
                 reports: Vec::new(),
                 last_price: HashMap::new(),
                 stats: PumpStats::default(),
+                history: None,
             }),
         }
     }
@@ -254,6 +279,32 @@ impl<A: ProfitApi> ProfitConnector<A> {
                 .map_err(|c| format!("{}: SubscribePriceDepth {}", s.ticker, nl_name(c as i64)))?;
         }
         Ok(())
+    }
+
+    /// Pede os negócios de um pregão passado. Datas `DD/MM/YYYY HH:mm:SS` no
+    /// horário da bolsa. O andamento sai por [`Self::history_len`] e o
+    /// resultado por [`Self::take_history`].
+    pub fn request_history(&self, ticker: &str, exchange: &str, start: &str, end: &str) -> Result<(), String> {
+        self.state.lock().unwrap().history = Some(HistoryState {
+            normalizer: TradeNormalizer::new(self.cfg.utc_offset_minutes),
+            pos: HashMap::new(),
+            h: History::default(),
+        });
+        self.api
+            .history_trades(ticker, exchange, start, end)
+            .map_err(|c| format!("{ticker}: GetHistoryTrades {}", nl_name(c as i64)))
+    }
+
+    /// (negócios recebidos até agora, terminou).
+    pub fn history_len(&self) -> (usize, bool) {
+        self.state.lock().unwrap().history.as_ref().map_or((0, false), |s| (s.h.trades.len(), s.h.done))
+    }
+
+    /// Entrega o histórico em ordem de horário e encerra o pedido.
+    pub fn take_history(&self) -> Option<History> {
+        let mut h = self.state.lock().unwrap().history.take()?.h;
+        h.trades.sort_by_key(|t| (t.time_ms, t.trade_id.parse::<u64>().unwrap_or(0)));
+        Some(h)
     }
 
     pub fn conn_state(&self) -> ConnState {
@@ -320,6 +371,30 @@ impl<A: ProfitApi> ProfitConnector<A> {
                         }
                         out.push(ev);
                     }
+                }
+                RawEvent::History { trade, code, last } => {
+                    let Some(s) = st.history.as_mut() else { continue };
+                    match trade.map(|t| s.normalizer.on_trade(&t)) {
+                        Some(Some(MarketEvent::Trade(t))) => {
+                            s.pos.insert((t.stream.session.clone(), t.trade_id.clone()), s.h.trades.len());
+                            s.h.trades.push(t);
+                        }
+                        Some(Some(MarketEvent::TradeCorrection(t))) => {
+                            s.h.corrections += 1;
+                            let k = (t.stream.session.clone(), t.trade_id.clone());
+                            match s.pos.get(&k) {
+                                Some(&i) => s.h.trades[i] = t,
+                                None => {
+                                    s.pos.insert(k, s.h.trades.len());
+                                    s.h.trades.push(t);
+                                }
+                            }
+                        }
+                        None if code != NL_OK => s.h.lost += 1,
+                        _ => {}
+                    }
+                    s.h.invalid = s.normalizer.stats.invalid;
+                    s.h.done |= last;
                 }
                 RawEvent::TradeLost { ticker, code } => {
                     st.stats.trade_lost += 1;

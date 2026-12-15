@@ -216,7 +216,7 @@ async function lerAoVivo(simbolo) {
     try { await invoke("mesa_ao_vivo_parar"); } catch (err) { /* já parou */ }
   }
   const inp = $("inp-simbolo"); if (inp) inp.value = simbolo;
-  try { await invoke("mesa_ao_vivo_iniciar", { duracao: 90, simbolo }); }
+  try { await invoke("mesa_ao_vivo_iniciar", { duracao: duracaoVivo(simbolo), simbolo }); }
   catch (err) { $("mc-nota").textContent = "não deu para iniciar a leitura ao vivo: " + String(err && err.message || err); }
 }
 if ($("sec-cotacoes")) {

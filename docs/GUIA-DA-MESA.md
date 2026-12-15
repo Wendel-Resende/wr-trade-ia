@@ -48,12 +48,12 @@ cd "D:\WR Trade IA\wr-trade-ia"
 git checkout feat/mesa-repouso
 git pull
 cargo build --release -p wt-mesa
-cargo build --release -p wt-core --bin wt_gravar_b3 --bin wt_mcp
+cargo build --release -p wt-core --bin wt_gravar_profit --bin wt_gravar_b3 --bin wt_mcp
 python -m pip install websockets
 ```
 
-O executável fica em `target\release\wt-mesa.exe`. O `wt_gravar_b3.exe`
-precisa estar na mesma pasta para o ao vivo de WIN/WDO.
+O executável fica em `target\release\wt-mesa.exe`. O `wt_gravar_profit.exe`
+precisa estar na mesma pasta para o ao vivo e os pregões passados de WIN/WDO.
 
 Observação: o atalho `scripts\WR Trade IA.bat` abre o painel antigo
 (`wt-ui`, etapa 5) e aponta para `C:\WR\wr-trade-ia`. A mesa de fluxo é o
@@ -66,12 +66,16 @@ Observação: o atalho `scripts\WR Trade IA.bat` abre o painel antigo
 | Replay de uma gravação | `.\target\release\wt-mesa.exe --carregar data\binance\livro-20261212T151902Z` |
 | Ao vivo BTCUSDT (dados públicos) | `.\target\release\wt-mesa.exe --ao-vivo --simbolo BTCUSDT --duracao 3600` |
 | Ao vivo outro ativo da Binance | `.\target\release\wt-mesa.exe --ao-vivo --simbolo ETHUSDT` |
-| Ao vivo WIN/WDO pelo MT5 | `$env:WR_MT5_MCP_KEY = Get-Content C:\WR\.mt5_mcp_token` e depois `.\target\release\wt-mesa.exe --ao-vivo --simbolo WDOF27` |
+| Testar a B3 sem assinatura (mercado inventado) | `.\target\release\wt-mesa.exe --ao-vivo --simbolo WINSIM --duracao 0` |
+| Ao vivo WIN/WDO pela ProfitDLL | ver [PROFITDLL.md](PROFITDLL.md) |
+| Ao vivo WIN/WDO pelo MT5 | `$env:WR_B3_FONTE = "mt5"; $env:WR_MT5_MCP_KEY = Get-Content C:\WR\.mt5_mcp_token` e depois `.\target\release\wt-mesa.exe --ao-vivo --simbolo WDOF27` |
 | Abrir já numa tela | acrescente `--visao graficos`, `operacao`, `footprint`, `repouso` ou `bt` |
 | Período da vela | acrescente `--periodo 60000` (1000, 5000, 15000, 60000 ou 300000 ms) |
 
 Sem argumentos, a mesa abre vazia: no menu **Arquivo**, digite a pasta e clique
-em **carregar sessão**, ou use **iniciar ao vivo**.
+em **carregar sessão**, ou use **iniciar ao vivo**. Em **pregão passado**,
+escolha contrato, dia e horário de Brasília para abrir um pregão da B3
+(`WINSIM` e `WDOSIM` são simulados, para teste).
 
 Para gravar uma sessão nova da Binance (livro e negócios):
 

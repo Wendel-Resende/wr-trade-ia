@@ -38,6 +38,9 @@ impl ProfitApi for MockDll {
     fn subscribe_depth(&self, _t: &str, _e: &str) -> NlResult<()> {
         Ok(())
     }
+    fn history_trades(&self, _t: &str, _e: &str, _a: &str, _b: &str) -> NlResult<()> {
+        Ok(())
+    }
     fn depth_count(&self, _t: &str, _e: &str, side: u8) -> NlResult<i32> {
         Ok(if side == BS_BUY { self.bids.lock().unwrap().len() } else { self.asks.lock().unwrap().len() } as i32)
     }

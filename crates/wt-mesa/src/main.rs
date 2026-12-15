@@ -34,6 +34,7 @@ mod conferir;
 mod dom;
 mod exportar;
 mod ordens;
+mod profit;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -955,6 +956,10 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
         });
     };
     let mut quadro = st.replay.quadro(0, st.pos as u64);
+    // pregão passado: a fonte não entrega livro; não é perda de sincronia
+    if sessao.meta.get("livro").and_then(|x| x.as_str()) == Some("ausente") {
+        quadro["estado_exibido"] = json!("só negócios (pregão passado, sem livro)");
+    }
     // Ao vivo: idade REAL (relógio de parede − último evento processado).
     // Livro inválido ou desatualizado continua sendo mostrado como tal
     // (estado/idade do motor), nunca como atual.
@@ -1810,7 +1815,9 @@ fn vivo_tail(st: &mut EstadoFeed) {
                     vivo.incompleto = Some(false);
                 } else {
                     vivo.incompleto = Some(true);
-                    falha_motivo = Some(if status.success() {
+                    falha_motivo = Some(if let Some(m) = profit::falha(&vivo.dir) {
+                        m
+                    } else if status.success() {
                         "captura encerrou sem fim_coleta; nada exibido como \
                          atual"
                             .to_string()
@@ -1886,9 +1893,11 @@ fn vivo_ler_fita(st: &mut EstadoFeed) {
                 .and_then(|v| v.child.as_mut())
                 .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))));
             if saiu {
-                let msg = "a captura ao vivo terminou sem gravar o ativo \
-                           (símbolo inexistente ou sem rede); veja a saída do \
-                           capturador".to_string();
+                let msg = profit::falha(&dir).unwrap_or_else(|| {
+                    "a captura ao vivo terminou sem gravar o ativo \
+                     (símbolo inexistente ou sem rede); veja a saída do \
+                     capturador".to_string()
+                });
                 if !st.bloqueios.contains(&msg) {
                     st.bloqueios.push(msg);
                 }
@@ -2072,6 +2081,12 @@ fn captura_completa(dir: &str) -> bool {
 /// Inicia a captura pública (processo filho, sem credencial) e passa a
 /// ler a fita gravada por ela. `--ao-vivo` é explícito: sem a flag, a
 /// mesa segue somente replay.
+fn raiz_projeto() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent().and_then(|p| p.parent()).map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
 fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64, simbolo: &str)
     -> Result<(), String> {
     if st.vivo.is_some() {
@@ -2079,11 +2094,9 @@ fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64, simbol
     }
     // r34: símbolo validado aqui também (vai como argumento do processo)
     let simbolo = simbolo_valido(simbolo)?;
-    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent().and_then(|p| p.parent()).map(|p| p.to_path_buf())
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    // r35: WIN/WDO vêm do MT5 local pelo gravador da B3 (agressor oficial
-    // pelas flags do tick); o resto, da Binance pública
+    let raiz = raiz_projeto();
+    // WIN/WDO vêm da ProfitDLL (agressor oficial pelo tipo do negócio);
+    // WR_B3_FONTE=mt5 volta ao gravador do MT5 (r35). O resto, da Binance.
     let b3 = wt_core::fita_b3::ativo_b3_conhecido(&simbolo).is_some();
     let pasta: String = match pasta {
         Some(p) => p.to_string(),
@@ -2091,7 +2104,20 @@ fn vivo_iniciar(st: &mut EstadoFeed, pasta: Option<&str>, duracao_s: f64, simbol
             .join(format!("ao-vivo-{}", wall_ms()))
             .to_string_lossy().into_owned(),
     };
-    let comando = if b3 {
+    let mt5 = std::env::var("WR_B3_FONTE").is_ok_and(|v| v.eq_ignore_ascii_case("mt5"));
+    let comando = if b3 && !mt5 {
+        match profit::comando(&raiz, &simbolo, &pasta) {
+            Ok(mut c) => {
+                // 0 = sem limite: grava até parar
+                c.arg("--segundos").arg(format!("{}", duracao_s.max(0.0) as u64));
+                c
+            }
+            Err(msg) => {
+                st.bloqueios.push(msg.clone());
+                return Err(msg);
+            }
+        }
+    } else if b3 {
         let exe = std::env::current_exe().ok()
             .and_then(|e| e.parent().map(|d| d.join(format!("wt_gravar_b3{}",
                                                             std::env::consts::EXE_SUFFIX))))
@@ -3007,12 +3033,11 @@ fn parar_vivo(st: &mut EstadoFeed) -> Option<bool> {
     let mut incompleto = None;
     if let Some(v) = st.vivo.as_mut() {
         v.parado = true;
+        if let Some(mut c) = v.child.take() {
+            profit::encerrar(&mut c); // espera o processo sair: captura encerrada
+        }
         incompleto = Some(!captura_completa(&v.dir));
         v.incompleto = incompleto;
-        if let Some(mut c) = v.child.take() {
-            let _ = c.kill();
-            let _ = c.wait(); // espera o processo morrer: captura encerrada
-        }
     }
     incompleto
 }
@@ -3062,6 +3087,24 @@ fn mesa_ao_vivo_iniciar(estado: State<'_, Arc<Mutex<EstadoFeed>>>,
     cmd_ao_vivo_iniciar(&mut st, pasta.as_deref(), duracao.unwrap_or(90.0),
                         simbolo.as_deref().unwrap_or("BTCUSDT"))?;
     Ok(estado_json(&st))
+}
+
+/// Pregão passado da B3: pede ao gravador da ProfitDLL; a tela acompanha
+/// por `mesa_pregao_situacao` e abre a pasta quando fica pronta.
+#[tauri::command]
+fn mesa_pregao_pedir(pregao: State<'_, profit::Pregao>, simbolo: String, dia: String,
+                     de: String, ate: String) -> Result<(), String> {
+    pregao.pedir(&raiz_projeto(), &simbolo_valido(&simbolo)?, &dia, &de, &ate)
+}
+
+#[tauri::command]
+fn mesa_pregao_situacao(pregao: State<'_, profit::Pregao>) -> Value {
+    pregao.situacao()
+}
+
+#[tauri::command]
+fn mesa_pregao_cancelar(pregao: State<'_, profit::Pregao>) {
+    pregao.cancelar()
 }
 
 #[tauri::command]
@@ -3895,6 +3938,7 @@ fn main() {
     let estado_setup = estado.clone();
     tauri::Builder::default()
         .manage(estado)
+        .manage(profit::Pregao::default())
         .setup(move |app| {
             let _ = APP_HANDLE.set(app.handle().clone());
             if let (Some(pasta), Some(_)) = (&auto_load, app.get_webview_window("main")) {
@@ -3933,12 +3977,11 @@ fn main() {
                     if let Ok(mut s) = st.lock() {
                         if let Some(v) = s.vivo.as_mut() {
                             v.parado = true;
+                            if let Some(mut c) = v.child.take() {
+                                profit::encerrar(&mut c);
+                            }
                             if v.incompleto.is_none() {
                                 v.incompleto = Some(!captura_completa(&v.dir));
-                            }
-                            if let Some(mut c) = v.child.take() {
-                                let _ = c.kill();
-                                let _ = c.wait();
                             }
                         }
                     }
@@ -3980,6 +4023,9 @@ fn main() {
             mesa_config,
             mesa_ao_vivo_parar,
             mesa_ao_vivo_iniciar,
+            mesa_pregao_pedir,
+            mesa_pregao_situacao,
+            mesa_pregao_cancelar,
             mesa_soltas,
             mesa_soltas_geo,
             mesa_solta_frente,
@@ -4624,6 +4670,53 @@ mod testes {
         assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
         assert!(simbolo_valido("eth-usdt").is_err());
         assert_eq!(simbolo_valido(" ethusdt ").unwrap(), "ETHUSDT");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pregao_passado_abre_sem_livro_e_diz_isso() {
+        let dir = sessao_sintetica("pregao-sem-livro", &fita_doge());
+        // só negócios, como a ProfitDLL entrega o passado
+        let fita: Vec<Value> = std::fs::read_to_string(dir.join("fita-raw.jsonl")).unwrap().lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|v| matches!(v["tipo"].as_str(), Some("trade" | "fim_coleta"))).collect();
+        std::fs::write(dir.join("fita-raw.jsonl"),
+                       fita.iter().map(|v| format!("{v}\n")).collect::<String>()).unwrap();
+        let mut meta: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("captura.json")).unwrap()).unwrap();
+        meta["simbolo"] = json!("DOGEUSDT");
+        meta["tick"] = json!("0.00001000");
+        meta["depths"] = json!(0);
+        meta["snapshots"] = json!(0);
+        meta["mensagens"] = meta["trades"].clone();
+        let abrir = |m: &Value| {
+            std::fs::write(dir.join("captura.json"), m.to_string()).unwrap();
+            let mut st = EstadoFeed::novo();
+            let _ = carregar_no_estado(&mut st, dir.to_str().unwrap());
+            estado_json(&st)
+        };
+        assert!(abrir(&meta)["motivos"].to_string().contains("sem snapshot"), "sem declarar, continua bloqueada");
+        meta["livro"] = json!("ausente");
+        let e = abrir(&meta);
+        assert_eq!(e["quadro"]["estado_exibido"], "só negócios (pregão passado, sem livro)", "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn falha_do_gravador_da_profitdll_aparece_com_o_motivo() {
+        let dir = sessao_sintetica("vivo-profit", &fita_doge());
+        std::fs::write(dir.join("falha.txt"), "ProfitDLL ainda não configurada").unwrap();
+        // processo que já saiu com erro, sem gravar o ativo
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--opcao-invalida").stderr(std::process::Stdio::null()).spawn().unwrap();
+        let _ = c.wait();
+        let mut st = EstadoFeed::novo();
+        let mut v = vivo_novo(dir.to_str().unwrap().to_string(), Some(c));
+        v.ativo_pendente = true; // falhou antes de gravar o ativo
+        st.vivo = Some(v);
+        vivo_tail(&mut st);
+        assert_eq!(st.vivo.as_ref().unwrap().ciclo, "falha");
+        assert_eq!(st.bloqueios, vec!["ProfitDLL ainda não configurada".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
