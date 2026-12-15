@@ -54,6 +54,15 @@ function limparAjustes(a) {
   return ok;
 }
 const mesmaGeometria = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// janelas iguais às de fábrica, com tolerância de arredondamento
+function janelasDeFabrica(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  return a.every((j, k) => { const f = b[k];
+    return JSON.stringify(j.abas) === JSON.stringify(f.abas) && j.ativa === f.ativa &&
+      ["x", "y", "w", "h"].every(q => Math.abs(j[q] - f[q]) < 1e-6); });
+}
+const telaIntacta = (t, v1) => !!v1 && t.nome === v1.nome && t.travada !== true && !Number.isInteger(t.max) &&
+  !(t.soltas || []).length && janelasDeFabrica(t.jan, v1.jan);
 const desdeTela = (t, extra) => Object.assign({ id: t.id, nome: t.nome, jan: copiar(t.jan),
   max: Number.isInteger(t.max) ? t.max : null, soltas: copiar(t.soltas || []), travada: t.travada === true }, extra);
 
@@ -66,7 +75,7 @@ function migrarV1(ultimo, limparTelasFn) {
   const out = [], mexidas = new Set();
   for (const t of telas) {
     const v1 = TELAS_FABRICA_V1.find(f => f.id === t.id);
-    if (v1 && mesmaGeometria(v1.jan, t.jan) && !(t.soltas || []).length) {
+    if (telaIntacta(t, v1)) {
       out.push(Object.assign(copiar(DESKTOPS_FABRICA.find(d => d.id === t.id)), { ajustes: copiar(ajustes) }));
       continue;
     }

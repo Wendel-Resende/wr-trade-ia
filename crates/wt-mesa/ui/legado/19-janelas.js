@@ -311,11 +311,24 @@ function irTela(i) {
   tela_i = i; mudouTela();
   if (typeof abrirAjustesDoDesktop === "function") abrirAjustesDoDesktop();
 }
+// apagar um desktop: guarda, tira e abre o vizinho com os ajustes dele
+function apagarDesktop(i) {
+  if (!(i >= 0 && i < telas.length) || telas.length < 2) return;
+  if (typeof salvarDesktops === "function") salvarDesktops();
+  telas.splice(i, 1);
+  if (tela_i >= telas.length || tela_i > i) tela_i = Math.max(0, tela_i - 1);
+  mudouTela();
+  if (typeof abrirAjustesDoDesktop === "function") abrirAjustesDoDesktop();
+}
 function mostrarPainel(p) {
   if (!Object.hasOwn(CATALOGO, p)) return;
   let ti = naTela(telaAtual(), p) ? tela_i : telas.findIndex(t => naTela(t, p));
   if (ti < 0) { abrirPainel(p); return; }
-  tela_i = ti;
+  if (ti !== tela_i) {
+    if (typeof salvarDesktops === "function") salvarDesktops();
+    tela_i = ti;
+    if (typeof abrirAjustesDoDesktop === "function") abrirAjustesDoDesktop();
+  }
   const so = naSolta(telaAtual(), p);
   if (so) {
     if (so.ativa !== p) { so.ativa = p; avisarConfig(so); }
@@ -597,11 +610,7 @@ $("abas").onclick = (ev) => {
       setTimeout(() => { if (f.isConnected) desenharAbas(); }, 3000);
       return;
     }
-    if (telas.length > 1) {
-      telas.splice(i, 1);
-      if (tela_i >= telas.length || tela_i > i) tela_i = Math.max(0, tela_i - 1);
-      mudouTela();
-    }
+    apagarDesktop(i);
     return;
   }
   const b = ev.target.closest(".aba");

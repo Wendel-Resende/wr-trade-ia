@@ -114,13 +114,16 @@ function salvarDesktops() {
 }
 // abrir um desktop aplica os ajustes dele; o que valer depois de aplicar é
 // fixado sem criar cópia (abrir não é mexer)
-let aplicando_ajustes = false;
+// aberturas seguidas (teclas 1 a 9): só a última fixa os ajustes e libera a trava
+let aplicando_ajustes = false, abertura_n = 0;
 async function abrirAjustesDoDesktop() {
   const d = desktopAberto();
   if (!d || SOLTA) return;
+  const g = ++abertura_n;
   aplicando_ajustes = true;
   try { await aplicarLayout(clonar(d.ajustes)); }
-  finally { aplicando_ajustes = false; }
+  finally { if (g === abertura_n) aplicando_ajustes = false; }
+  if (g !== abertura_n) return;
   DESK = fixarAjustes(DESK, d.id, ajustesAtuais());
   listarDesktops();
 }
@@ -193,11 +196,7 @@ $("btn-layout-apagar").onclick = () => {
     return;
   }
   b.dataset.conf = ""; b.textContent = "apagar";
-  salvarDesktops();
-  telas.splice(i, 1);
-  if (tela_i >= telas.length || tela_i > i) tela_i = Math.max(0, tela_i - 1);
-  mudouTela();
-  salvarDesktops();
+  apagarDesktop(i);
 };
 $("btn-importar").onclick = () => {
   const n = $("sel-importar").value, antigos = lerJson(CHAVE_LAYOUTS + ".v1-backup", null) || lerJson(CHAVE_LAYOUTS, {});
