@@ -114,7 +114,9 @@ fn fita_filtrada<'a>(negs: &'a [LinhaNegocio], f: &FiltroFita, agora: i64) -> (V
     (out, vistos, limite)
 }
 /// r47: candles de range enviados à tela (as mais recentes).
-const RANGE_EXIBIDAS: usize = 300;
+const RANGE_EXIBIDAS: usize = 2000;
+/// parte 2: tijolos de Renko enviados à tela (os mais recentes)
+const RENKO_EXIBIDAS: usize = 2000;
 const MARCAS_EXIBIDAS: usize = 600; // marcas de rajada no gráfico de candles
 const CALOR_LINHAS: usize = 60; // r27: linhas de preço do mapa de calor
 const CALOR_COLUNAS: usize = 150; // r27: colunas de tempo do mapa de calor
@@ -520,6 +522,8 @@ struct EstadoFeed {
     /// r47: candles de range (None = desligado). RefCell porque o estado é
     /// montado com `&EstadoFeed` e o construtor é incremental.
     range: std::cell::RefCell<Option<wt_core::grafico_range::VelasRange>>,
+    /// parte 2: Renko "NR" do gráfico (um por vez, do desktop aberto)
+    renko: std::cell::RefCell<Option<wt_core::grafico_renko::Renko>>,
     velocidade_pct: i64, // 100 = tempo real; 1000 = 10x
     parar_em: Option<usize>, // pausa automática nesta linha (evidência)
     terminou: bool,
@@ -560,6 +564,7 @@ impl EstadoFeed {
             agente_ultimo_ms: 0,
             fita_filtro: FiltroFita::default(),
             range: std::cell::RefCell::new(None),
+            renko: std::cell::RefCell::new(None),
             calor_on: false,
             fluxo_op: FluxoOpcoes::default(),
             velocidade_pct: 1000,
@@ -1036,6 +1041,28 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
             })
         }
     };
+    // parte 2: Renko NR com os negócios já processados (só o novo é lido)
+    let renko_json = match st.renko.borrow_mut().as_mut() {
+        None => Value::Null,
+        Some(r) => {
+            r.atualizar(&sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())]);
+            let n = r.tijolos.len();
+            let ini = n.saturating_sub(RENKO_EXIBIDAS);
+            json!({
+                "n": r.n,
+                "tick_micros": r.tick_micros,
+                "corpo_micros": (r.n - 1) * r.tick_micros,
+                "total": n,
+                "tijolos": r.tijolos[ini..].iter().map(|t| json!({
+                    "ini_ms": t.ini_ms, "fim_ms": t.fim_ms, "o": t.o, "c": t.c, "max": t.max, "min": t.min,
+                    "alta": t.alta, "salto": t.salto, "parcial": t.parcial,
+                    "vol_sats": t.vol_sats, "compra_sats": t.compra_sats, "venda_sats": t.venda_sats,
+                    "desconhecido_sats": t.desconhecido_sats, "saldo_sats": t.saldo_sats(), "n": t.n,
+                    "saldo_acum_sats": t.saldo_acum_sats, "vwap_micros": t.vwap_micros,
+                })).collect::<Vec<_>>(),
+            })
+        }
+    };
     let (fita_sel, fita_varridos, fita_limite) =
         fita_filtrada(&sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())], &st.fita_filtro,
                       st.instante_ms.or_else(|| sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())].last().map(|n| n.recep_ms)).unwrap_or(0));
@@ -1326,6 +1353,7 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     out["ordens_sim"] = st.ordens.json();
     out["agente"] = st.agente.json(&st.ordens, st.instante_ms);
     out["range"] = range_json;
+    out["renko"] = renko_json;
     out["fita_filtro"] = json!({
         "qtd_min_sats": st.fita_filtro.qtd_min_sats,
         "lado": st.fita_filtro.lado,
@@ -2184,6 +2212,12 @@ fn aplicar_ativo(st: &mut EstadoFeed) {
     if let Some(passos) = r.as_ref().map(|x| x.passos) {
         *r = wt_core::grafico_range::VelasRange::novo(passos, a.tick_micros).ok();
     }
+    drop(r);
+    // parte 2: o Renko também recomeça no passo do ativo novo
+    let mut k = st.renko.borrow_mut();
+    if let Some(n) = k.as_ref().map(|x| x.n) {
+        *k = wt_core::grafico_renko::Renko::novo(n, a.tick_micros).ok();
+    }
 }
 
 /// Zera a sessão viva mantendo o leitor (truncamento): a fita é relida do
@@ -2433,6 +2467,14 @@ fn mesa_fita_abas(estado: State<'_, Arc<Mutex<EstadoFeed>>>, aba: String, filtro
 }
 
 /// r47: liga (passos > 0) ou desliga (0) os candles de range.
+/// parte 2: liga (N ≥ 1; 1 vira 2) ou desliga (0) o Renko "NR"; refeito
+/// desde o início da sessão com a fita já processada.
+fn set_renko(st: &mut EstadoFeed, n: i64) -> Result<(), String> {
+    let novo = if n == 0 { None } else { Some(wt_core::grafico_renko::Renko::novo(n, st.ativo.tick_micros)?) };
+    *st.renko.borrow_mut() = novo;
+    Ok(())
+}
+
 fn set_range(st: &mut EstadoFeed, passos: i64) -> Result<(), String> {
     let novo = if passos == 0 {
         None
@@ -2489,6 +2531,13 @@ fn mesa_set_fluxo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, tipo: String, acumu
                   media: String, periodos: i64) -> Result<Value, String> {
     let mut st = estado.lock().unwrap();
     st.fluxo_op = fluxo_opcoes(&tipo, &acumulo, &media, periodos)?;
+    Ok(estado_json(&st))
+}
+
+#[tauri::command]
+fn mesa_set_renko(estado: State<'_, Arc<Mutex<EstadoFeed>>>, n: i64) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    set_renko(&mut st, n)?;
     Ok(estado_json(&st))
 }
 
@@ -3908,6 +3957,7 @@ fn main() {
             mesa_agente_parar,
             mesa_set_fita_filtro,
             mesa_set_range,
+            mesa_set_renko,
             mesa_exportar,
             mesa_set_calor,
             mesa_backtest,
@@ -4987,6 +5037,41 @@ mod testes {
         assert!(estado_json(&st)["range"].is_null());
     }
 
+
+    #[test]
+    fn renko_segue_a_fita_e_recomeca_na_sessao_nova() {
+        let tr = |t: i64, hora: i64, p: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": p, "q": "0.10000000", "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        // sobe de 0,01 em 0,01 por 40 negócios: com 5R (novo tijolo a 5 passos), 7 tijolos
+        for i in 0..40 {
+            let p = format!("{:.2}", 90001.00 + i as f64 * 0.01);
+            linhas.push(tr(i + 1, 1100 + i * 10, &p, i % 4 == 0));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 9000}));
+        let dir = sessao_sintetica("renko", &linhas);
+        let mut st = estado_com(&dir);
+        assert!(estado_json(&st)["renko"].is_null());
+        set_renko(&mut st, 5).unwrap();
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        assert_eq!(e["renko"]["n"], 5);
+        assert_eq!(e["renko"]["corpo_micros"], 40_000);
+        let t = e["renko"]["tijolos"].as_array().unwrap();
+        let fechados: Vec<_> = t.iter().filter(|x| x["parcial"] == false).collect();
+        assert_eq!(fechados.len(), 7, "{t:?}");
+        assert!(fechados.iter().all(|x| x["alta"] == true));
+        // compra + venda + desconhecido de todos os tijolos = volume da fita
+        let vol: u64 = t.iter().map(|x| x["vol_sats"].as_u64().unwrap()).sum();
+        assert_eq!(vol, 40 * 10_000_000);
+        // 1R vira 2R; desligar e valores inválidos
+        set_renko(&mut st, 1).unwrap();
+        assert_eq!(estado_json(&st)["renko"]["n"], 2);
+        assert!(set_renko(&mut st, -1).is_err());
+        set_renko(&mut st, 0).unwrap();
+        assert!(estado_json(&st)["renko"].is_null());
+    }
     #[test]
     fn exportar_so_o_que_foi_processado() {
         let tr = |t: i64, hora: i64, p: &str, m: bool| json!({
