@@ -120,6 +120,13 @@ function barrasDoTipo(e) {
       saldo_qtd_sats: b.acum_qtd_sats, delta_max_sats: b.delta_max_sats, delta_min_sats: b.delta_min_sats, parcial: !!b.parcial, salto: false };
   }) };
 }
+// corpo da barra [esquerda, largura]: quando ela é fina, encaixa nos pontos da
+// tela, para sempre sobrar um vão nítido entre uma barra e a vizinha
+function corpoBarra(x, cw) {
+  if (cw >= 8) return [x - cw / 2, cw];
+  const w = Math.max(1, Math.floor(cw));
+  return [Math.round(x - w / 2), w];
+}
 // uma barra no estilo escolhido (candle ou barras; a linha é desenhada à parte)
 function barraSvg(estilo, x, cw, b, Y, cor) {
   const yo = Y(b.o), yc = Y(b.c), yh = Y(b.h), yl = Y(b.l);
@@ -133,30 +140,55 @@ function barraSvg(estilo, x, cw, b, Y, cor) {
       `<line x1='${x.toFixed(1)}' y1='${yc.toFixed(1)}' x2='${(x + w).toFixed(1)}' y2='${yc.toFixed(1)}'/></g>`;
   }
   const top = Math.min(yo, yc), hgt = Math.max(1, Math.abs(yo - yc));
-  return `<line x1='${x.toFixed(1)}' y1='${yh.toFixed(1)}' x2='${x.toFixed(1)}' y2='${yl.toFixed(1)}' stroke='${cor}'/>` +
-    `<rect x='${(x - cw / 2).toFixed(1)}' y='${top.toFixed(1)}' width='${cw.toFixed(1)}' height='${hgt.toFixed(1)}' ` +
+  const [esq, larg] = corpoBarra(x, cw), xm = (esq + larg / 2).toFixed(1);
+  return `<line x1='${xm}' y1='${yh.toFixed(1)}' x2='${xm}' y2='${yl.toFixed(1)}' stroke='${cor}'/>` +
+    `<rect x='${esq.toFixed(1)}' y='${top.toFixed(1)}' width='${larg.toFixed(1)}' height='${hgt.toFixed(1)}' ` +
     `fill='${cor}'` + (b.parcial ? ` stroke='#d29922'${traco}` : "") + `/>`;
 }
 // navegação do eixo por ordem (Renko e Range): quantas barras e quantas do fim
 const ORD = { visiveis: 120, desloc: 0, passoX: 8, vazio: 0, total: 0 };
 // até onde o afastar vai: todas as barras, ou este mínimo quando há poucas
 const BARRAS_AFASTAR = 300;
+// menor espaço de uma barra na tela: 2 pontos de corpo e 1 de vão. Afastar
+// para aqui, senão as barras se encostam e parecem juntadas
+const BARRA_MIN = 3;
+// quantas barras cabem na largura do gráfico sem se encostarem
+function barrasCabem() {
+  const w = (DIM["ch-candles"] || 0) - EIXO_E - EIXO_D;
+  return w > 0 ? Math.max(10, Math.floor(w / (GRAF.estilo === "linha" ? 1 : BARRA_MIN))) : Infinity;
+}
+const barrasMaximo = (total) => Math.min(Math.max(BARRAS_AFASTAR, total), barrasCabem());
+// afastar comprime o gráfico inteiro: a altura das barras diminui junto com a
+// largura, tendo como tamanho normal o de BARRAS_NORMAL barras na tela. O
+// desenho nunca ocupa menos de 1/COMPRIMIR_MAX da altura.
+const BARRAS_NORMAL = 120, COMPRIMIR_MAX = 2.5;
+function comprimir(barras, vis) {
+  if (vis <= BARRAS_NORMAL || !barras.length) return 1;
+  const faixa = (bs) => {
+    let lo = Infinity, hi = -Infinity;
+    for (const b of bs) { lo = Math.min(lo, b.l); hi = Math.max(hi, b.h); }
+    return hi - lo;
+  };
+  const tudo = faixa(barras), normal = faixa(barras.slice(-BARRAS_NORMAL));
+  if (!(tudo > 0)) return 1;
+  return Math.max(1, Math.min(COMPRIMIR_MAX, normal * vis / BARRAS_NORMAL / tudo));
+}
 // barras visíveis: `vis` lugares na largura; com menos barras que lugares, as
 // que existem ficam à direita e sobra espaço vazio (nunca são esticadas)
 function janelaOrdem(total, visiveis, desloc) {
-  const vis = Math.max(10, Math.min(visiveis, Math.max(BARRAS_AFASTAR, total)));
+  const vis = Math.max(10, Math.min(visiveis, barrasMaximo(total)));
   const d = Math.max(0, Math.min(desloc, total - vis));
   const fim = total - d, ini = Math.max(0, fim - vis);
   return { vis, desloc: d, ini, fim, vazio: vis - (fim - ini) };
 }
 function zoomOrdem(f) {
-  ORD.visiveis = Math.max(10, Math.min(Math.max(BARRAS_AFASTAR, ORD.total), Math.round(ORD.visiveis * f)));
+  ORD.visiveis = Math.max(10, Math.min(barrasMaximo(ORD.total), Math.round(Math.min(ORD.visiveis, barrasMaximo(ORD.total)) * f)));
 }
 // zoom vertical: multiplica a faixa de preço exibida em torno do meio
 let zoom_preco = 1;
 const zoomPreco = (f) => { zoom_preco = Math.max(0.1, Math.min(20, zoom_preco * f)); };
-function faixaPreco(lo, hi) {
-  const meio = (lo + hi) / 2, half = (hi - lo) / 2 * zoom_preco;
+function faixaPreco(lo, hi, k = 1) {
+  const meio = (lo + hi) / 2, half = (hi - lo) / 2 * zoom_preco * k;
   return [meio - half, meio + half];
 }
 function sobreEixoPreco(ev, box) {
@@ -180,7 +212,7 @@ function renderOrdinal(e) {
   const extras = typeof indicadoresFaixa === "function" ? indicadoresFaixa(barras, ini, fim) : null;
   if (extras) { lo = Math.min(lo, extras.lo); hi = Math.max(hi, extras.hi); }
   const pad = (hi - lo) * 0.08 || 100000;
-  [lo, hi] = faixaPreco(lo - pad, hi + pad);
+  [lo, hi] = faixaPreco(lo - pad, hi + pad, comprimir(seg, vis));
   const passoX = (W - PL - PR) / vis;
   ORD.passoX = passoX; ORD.ini = ini; ORD.fim = fim; ORD.barras = barras;
   const X = (i) => PL + (livres + i - ini + 0.5) * passoX;

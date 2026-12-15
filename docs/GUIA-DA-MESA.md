@@ -34,7 +34,10 @@ envia ordem real e não usa conta de corretora.
   (candles do saldo), TR - Histograma de Agressão, médias, Bollinger e VWAP.
   Detalhe em `docs/INDICADORES.md`.
 - **Zoom:** roda do mouse sobre o gráfico, botões **−** e **+** ou as teclas
-  `-` e `+` mostram mais ou menos barras, em qualquer periodicidade. Roda
+  `-` e `+` mostram mais ou menos barras, em qualquer periodicidade. Afastar
+  comprime o gráfico inteiro (largura e altura) e para antes de as barras se
+  encostarem; nenhuma é juntada com outra. Para ver mais tempo, arraste ou
+  use um Renko ou período maior. Roda
   sobre a **escala de preço** (à direita) achata ou alonga o gráfico;
   duplo clique nela volta ao normal. Arraste para ver o passado; **⇥** (ou
   `F`) volta ao mais recente. Com poucas barras, elas ficam à direita.
