@@ -274,8 +274,9 @@ function limitesGraficos(e) {
   if (!vel.length) return null;
   return { t0: vel[0].ini_ms, t1: vel[vel.length - 1].ini_ms + per, per, vel };
 }
-// maior trecho: todos os dados, ou BARRAS_AFASTAR velas quando há poucas
-const spanMaximo = (L) => Math.max(L.t1 - L.t0, BARRAS_AFASTAR * L.per);
+// maior trecho: todos os dados (ou BARRAS_AFASTAR velas quando há poucas), até
+// onde as velas cabem sem se encostarem
+const spanMaximo = (L) => barrasMaximo((L.t1 - L.t0) / L.per) * L.per;
 // zoom acompanhando o fim: muda quantas velas cabem e segue o preço
 function zoomNoFim(L, f) {
   const n = Math.min(velas_fim, spanMaximo(L) / L.per);
@@ -922,14 +923,18 @@ function renderCandles(m, tr) {
   const t0 = tr ? tr[0] : vel[0].ini_ms;
   const t1 = tr ? tr[1] : vel[vel.length - 1].ini_ms + per;
   let lo = Infinity, hi = -Infinity;
-  for (const v of vel) { lo = Math.min(lo, v.l_micros); hi = Math.max(hi, v.h_micros); }
-  if (indTemVwap()) for (const s of serie) { lo = Math.min(lo, s[1]); hi = Math.max(hi, s[1]); }
+  // a altura segue as velas que estão na tela, não a sessão inteira
+  let i0 = vel.findIndex(v => interseca(v, [t0, t1], per)), i1 = vel.length;
+  if (i0 < 0) i0 = 0;
+  else while (i1 > i0 + 1 && !interseca(vel[i1 - 1], [t0, t1], per)) i1--;
+  for (let i = i0; i < i1; i++) { lo = Math.min(lo, vel[i].l_micros); hi = Math.max(hi, vel[i].h_micros); }
+  if (indTemVwap()) for (const s of serie) if (s[0] >= t0 && s[0] <= t1) { lo = Math.min(lo, s[1]); hi = Math.max(hi, s[1]); }
   // parte 2: as bandas e o HiLo entram na escala
   const barrasT = vel.map(v => ({ o: v.o_micros, h: v.h_micros, l: v.l_micros, c: v.c_micros, ini_ms: v.ini_ms }));
-  const fxi = indicadoresFaixa(barrasT, 0, vel.length);
+  const fxi = indicadoresFaixa(barrasT, i0, i1);
   if (fxi) { lo = Math.min(lo, fxi.lo); hi = Math.max(hi, fxi.hi); }
   const pad = (hi - lo) * 0.08 || 100000;
-  [lo, hi] = faixaPreco(lo - pad, hi + pad);
+  [lo, hi] = faixaPreco(lo - pad, hi + pad, comprimir(barrasT.slice(i0, i1), (t1 - t0) / per));
   const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
   const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
   let s = "";
@@ -962,15 +967,7 @@ function renderCandles(m, tr) {
     if (GRAF.estilo === "linha") continue;
     const x = X(v.ini_ms + per / 2);
     const cor = cores[i];
-    if (GRAF.estilo === "barras") {
-      plot += barraSvg("barras", x, cw, { o: v.o_micros, h: v.h_micros, l: v.l_micros, c: v.c_micros, parcial: v.parcial }, Y, cor);
-      continue;
-    }
-    plot += `<line x1='${x.toFixed(1)}' y1='${Y(v.h_micros).toFixed(1)}' x2='${x.toFixed(1)}' y2='${Y(v.l_micros).toFixed(1)}' stroke='${cor}'/>`;
-    const yO = Y(v.o_micros), yC = Y(v.c_micros);
-    const top = Math.min(yO, yC), hgt = Math.max(1, Math.abs(yO - yC));
-    plot += `<rect x='${(x - cw / 2).toFixed(1)}' y='${top.toFixed(1)}' width='${cw.toFixed(1)}' height='${hgt.toFixed(1)}' fill='${cor}'` +
-         (v.parcial ? ` stroke='#d29922' stroke-dasharray='3 2'` : "") + `/>`;
+    plot += barraSvg(GRAF.estilo, x, cw, { o: v.o_micros, h: v.h_micros, l: v.l_micros, c: v.c_micros, parcial: v.parcial }, Y, cor);
   }
   plot += indicadoresSvg(vel, per, serie, m.vwap_desvio_serie, X, Y, t0, t1);
   const marcas = marcas_on ? (m.marcas_agressao || []) : [];
