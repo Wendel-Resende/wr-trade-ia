@@ -115,3 +115,6 @@ $("btn-sim-limites").onclick = (ev) => {
   simChamar("mesa_ordem_limites", { limites: { max_ordem_sats: s("inp-sim-lim-ordem"), max_posicao_sats: s("inp-sim-lim-pos") } });
 };
 $("chk-sim-dom").onchange = () => { if (e_ultimo) renderDom(e_ultimo.dom); };
+
+// parte 1: registrada no próprio arquivo (corpo ainda na seção da página)
+registrarFerramenta({ id: "agente", nome: "Agente de IA", arquivo: "ferramentas/agente.js", legada: "sec-agente", semAtivo: true, montar() {}, atualizar() {} });

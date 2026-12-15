@@ -25,7 +25,9 @@ function validarFerramenta(f) {
 }
 function registrarFerramenta(f) {
   const p = validarFerramenta(f);
-  if (f && WT_FERRAMENTAS[f.id]) p.push(`id repetido: ${f.id}`);
+  // o adaptador (sem arquivo próprio) pode ser trocado pela ferramenta real
+  const ja = f && WT_FERRAMENTAS[f.id];
+  if (ja && !(ja.legada && !ja.arquivo)) p.push(`id repetido: ${f.id}`);
   if (p.length) throw new Error(`ferramenta inválida (${f && f.id}): ${p.join("; ")}`);
   WT_FERRAMENTAS[f.id] = f;
 }

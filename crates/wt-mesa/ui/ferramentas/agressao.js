@@ -87,3 +87,6 @@ function renderAgressao(a) {
     "Leitura descritiva do fluxo. Absorção é hipótese (agressão grande sem o preço seguir). Não é previsão nem recomendação.";
 }
 
+
+// parte 1: registrada no próprio arquivo (corpo ainda na seção da página)
+registrarFerramenta({ id: "agressao", nome: "Leitura de agressão", arquivo: "ferramentas/agressao.js", legada: "sec-agressao", montar() {}, atualizar() {} });

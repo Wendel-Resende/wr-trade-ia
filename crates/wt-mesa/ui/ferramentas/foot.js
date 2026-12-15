@@ -129,3 +129,6 @@ function renderFoot(e) {
     }
   }
 }
+
+// parte 1: registrada no próprio arquivo (corpo ainda na seção da página)
+registrarFerramenta({ id: "foot", nome: "Footprint", arquivo: "ferramentas/foot.js", legada: "sec-foot", opcoes() {}, montar() {}, atualizar() {} });

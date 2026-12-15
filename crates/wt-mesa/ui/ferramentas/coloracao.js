@@ -89,3 +89,6 @@ $("cl-regras").addEventListener("click", (ev) => {
 });
 desenharColoracao();
 
+
+// parte 1: registrada no próprio arquivo (corpo ainda na seção da página)
+registrarFerramenta({ id: "coloracao", nome: "Regras de coloração", arquivo: "ferramentas/coloracao.js", legada: "sec-coloracao", semAtivo: true, montar() {}, atualizar() {} });

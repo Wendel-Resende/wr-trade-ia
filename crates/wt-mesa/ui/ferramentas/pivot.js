@@ -65,3 +65,6 @@ function pivotSvg(X0, X1, Y, lo, hi) {
   return s;
 }
 
+
+// parte 1: registrada no próprio arquivo (corpo ainda na seção da página)
+registrarFerramenta({ id: "pivot", nome: "Calculadora Pivot", arquivo: "ferramentas/pivot.js", legada: "sec-pivot", semAtivo: true, montar() {}, atualizar() {} });

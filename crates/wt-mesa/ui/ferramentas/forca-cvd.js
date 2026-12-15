@@ -169,3 +169,7 @@ function renderForca(m, tr) {
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='Força de Agressão'>${s}</svg>`;
 }
 
+
+// parte 1: registrada no próprio arquivo (corpo ainda na seção da página)
+registrarFerramenta({ id: "forca", nome: "Força de Agressão", arquivo: "ferramentas/forca-cvd.js", legada: "sec-forca", opcoes() {}, montar() {}, atualizar() {} });
+registrarFerramenta({ id: "cvd", nome: "Saldo acumulado", arquivo: "ferramentas/forca-cvd.js", legada: "sec-cvd", opcoes() {}, montar() {}, atualizar() {} });

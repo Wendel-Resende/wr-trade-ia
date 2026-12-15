@@ -45,3 +45,6 @@ function renderSim(o) {
     + `<td class='txt'>${f.agrediu ? "agrediu" : "passiva"}</td></tr>`).join("")
     || "<tr><td colspan='6' class='txt nd'>nenhuma execução</td></tr>";
 }
+
+// parte 1: registrada no próprio arquivo (corpo ainda na seção da página)
+registrarFerramenta({ id: "sim", nome: "Ordens simuladas", arquivo: "ferramentas/sim.js", legada: "sec-sim", montar() {}, atualizar() {} });

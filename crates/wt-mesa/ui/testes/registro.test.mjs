@@ -36,3 +36,21 @@ test("todo id do CATALOGO tem ferramenta registrada", () => {
   const faltam = avaliar(c, "Object.keys(CATALOGO).filter(p => !WT_FERRAMENTAS[p])");
   assert.deepEqual([...faltam], []);
 });
+
+test("registrarFerramenta substitui o adaptador, mas não outra ferramenta real", () => {
+  const c = novo();
+  avaliar(c, `registrarFerramenta(ferramentaLegada("dom", "sec-dom", "Super DOM"))`);
+  avaliar(c, `registrarFerramenta({ id: "dom", nome: "Super DOM", arquivo: "ferramentas/dom.js", montar() {}, atualizar() {} })`);
+  assert.equal(avaliar(c, "WT_FERRAMENTAS.dom.arquivo"), "ferramentas/dom.js");
+  assert.throws(() => avaliar(c, `registrarFerramenta({ id: "dom", nome: "X", montar() {}, atualizar() {} })`), /repetid/);
+});
+
+// range, volliq, perfil, velas e bt dividem o motor de gráficos e o backtest
+// (legado/10-graficos.js, legado/18-visoes-exportar-bt.js); saem do adaptador
+// quando esse motor for dividido (partes 2 e 3)
+const NO_ADAPTADOR = ["range", "volliq", "perfil", "velas", "bt"];
+test("as demais ferramentas se registram nos próprios arquivos", () => {
+  const c = carregar(ORDEM_SCRIPTS);
+  const fora = avaliar(c, `Object.keys(CATALOGO).filter(p => !(WT_FERRAMENTAS[p].arquivo || "").startsWith("ferramentas/"))`);
+  assert.deepEqual([...fora].sort(), [...NO_ADAPTADOR].sort());
+});

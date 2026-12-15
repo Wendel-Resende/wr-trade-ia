@@ -141,3 +141,6 @@ async function carregarPasta(p) {
   }
 }
 $("btn-carregar").onclick = () => carregarPasta($("inp-pasta").value);
+
+// parte 1: registrada no próprio arquivo (corpo ainda na seção da página)
+registrarFerramenta({ id: "repouso", nome: "Repouso no livro", arquivo: "ferramentas/repouso.js", legada: "sec-repouso", opcoes() {}, montar() {}, atualizar() {} });
