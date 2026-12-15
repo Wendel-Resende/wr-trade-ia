@@ -617,3 +617,12 @@
   body.tema-wr #fita .cV { color: var(--venda); }
   body.tema-wr #fita .cU { color: #8a929c; }
   .jan-visoes { overflow: hidden; } .jan-visoes .jan-visao { white-space: nowrap; padding: 0 8px; flex: none; }
+
+  /* ---- parte 1: Monitor de cotações no tema WR; listas no rodapé como as visões */
+  body.tema-wr #mc-tab th { background: var(--panel2); color: var(--dim); font: 10px var(--fonte); padding: 2px 6px; }
+  body.tema-wr #mc-tab td { font-size: 11px; line-height: 14px; padding: 0 6px; border-bottom: 1px solid #14181d; }
+  body.tema-wr #mc-tab tr.mc-sessao td { background: var(--panel2); }
+  body.tema-wr #mc-tab tr:hover td { background: #1a2029; }
+  body.tema-wr #sec-cotacoes .mc-abas { height: 24px; align-items: stretch; flex-wrap: nowrap; overflow: hidden; }
+  body.tema-wr #sec-cotacoes .mc-aba { border: 0; border-radius: 0; background: transparent; font-size: 11px; padding: 0 10px; white-space: nowrap; }
+  body.tema-wr #sec-cotacoes .mc-aba.ativa { background: var(--panel2); color: var(--txt); font-weight: 400; box-shadow: inset 0 2px 0 var(--ultimo); }

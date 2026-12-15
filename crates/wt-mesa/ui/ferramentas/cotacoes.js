@@ -14,7 +14,8 @@ function monitorPadrao() {
   return {
     abas: [{ nome: "Binance", simbolos: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"] }],
     ativa: 0,
-    colunas: MC_COLS.map(c => c[0]).filter(c => c !== "financeiro"),
+    // parte 1: poucas colunas por padrão; as outras ligam em "colunas" na ⚙
+    colunas: ["ativo", "ultimo", "variacao", "abertura"],
     ordem: { col: null, desc: false },
     intervalo_s: 5,
     binance_on: true,
@@ -156,3 +157,6 @@ function tickMonitor() {
 }
 setInterval(tickMonitor, 1000);
 
+
+registrarFerramenta({ id: "cotacoes", nome: "Monitor de cotações", arquivo: "ferramentas/cotacoes.js", legada: "sec-cotacoes",
+  semAtivo: true, montar() {}, atualizar() {}, opcoes() {} });
