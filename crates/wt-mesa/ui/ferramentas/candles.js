@@ -31,6 +31,17 @@ async function aplicarGrafico(g) {
   if (typeof document !== "undefined") desenharSeletoresGrafico();
   if (typeof e_ultimo !== "undefined" && e_ultimo && typeof renderGraficos === "function") renderGraficos(e_ultimo);
 }
+// tamanho do corpo do tijolo em preço (micros): (N − 1) passos do ativo
+const corpoRenko = (n) => (Math.max(2, n) - 1) * ATIVO.tick_micros;
+// N pequeno demais para o ativo: o preço anda mais de um tijolo entre negócios
+function avisoSaltos(tijolos) {
+  const t = (tijolos || []).filter(x => !x.parcial);
+  if (!t.length) return "";
+  return t.filter(x => x.salto).length / t.length > 0.5
+    ? "N pequeno para este ativo: a maioria dos tijolos é de salto (o preço anda mais de um tijolo entre um negócio e outro); aumente o N" : "";
+}
+// hora no eixo: com segundos quando as barras visíveis cabem em poucos minutos
+const rotuloHora = (ms, span) => fmtH(ms).slice(0, span < 600000 ? 8 : 5);
 const rotuloPeriodo = (per) => GRAF.periodo.tipo === "renko" ? `${GRAF.periodo.n}R`
   : GRAF.periodo.tipo === "range" ? `Range ${GRAF.periodo.passos}` : fmtPer(per);
 // barras da periodicidade em uso, num formato só (para o desenho e os
@@ -60,7 +71,9 @@ function barrasDoTipo(e) {
 // uma barra no estilo escolhido (candle ou barras; a linha é desenhada à parte)
 function barraSvg(estilo, x, cw, b, Y, cor) {
   const yo = Y(b.o), yc = Y(b.c), yh = Y(b.h), yl = Y(b.l);
-  const traco = b.salto ? " stroke-dasharray='3 2'" : b.parcial ? " stroke-dasharray='2 2'" : "";
+  // tijolo de salto é cheio como os outros (no Tryd não há gap entre tijolos);
+  // o detalhe ao passar o mouse diz que ali não houve negócio
+  const traco = b.parcial ? " stroke-dasharray='2 2'" : "";
   if (estilo === "barras") {
     const w = Math.max(2, cw / 2);
     return `<g stroke='${cor}' stroke-width='1.2'${traco}><line x1='${x.toFixed(1)}' y1='${yh.toFixed(1)}' x2='${x.toFixed(1)}' y2='${yl.toFixed(1)}'/>` +
@@ -70,7 +83,7 @@ function barraSvg(estilo, x, cw, b, Y, cor) {
   const top = Math.min(yo, yc), hgt = Math.max(1, Math.abs(yo - yc));
   return `<line x1='${x.toFixed(1)}' y1='${yh.toFixed(1)}' x2='${x.toFixed(1)}' y2='${yl.toFixed(1)}' stroke='${cor}'/>` +
     `<rect x='${(x - cw / 2).toFixed(1)}' y='${top.toFixed(1)}' width='${cw.toFixed(1)}' height='${hgt.toFixed(1)}' ` +
-    (b.salto ? `fill='none' stroke='${cor}'${traco}` : `fill='${cor}'` + (b.parcial ? ` stroke='#d29922'${traco}` : "")) + `/>`;
+    `fill='${cor}'` + (b.parcial ? ` stroke='#d29922'${traco}` : "") + `/>`;
 }
 // navegação do eixo por ordem (Renko e Range): quantas barras e quantas do fim
 const ORD = { visiveis: 120, desloc: 0, passoX: 8 };
@@ -104,6 +117,8 @@ function renderOrdinal(e) {
   }
   // horas de cada barra no eixo e linha com a data quando o dia muda
   const cada = Math.max(1, Math.ceil(70 / passoX));
+  const span = seg[seg.length - 1].ini_ms - seg[0].ini_ms;
+  let rot_ant = "";
   for (let i = ini; i < fim; i++) {
     const b = barras[i], x = X(i);
     if (i > 0 && diaDe(b.ini_ms) !== diaDe(barras[i - 1].ini_ms)) {
@@ -111,7 +126,11 @@ function renderOrdinal(e) {
       s += `<line x1='${(x - passoX / 2).toFixed(1)}' y1='${PT}' x2='${(x - passoX / 2).toFixed(1)}' y2='${H - PB}' stroke='${COR.eixo}' stroke-opacity='0.5'/>` +
         `<text x='${(x - passoX / 2).toFixed(1)}' y='${H - 4}' fill='${COR.eixo}' font-size='10' text-anchor='middle'>${d.getUTCDate()}/${MESES[d.getUTCMonth()]}</text>`;
     }
-    if ((i - ini) % cada === 0) s += `<text x='${x.toFixed(1)}' y='${H - PB + 13}' fill='${COR.eixo}' font-size='11' text-anchor='middle'>${fmtH(b.ini_ms).slice(0, 5)}</text>`;
+    const rot = rotuloHora(b.ini_ms, span);
+    if ((i - ini) % cada === 0 && rot !== rot_ant) {
+      s += `<text x='${x.toFixed(1)}' y='${H - PB + 13}' fill='${COR.eixo}' font-size='11' text-anchor='middle'>${rot}</text>`;
+      rot_ant = rot;
+    }
   }
   const cw = Math.max(1, passoX * 0.7);
   let plot = `<clipPath id='clip-c'><rect x='${PL}' y='${PT - 6}' width='${W - PL - PR}' height='${H - PT - PB + 6}'/></clipPath><g clip-path='url(#clip-c)'>`;
@@ -129,7 +148,10 @@ function renderOrdinal(e) {
     `fill='${COR.agua}' fill-opacity='0.13' pointer-events='none'>${esc(ATIVO.simbolo)} ${esc(rotuloPeriodo())}</text>` + s;
   s += plot + `</g>`;
   const ult = seg[seg.length - 1];
-  s += `<text x='${PL + 4}' y='${PT - 3}' fill='${COR.eixo}' font-size='11'><tspan class='ohlc'>${esc(ATIVO.simbolo)} ${esc(rotuloPeriodo())} ` +
+  const tam = GRAF.periodo.tipo === "renko" ? ` = ${px(corpoRenko(GRAF.periodo.n))} ${ATIVO.cotacao}` : "";
+  const aviso = GRAF.periodo.tipo === "renko" ? avisoSaltos(barras) : "";
+  if (aviso) s += `<text x='${PL + 4}' y='${PT + 12}' fill='#f0a030' font-size='11'>${esc(aviso)}</text>`;
+  s += `<text x='${PL + 4}' y='${PT - 3}' fill='${COR.eixo}' font-size='11'><tspan class='ohlc'>${esc(ATIVO.simbolo)} ${esc(rotuloPeriodo())}${esc(tam)} ` +
     `(Abr ${px(ult.o)} Máx ${px(ult.h)} Mín ${px(ult.l)} Fch ${px(ult.c)})</tspan>` +
     (typeof indLegendaValores === "function" ? indLegendaValores(barras, fim - 1) : indLegenda()) + `</text>`;
   const ub = barras[barras.length - 1], yu = Y(ub.c);
@@ -148,6 +170,8 @@ function desenharSeletoresGrafico() {
   se.value = GRAF.estilo;
   const p = GRAF.periodo;
   if (p.tipo === "renko") { sr.value = RENKO_ATALHOS.includes(p.n) ? `r${p.n}` : "r-outro"; inp.hidden = RENKO_ATALHOS.includes(p.n); inp.value = p.n; inp.min = 2; }
+  const tam = document.getElementById("per-tam");
+  if (tam) tam.textContent = p.tipo === "renko" ? `= ${px(corpoRenko(p.n))} ${ATIVO.cotacao}` : "";
   else if (p.tipo === "range") { sr.value = "g"; inp.hidden = false; inp.value = p.passos; inp.min = 1; }
   else { sr.value = ""; inp.hidden = true; }
   const sec = document.getElementById("sec-candles");

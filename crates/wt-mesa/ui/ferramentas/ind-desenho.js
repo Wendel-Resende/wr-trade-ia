@@ -3,6 +3,17 @@
 // de Agressão, TR - Saldo Acumulado de Agressão), no mesmo eixo X do gráfico
 // — de tempo ou por ordem (Renko e Range). Cálculos em nucleo/indicadores.js.
 const ind_vis = (x) => x && !x.oculto && IND_CATALOGO[x.tipo];
+// cada indicador é calculado uma vez por lista de barras (o redesenho usa a
+// mesma lista na escala, nas linhas, no cabeçalho e nas etiquetas)
+const IND_MEMO = new WeakMap();
+function memoInd(barras, chave, fn) {
+  let m = IND_MEMO.get(barras);
+  if (!m) { m = new Map(); IND_MEMO.set(barras, m); }
+  if (!m.has(chave)) m.set(chave, fn());
+  return m.get(chave);
+}
+const keltnerM = (barras, x) => memoInd(barras, "k" + JSON.stringify(x), () => keltner(barras, x));
+const hiloM = (barras, x) => memoInd(barras, "h" + x.n, () => hilo(barras, x));
 function serieSvg(vals, posX, Y, i0, i1, cor, tracejado, largura) {
   let out = "", pts = "";
   const fecha = () => { if (pts) out += `<polyline points='${pts}' fill='none' stroke='${cor}' stroke-width='${largura || 1.3}'${tracejado ? " stroke-dasharray='4 3'" : ""}/>`; pts = ""; };
@@ -38,11 +49,11 @@ function desenharIndPreco(x, barras, posX, Y, i0, i1, extra) {
       return serieSvg(b.sup, posX, Y, i0, i1, x.cor, true) + serieSvg(b.inf, posX, Y, i0, i1, x.cor, true) + serieSvg(b.meio, posX, Y, i0, i1, x.cor);
     }
     case "keltner": {
-      const k = keltner(barras, x);
+      const k = keltnerM(barras, x);
       return serieSvg(k.sup, posX, Y, i0, i1, x.cor, false, 1.4) + serieSvg(k.inf, posX, Y, i0, i1, x.cor, false, 1.4) +
         (x.meio ? serieSvg(k.meio, posX, Y, i0, i1, x.cor, true) : "");
     }
-    case "hilo": return hiloSvg(hilo(barras, x), posX, Y, i0, i1, meia);
+    case "hilo": return hiloSvg(hiloM(barras, x), posX, Y, i0, i1, meia);
     case "vwap": {
       const t = extra && extra.tempo;
       if (t) {
@@ -66,14 +77,14 @@ function desenharIndPreco(x, barras, posX, Y, i0, i1, extra) {
 function valoresInd(x, barras, iu) {
   if (!ind_vis(x) || IND_CATALOGO[x.tipo].lugar !== "preco" || iu < 0) return [];
   const cs = barras.map(b => b.c);
-  if (x.tipo === "keltner") { const k = keltner(barras, x); return [k.sup[iu], k.inf[iu]].concat(x.meio ? [k.meio[iu]] : []); }
-  if (x.tipo === "hilo") return [hilo(barras, x).valor[iu]];
+  if (x.tipo === "keltner") { const k = keltnerM(barras, x); return [k.sup[iu], k.inf[iu]].concat(x.meio ? [k.meio[iu]] : []); }
+  if (x.tipo === "hilo") return [hiloM(barras, x).valor[iu]];
   if (x.tipo === "mme" || x.tipo === "mma") return [indMedia(cs, x.n, x.tipo)[iu]];
   if (x.tipo === "boll") { const b = indBollinger(cs, x.n, x.k); return [b.sup[iu], b.inf[iu]]; }
   if (x.tipo === "vwap" && barras[iu] && barras[iu].vwap_micros != null) return [barras[iu].vwap_micros];
   return [];
 }
-const corInd = (x, barras, iu) => x.tipo === "hilo" ? (hilo(barras, x).alta[iu] ? COR.compra : COR.venda) : x.cor;
+const corInd = (x, barras, iu) => x.tipo === "hilo" ? (hiloM(barras, x).alta[iu] ? COR.compra : COR.venda) : x.cor;
 function indLegendaValores(barras, iu) {
   const partes = ind.filter(x => ind_vis(x) && IND_CATALOGO[x.tipo].lugar === "preco").map(x => {
     const v = valoresInd(x, barras, iu).filter(y => y !== null && isFinite(y));
@@ -100,8 +111,8 @@ function indicadoresFaixa(barras, i0, i1) {
   let lo = Infinity, hi = -Infinity;
   for (const x of ind) {
     if (!ind_vis(x) || !["keltner", "hilo", "boll"].includes(x.tipo)) continue;
-    const linhas = x.tipo === "keltner" ? (({ sup, inf }) => [sup, inf])(keltner(barras, x))
-      : x.tipo === "hilo" ? [hilo(barras, x).valor] : (({ sup, inf }) => [sup, inf])(indBollinger(barras.map(b => b.c), x.n, x.k));
+    const linhas = x.tipo === "keltner" ? (({ sup, inf }) => [sup, inf])(keltnerM(barras, x))
+      : x.tipo === "hilo" ? [hiloM(barras, x).valor] : (({ sup, inf }) => [sup, inf])(indBollinger(barras.map(b => b.c), x.n, x.k));
     for (const l of linhas) for (let i = Math.max(0, i0); i < i1; i++) if (l[i] !== null && isFinite(l[i])) { lo = Math.min(lo, l[i]); hi = Math.max(hi, l[i]); }
   }
   return isFinite(lo) ? { lo, hi } : null;

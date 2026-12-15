@@ -675,3 +675,4 @@
   #sec-candles .chart-painel svg { display: block; width: 100%; }
   #sec-candles .painel-tit { font-size: 11px; color: var(--dim); padding: 1px 4px; }
   #sec-candles .painel-tit b { color: var(--txt); font-weight: 600; }
+  #sec-candles .per-tam { color: var(--dim); font-size: 11px; white-space: nowrap; }
