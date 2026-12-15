@@ -99,19 +99,31 @@ dependem dos dados da B3 (PTAX, Pontos de Decisão), já na mesma janela.
 
 ### Renko (motor)
 
-- **Configuração:** tamanho do tijolo em passos de preço do ativo (`passos`,
-  como no range; a tela mostra em preço, ex.: 10,00 USDT), **reversão** em
-  tijolos (1 a 5; padrão **2**, o Renko clássico) e **pavio** ligado ou não
-  (só desenho; o motor sempre informa máxima e mínima de cada tijolo).
-- **Regra (Renko clássico):** o primeiro negócio da sessão define a base (o
-  preço arredondado para baixo ao múltiplo do tamanho `s`); o primeiro tijolo
-  sai para o lado em que o preço andar `s` primeiro. Depois de um tijolo de
-  alta com fundo `F` e topo `T = F + s`: outro de alta fecha quando o preço
-  chega a `T + s`; a reversão de `r` tijolos acontece quando o preço chega a
-  `T − r·s`, e então nascem os tijolos de baixa **a partir de `F`**: o
-  primeiro de `F` a `F − s` e, se o preço já tiver ido além, os seguintes
-  (com `r = 2`, chegar a `T − 2s = F − s` fecha exatamente 1 tijolo de
-  baixa). Simétrico para a baixa. O tijolo em formação é marcado como parcial.
+- **Periodicidade "NR", como no Tryd/Profit (decidido pelo usuário: "posso
+  escolher 2 renko, 6 renko, 12 renko… deve funcionar como no Tryd Pro").**
+  Regra documentada pela Nelogica (dona do Tryd) em "Gráfico Renko"
+  (ajuda.nelogica.com.br/hc/pt-br/articles/360050333071):
+  - `N` = número antes do R, inteiro ≥ 2 (pedir 1R vira 2R); `t` = passo de
+    preço do ativo.
+  - **Corpo** de cada tijolo = `(N − 1)·t` (5R no mini índice, `t` = 5 pontos:
+    20 pontos). Todos os tijolos têm o mesmo tamanho nos dois sentidos.
+  - **Mesmo sentido:** o próximo tijolo se forma quando o preço anda `N·t` a
+    partir do fechamento do anterior; ele abre `t` além desse fechamento e
+    fecha `N·t` além dele.
+  - **Reversão:** quando o preço anda `(2N − 1)·t` contra o sentido, a partir
+    do fechamento do tijolo anterior (5R: 9 passos). O tijolo de reversão
+    abre `t` além da abertura do anterior, no sentido novo, e fecha
+    `(2N − 1)·t` além do fechamento anterior.
+  - **Sem sombra** (o Renko não tem pavio); máxima e mínima de cada tijolo
+    ficam só no detalhe ao passar o mouse e servem ao ATR do Keltner.
+  - **Primeiro tijolo:** o primeiro negócio da sessão é a referência de
+    "fechamento anterior"; o primeiro tijolo sai para o lado em que o preço
+    andar `N·t` primeiro.
+  - A periodicidade é escolhida no seletor do gráfico com atalhos (2R, 3R,
+    4R, 5R, 6R, 10R, 12R, 15R, 20R) e um campo para qualquer `N` ≥ 2. Para o
+    BTC (`t` = 0,01 USDT) a tela mostra também o tamanho em preço.
+  - A Nelogica documenta a regra para o Profit; o Tryd é da mesma empresa.
+    Conferir com o Tryd do usuário quando houver dado da B3 no mesmo período.
 - **Volume:** todo negócio entra no tijolo em formação. Quando um negócio
   fecha tijolos, o tijolo em formação (com o volume que juntou **e** esse
   negócio) é o primeiro que fecha; se o mesmo negócio fechar mais tijolos, os
@@ -121,9 +133,8 @@ dependem dos dados da B3 (PTAX, Pontos de Decisão), já na mesma janela.
   acumulado da sessão no fim do tijolo) e `vwap_micros` (VWAP da sessão no
   fim do tijolo), para o Saldo Acumulado e a VWAP ficarem exatos no Renko
   mesmo quando a tela recebe só os tijolos mais recentes.
-- **Uma configuração por vez no motor:** o motor monta um Renko com a
-  configuração do desktop aberto, e só quando o gráfico está em Renko
-  (`passos = 0` desliga). Ao abrir um desktop ou mudar a configuração, a mesa
+- **Uma configuração por vez no motor:** o motor monta um Renko com o `N` do
+  desktop aberto, e só quando o gráfico está em Renko (`N = 0` desliga). Ao abrir um desktop ou mudar a configuração, a mesa
   chama `mesa_set_renko`, e o Renko é refeito desde o início da sessão. O
   tipo Range do gráfico e a ferramenta "Candles de range" usam o mesmo
   `passos` do motor (uma configuração de range por vez, como hoje), agora
@@ -147,8 +158,8 @@ dependem dos dados da B3 (PTAX, Pontos de Decisão), já na mesma janela.
 - **Linha:** fechamento de cada vela.
 - **Renko:** tijolos do motor, eixo X pela ordem dos tijolos (como o range),
   hora de início e fim no detalhe ao passar o mouse; tijolo de alta na cor de
-  compra e de baixa na cor de venda (as cores escolhidas em Aparência); pavio
-  opcional; tijolos de salto com contorno tracejado.
+  compra e de baixa na cor de venda (as cores escolhidas em Aparência), sem
+  sombra; tijolos de salto com contorno tracejado.
 - **Range:** o gráfico de range que já existe passa a ser um tipo do mesmo
   gráfico (a ferramenta separada "Candles de range" continua, para quem a usa
   em outro desktop).
@@ -203,7 +214,7 @@ dependem dos dados da B3 (PTAX, Pontos de Decisão), já na mesma janela.
 
 ### Guardado no desktop
 
-`ajustes` ganha `grafico: { tipo, renko: { passos, reversao, pavio }, range:
+`ajustes` ganha `grafico: { tipo, renko: { n }, range:
 { passos } }`; `ind` passa a guardar todos os indicadores (inclusive os de
 painel) com parâmetros e cor. Desktops guardados antes desta parte abrem em
 **Candle**, com os indicadores que já tinham; quem tinha "saldo acumulado
@@ -212,7 +223,7 @@ embaixo" ligado passa a ter o indicador TR - Saldo Acumulado de Agressão.
 ### Verificação
 
 - `cargo test`: regras do Renko contra cálculo independente em casos
-  conhecidos — alta, baixa, reversão de 1 e 2 tijolos, salto com tijolos sem
+  conhecidos — 5R no mini índice (corpo de 20 pontos, novo tijolo a 25, reversão a 45), 1R virando 2R, salto com tijolos sem
   volume, agressor oficial nas duas direções, desconhecido fora do saldo,
   reenvio fora, troca de configuração refazendo do início, mesmo resultado em
   duas execuções.
@@ -234,8 +245,9 @@ embaixo" ligado passa a ter o indicador TR - Saldo Acumulado de Agressão.
 
 ## Escolhas feitas por Claude (para o usuário conferir)
 
-- **Reversão padrão de 2 tijolos e tamanho em passos de preço**, configuráveis;
-  pavio desligado por padrão.
+- **Renko na regra "NR" da Nelogica** (corpo `N − 1` passos, novo tijolo a
+  `N` passos, reversão a `2N − 1`), sem opção de reversão nem de pavio, para
+  ficar igual ao Tryd.
 - **Tijolos de salto** existem (o preço passou por lá) mas saem **sem
   volume** e tracejados.
 - **Keltner padrão:** média exponencial de 20, ATR de 10 (Wilder),
