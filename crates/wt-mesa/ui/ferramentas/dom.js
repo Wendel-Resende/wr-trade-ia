@@ -1,9 +1,17 @@
+// Super DOM com a boleta embaixo (parte 1). Visual B aprovado: fundo
+// neutro, preço em azul ou vermelho só no texto (cores escolhidas em
+// Aparência), barra proporcional à quantidade, último preço em destaque.
+// As opções (agrupar, centralizar, destaque, colunas) ficam na ⚙.
 // ---- r25: Super DOM com fluxo (bloco "dom" do estado; só leitura) ----
+// parte 1: largura da barra = fração do maior nível visível (0 a 100)
+function larguraBarra(q, max) {
+  if (typeof q !== "number" || !(q > 0) || !(max > 0)) return 0;
+  return Math.min(100, q / max * 100);
+}
 function domBar(cls, val, max, txt, preco) {
   const dp = preco !== undefined ? ` data-p='${preco}'` : "";
   if (val === null || val === undefined) return `<td class='bar ${cls} nd'${dp}>·</td>`;
-  const pct = max > 0 ? Math.min(100, val / max * 100) : 0;
-  return `<td class='bar ${cls}'${dp}><span class='b' style='width:${pct.toFixed(0)}%'></span><span class='v'>${val ? txt : ""}</span></td>`;
+  return `<td class='bar ${cls}'${dp}><span class='b' style='width:${larguraBarra(val, max).toFixed(0)}%'></span><span class='v'>${val ? txt : ""}</span></td>`;
 }
 function domDelta(d) {
   if (d === null || d === undefined) return "<td class='nd'>·</td>";
@@ -164,3 +172,83 @@ function renderDom(d) {
   if (String($("sel-dom-passo").value) !== String(d.passo_ticks)) $("sel-dom-passo").value = String(d.passo_ticks);
 }
 
+
+// r65: boleta compacta embaixo do Super DOM; usa o mesmo simulador e a mesma
+// aprovação da boleta completa. Nada sai da mesa.
+$("dom-bol-qtd").oninput = () => { $("inp-sim-qtd").value = $("dom-bol-qtd").value; };
+$("inp-sim-qtd").addEventListener("input", () => { $("dom-bol-qtd").value = $("inp-sim-qtd").value; });
+function domBolPreco() {
+  const t = String($("dom-bol-preco").value || "").trim();
+  if (!t) return null;
+  const v = Number(t.replace(",", "."));
+  return Number.isFinite(v) && v > 0 ? Math.round(v * 1e6) : NaN;
+}
+function domBolEnviar(lado) {
+  $("inp-sim-qtd").value = $("dom-bol-qtd").value;
+  const p = domBolPreco();
+  if (Number.isNaN(p)) { $("sim-erro").textContent = "preço inválido"; return null; }
+  return p == null ? simPropor(lado, "mercado") : simPropor(lado, "limite", p);
+}
+$("dom-bol-compra").onclick = () => domBolEnviar("compra");
+$("dom-bol-venda").onclick = () => domBolEnviar("venda");
+$("dom-bol-cmerc").onclick = () => { $("inp-sim-qtd").value = $("dom-bol-qtd").value; return simPropor("compra", "mercado"); };
+$("dom-bol-vmerc").onclick = () => { $("inp-sim-qtd").value = $("dom-bol-qtd").value; return simPropor("venda", "mercado"); };
+$("dom-bol-centro").onclick = () => $("btn-dom-centralizar").click();
+$("dom-bol-zerar").onclick = () => simChamar("mesa_ordem_zerar");
+$("dom-bol-cancelar").onclick = () => simChamar("mesa_ordem_cancelar", { ordem: null });
+$("dom-bol-inverter").onclick = () => {
+  const pos = sim_ultimo ? sim_ultimo.posicao_sats || 0 : 0;
+  if (!pos) { $("sim-erro").textContent = "sem posição para inverter"; return null; }
+  return simChamar("mesa_ordem_propor", { pedido: { lado: pos > 0 ? "venda" : "compra", qtd_sats: Math.abs(pos) * 2, tipo: "mercado", preco_micros: null } });
+};
+$("dom-corpo").addEventListener("dblclick", (ev) => {
+  const td = ev.target.closest ? ev.target.closest("td[data-p]") : null;
+  if (td) $("dom-bol-preco").value = px(Number(td.dataset.p));
+});
+// r60: opções do Super DOM (ligadas depois que a página inteira carregou)
+document.addEventListener("DOMContentLoaded", () => {
+  domOpParaTela(); domCabecalho(); desenharDomColunas(); aplicarCentroDom();
+  for (const id of ["sel-dom-centro", "inp-dom-seg"]) $(id).onchange = () => {
+    domOpDaTela(); domOpParaTela(); guardarDomOp(); aplicarCentroDom(); publicarTela();
+  };
+  for (const id of ["sel-dom-regra", "inp-dom-lote", "inp-dom-cor", "chk-dom-dest-exec"]) {
+    $(id).onchange = () => { domOpDaTela(); guardarDomOp(); if (e_ultimo) renderDom(e_ultimo.dom); publicarTela(); };
+    if ($(id).tagName === "INPUT" && $(id).type !== "checkbox") $(id).oninput = $(id).onchange;
+  }
+  $("btn-dom-centralizar").onclick = () => aplicarCentroDom("centralizar");
+  $("dom-colunas").onchange = (ev) => {
+    const k = ev.target && ev.target.dataset ? ev.target.dataset.col : null;
+    if (!k) return;
+    DOM_OP.colunas[k] = ev.target.checked;
+    guardarDomOp(); domCabecalho(); if (e_ultimo) renderDom(e_ultimo.dom); publicarTela();
+  };
+  $("dom-wrap").addEventListener("wheel", (ev) => {
+    if (DOM_OP.centro === "sempre" || !ev.deltaY) return;
+    ev.preventDefault();
+    aplicarCentroDom("rolar", ev.deltaY < 0 ? 1 : -1);
+  }, { passive: false });
+});
+// Atalhos de teclado do simulador: só propõem (a aprovação continua no
+// clique), só com o DOM na tela, ligados pela caixa e fora de campos de texto.
+function atalhoSim(ev, ligado, domVisivel) {
+  if (!ligado || !domVisivel || ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat) return null;
+  const alvo = ev.target && ev.target.tagName;
+  if (alvo === "INPUT" || alvo === "SELECT" || alvo === "TEXTAREA") return null;
+  const k = (ev.key || "").toLowerCase();
+  return k === "c" ? "compra" : k === "v" ? "venda" : k === "z" ? "zerar" : k === "escape" ? "cancelar" : null;
+}
+document.addEventListener("keydown", (ev) => {
+  const chk = document.getElementById("chk-sim-atalhos");
+  const acao = atalhoSim(ev, chk && chk.checked, vendoDom() || visivel("sim"));
+  if (!acao) return;
+  ev.preventDefault();
+  if (acao === "compra" || acao === "venda") simPropor(acao, "mercado");
+  else if (acao === "zerar") simChamar("mesa_ordem_zerar");
+  else simChamar("mesa_ordem_cancelar", { ordem: null });
+});
+
+
+// registro: o corpo ainda é a seção #sec-dom da página; o desenho vem do
+// laço de atualização (renderDom e renderSim)
+registrarFerramenta({ id: "dom", nome: "Super DOM", arquivo: "ferramentas/dom.js", legada: "sec-dom",
+  montar() {}, atualizar() {}, opcoes() {} });

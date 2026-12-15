@@ -61,7 +61,8 @@
   table.dom { border-collapse: collapse; width: 100%; font-size: 12px; }
   table.dom th, table.dom td { padding: 2px 8px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
   table.dom td.preco { text-align: center; font-weight: 600; background: var(--panel2); }
-  table.dom td.bar { position: relative; }
+  /* table-cell: a regra genérica .bar (barras do livro) não pode valer aqui */
+  table.dom td.bar { position: relative; display: table-cell; height: auto; background: none; }
   table.dom td.bar span.b { position: absolute; top: 2px; bottom: 2px; opacity: .35; }
   table.dom td.bar span.v { position: relative; }
   table.dom td.bid span.b { right: 0; background: var(--buy); }
@@ -553,3 +554,40 @@
   .vp-q { width: 56px; text-align: right; color: #9a9a9a; flex: none; }
   .vp-lin.ult .vp-p { background: var(--ultimo); color: #000; }
   .vp-lin.vwap .vp-q { color: #f0d020; }
+
+  /* ---- parte 1: Super DOM no tema WR (visual B aprovado): fundo neutro,
+     preço colorido só no texto, barras proporcionais na cor escolhida,
+     último preço em destaque; linhas de altura fixa */
+  body.tema-wr table.dom th { background: var(--panel2); color: var(--dim); font: 10px var(--fonte); padding: 2px 4px; }
+  body.tema-wr table.dom tr { height: 16px; }
+  body.tema-wr table.dom td { color: var(--txt); font-size: 11px; line-height: 14px; height: 16px; padding: 0 5px; overflow: hidden;
+                              border-bottom: 1px solid #14181d; background: transparent; }
+  body.tema-wr table.dom td.bid, body.tema-wr table.dom tr.acima td.bid,
+  body.tema-wr table.dom td.ask, body.tema-wr table.dom tr.acima td.ask,
+  body.tema-wr table.dom td.ec, body.tema-wr table.dom td.ev { background: transparent; }
+  body.tema-wr table.dom td.bar span.b { top: 3px; bottom: 3px; opacity: 1; border-radius: 1px; }
+  body.tema-wr table.dom td.bid span.b { background: var(--compra-barra); }
+  body.tema-wr table.dom td.ask span.b { background: var(--venda-barra); }
+  body.tema-wr table.dom td.ec span.b { background: var(--compra-fundo); }
+  body.tema-wr table.dom td.ev span.b { background: var(--venda-fundo); }
+  body.tema-wr table.dom td.preco { background: transparent; color: var(--txt); text-align: center; min-width: 76px; }
+  body.tema-wr table.dom tr.acima td.preco { background: transparent; color: var(--venda); }
+  body.tema-wr table.dom tr.abaixo td.preco { background: transparent; color: var(--compra); }
+  body.tema-wr table.dom tr.ult td.preco { background: var(--ultimo-fundo); color: var(--ultimo); font-weight: 700;
+                                           outline: 1px solid var(--ultimo); outline-offset: -1px; }
+  body.tema-wr table.dom td.dest { background: var(--dom-dest, #e3c341); color: #111; }
+  body.tema-wr table.dom td.nd { color: #59626d; }
+  body.tema-wr .dom-boleta { flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 4px; padding: 5px 6px;
+                             background: var(--panel2); border-top: 1px solid var(--line); }
+  body.tema-wr .dom-boleta .db-botoes { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; }
+  body.tema-wr .dom-boleta .db-botoes button { height: 24px; padding: 0; font-size: 11px; font-weight: 600; color: #fff; border-radius: 2px; }
+  body.tema-wr .dom-boleta .db-c { background: color-mix(in srgb, var(--compra) 80%, #000) !important; border-color: var(--compra) !important; }
+  body.tema-wr .dom-boleta .db-v { background: color-mix(in srgb, var(--venda) 80%, #000) !important; border-color: var(--venda) !important; }
+  body.tema-wr .dom-boleta .db-n { background: #3f474f !important; border-color: #4b535c !important; }
+  body.tema-wr .dom-boleta .db-linha { display: flex; gap: 6px; align-items: center; color: var(--dim); }
+  body.tema-wr .dom-boleta .db-linha label { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
+  body.tema-wr .dom-boleta .db-linha button { white-space: nowrap; height: 20px; padding: 0 6px; }
+  body.tema-wr .dom-boleta .db-linha input { width: 76px; background: var(--bg); border-color: #333a42; }
+  body.tema-wr .dom-boleta .db-sim { margin-left: auto; color: #f0a030; font-size: 11px; }
+  body.tema-wr .dom-boleta .db-pos { border-top: 1px solid var(--line); padding-top: 3px; color: var(--dim); }
+  body.tema-wr .dom-boleta .db-pos b { color: var(--txt); }

@@ -17,9 +17,11 @@ function simQtd() {
 }
 function renderSim(o) {
   const bp = $("dom-bol-pos");
-  if (bp) bp.innerHTML = !o ? "" : `Pos <b>${o.posicao_sats > 0 ? "+" : ""}${agSats(o.posicao_sats)}</b>` +
-    (o.posicao_sats ? ` PM <b>${simUsd(o.preco_medio_micros)}</b> ${simSinal(o.resultado_total_micros)}` : "") +
-    (o.aguardando ? ` <span class='db-aguarda'>${o.aguardando} aguardando aprovação</span>` : "");
+  // parte 1: linha fixa embaixo da boleta: posição · médio · resultado
+  if (bp) bp.innerHTML = !o ? "Posição <b>—</b>" : `Posição <b>${o.posicao_sats > 0 ? "+" : ""}${agSats(o.posicao_sats)}</b>` +
+    ` · Médio <b>${o.posicao_sats ? simUsd(o.preco_medio_micros) : "—"}</b>` +
+    ` · Resultado ${simSinal(o.resultado_total_micros)} ${esc(o.moeda_resultado || ATIVO.cotacao)}` +
+    (o.aguardando ? ` · <span class='db-aguarda'>${o.aguardando} aguardando aprovação</span>` : "");
   if (!o) { $("sim-pos").textContent = "—"; return; }
   $("sim-pos").innerHTML = `<span>posição <b>${o.posicao_sats > 0 ? "+" : ""}${agSats(o.posicao_sats)}</b> ${ATIVO.base}</span>`
     + `<span>preço médio <b>${simUsd(o.preco_medio_micros)}</b></span>`

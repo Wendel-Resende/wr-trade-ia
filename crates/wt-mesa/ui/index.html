@@ -444,24 +444,29 @@
       </select>
       <input id="inp-dom-lote" type="number" min="0" step="any" value="10" /> <span class="u-base">BTC</span>
       <input id="inp-dom-cor" type="color" value="#e3c341" title="cor do destaque" />
-      <label title="destaca também as colunas de agressão (60 s)"><input type="checkbox" id="chk-dom-dest-exec" /> agressão</label>
-      · <button id="btn-dom-colunas" title="escolher as colunas do Super DOM">colunas</button></div>
-    <div id="dom-colunas" class="dom-colunas" hidden></div>
+      <label title="destaca também as colunas de agressão (60 s)"><input type="checkbox" id="chk-dom-dest-exec" /> agressão</label></div>
+    <div id="dom-colunas" class="dom-colunas cfg" title="colunas do Super DOM"></div>
     <div class="dom-wrap" id="dom-wrap"><table class="dom">
       <thead><tr id="dom-cab"></tr></thead>
       <tbody id="dom-corpo"></tbody>
     </table></div>
     <div class="dom-boleta" id="dom-boleta" title="boleta do simulador: toda ordem é só simulada e espera a sua aprovação">
-      <button id="dom-bol-centro" title="leva a escada ao preço atual">Centralizar</button>
-      <span class="db-sim">SIMULADO</span>
-      <label>Qtd <input id="dom-bol-qtd" type="number" min="0.00001" step="0.001" value="0.01" /></label>
-      <label>Preço <input id="dom-bol-preco" type="text" inputmode="decimal" placeholder="mercado" /></label>
-      <button id="dom-bol-compra" class="db-c" title="propõe compra (limite no preço digitado, ou a mercado com o campo vazio); espera aprovação">Compra</button>
-      <button id="dom-bol-venda" class="db-v" title="propõe venda (limite no preço digitado, ou a mercado com o campo vazio); espera aprovação">Venda</button>
-      <button id="dom-bol-zerar" title="propõe zerar a posição a mercado; espera aprovação">Zerar</button>
-      <button id="dom-bol-inverter" title="propõe a ordem a mercado do lado oposto com o dobro da posição; espera aprovação">Inverter</button>
-      <button id="dom-bol-cancelar" title="cancela todas as ordens abertas no simulador">Cancelar</button>
-      <span id="dom-bol-pos" class="db-pos"></span>
+      <div class="db-botoes">
+        <button id="dom-bol-compra" class="db-c" title="propõe compra: limite no preço digitado, ou a mercado com o campo vazio; espera aprovação">Compra</button>
+        <button id="dom-bol-cmerc" class="db-c" title="propõe compra a mercado; espera aprovação">C Merc.</button>
+        <button id="dom-bol-zerar" class="db-n" title="propõe zerar a posição a mercado; espera aprovação">Zerar</button>
+        <button id="dom-bol-inverter" class="db-n" title="propõe a ordem a mercado do lado oposto com o dobro da posição; espera aprovação">Inverter</button>
+        <button id="dom-bol-vmerc" class="db-v" title="propõe venda a mercado; espera aprovação">V Merc.</button>
+        <button id="dom-bol-venda" class="db-v" title="propõe venda: limite no preço digitado, ou a mercado com o campo vazio; espera aprovação">Venda</button>
+      </div>
+      <div class="db-linha">
+        <label>Qtd <input id="dom-bol-qtd" type="number" min="0.00001" step="0.001" value="0.01" /></label>
+        <label>Preço <input id="dom-bol-preco" type="text" inputmode="decimal" placeholder="mercado" title="duplo clique num preço do DOM preenche aqui" /></label>
+        <button id="dom-bol-cancelar" title="cancela todas as ordens abertas no simulador">Cancelar ordens</button>
+        <button id="dom-bol-centro" title="leva a escada ao preço atual">⌖</button>
+        <span class="db-sim" title="nenhuma ordem sai daqui: sem corretora e sem conta">● SIMULADO</span>
+      </div>
+      <div id="dom-bol-pos" class="db-pos"></div>
     </div>
     <div class="ag-nota">Escada do que o livro e a fita já mostraram até o instante exibido. ▲▼ iniciativa, ○ absorvida (◎ com parede no livro), ◆ varredura; verde = compra agressora, vermelho = venda agressora. Absorção é hipótese. Não é previsão nem recomendação.</div>
   </section>
@@ -625,6 +630,7 @@
 </footer>
 <script src="nucleo/cores.js"></script>
 <script src="nucleo/desktops.js"></script>
+<script src="nucleo/catalogo.js"></script>
 <script src="nucleo/registro.js"></script>
 <script src="nucleo/molde.js"></script>
 <script src="legado/00-comum.js"></script>
@@ -633,10 +639,9 @@
 <script src="legado/03-agressao.js"></script>
 <script src="legado/04-fita.js"></script>
 <script src="legado/05-alertas.js"></script>
-<script src="legado/06-dom.js"></script>
 <script src="legado/07-simulador.js"></script>
 <script src="legado/08-agente.js"></script>
-<script src="legado/09-boleta-dom.js"></script>
+<script src="ferramentas/dom.js"></script>
 <script src="legado/10-graficos.js"></script>
 <script src="legado/11-forca-cvd.js"></script>
 <script src="legado/12-coloracao.js"></script>
