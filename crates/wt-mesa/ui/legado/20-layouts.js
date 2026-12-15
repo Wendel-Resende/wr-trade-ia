@@ -213,10 +213,12 @@ function ligarNavegacao(id, W0, PL, PR) {
     const f = ev.deltaY < 0 ? 0.7 : 1.4;
     const e = e_ultimo, L = limitesGraficos(e);
     if (!L) return;
-    const half = (tr[1] - tr[0]) / 2 * f;
-    const span = Math.min(Math.max(half * 2, L.per), L.t1 - L.t0);
-    view = [t - span * frac, t + span * (1 - frac)];
-    clampView(L);
+    if (view == null) zoomNoFim(L, f); // acompanhando o fim: continua acompanhando
+    else {
+      const span = Math.min(Math.max((tr[1] - tr[0]) * f, L.per), spanMaximo(L));
+      view = [t - span * frac, t + span * (1 - frac)];
+      clampView(L);
+    }
     if (vendoGraficos()) renderGraficos(e);
     atualizaZoomChip();
   }, { passive: false });

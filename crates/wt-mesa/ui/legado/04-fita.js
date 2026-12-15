@@ -68,7 +68,7 @@ async function atualizar() {
     // (critério único de interseção); sem recorte, janela padrão
     // (últimas 12 velas, rotulada). Payload só quando a grade é exibida.
     let args = {};
-    if (visivel("foot") && view != null && e_ultimo) {
+    if (visivel("foot") && (view != null || velas_fim !== VELAS_NA_TELA) && e_ultimo) {
       const tr = trechoAtual(e_ultimo);
       // arrasto/zoom produzem ms fracionados; o IPC exige inteiro (i64)
       if (tr) args.recorte = [Math.round(tr[0]), Math.round(tr[1])];

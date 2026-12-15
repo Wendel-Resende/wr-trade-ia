@@ -54,8 +54,8 @@ function ORD_MOUSEMOVE(ev) {
   const r = box.getBoundingClientRect(), el = document.getElementById("tooltip-celula");
   if (!el || !r.width) return;
   const xs = (ev.clientX - r.left) * ESCALA_C.W / r.width;
-  const i = ORD.ini + Math.floor((xs - ESCALA_C.PL) / ORD.passoX), b = ORD.barras[i];
-  if (!b || i >= ORD.fim) { el.style.display = "none"; return; }
+  const i = ORD.ini - ORD.vazio + Math.floor((xs - ESCALA_C.PL) / ORD.passoX), b = ORD.barras[i];
+  if (!b || i < ORD.ini || i >= ORD.fim) { el.style.display = "none"; return; }
   const q = (v) => qtdTxt((Number(v || 0) / 1e8).toFixed(8));
   el.textContent = `${rotuloPeriodo()} ${fmtH(b.ini_ms)}–${fmtH(b.fim_ms)}${b.parcial ? " (em formação)" : ""}${b.salto ? " (salto: sem negócio)" : ""}
 ` +
@@ -113,7 +113,31 @@ function barraSvg(estilo, x, cw, b, Y, cor) {
     `fill='${cor}'` + (b.parcial ? ` stroke='#d29922'${traco}` : "") + `/>`;
 }
 // navegação do eixo por ordem (Renko e Range): quantas barras e quantas do fim
-const ORD = { visiveis: 120, desloc: 0, passoX: 8 };
+const ORD = { visiveis: 120, desloc: 0, passoX: 8, vazio: 0, total: 0 };
+// até onde o afastar vai: todas as barras, ou este mínimo quando há poucas
+const BARRAS_AFASTAR = 300;
+// barras visíveis: `vis` lugares na largura; com menos barras que lugares, as
+// que existem ficam à direita e sobra espaço vazio (nunca são esticadas)
+function janelaOrdem(total, visiveis, desloc) {
+  const vis = Math.max(10, Math.min(visiveis, Math.max(BARRAS_AFASTAR, total)));
+  const d = Math.max(0, Math.min(desloc, total - vis));
+  const fim = total - d, ini = Math.max(0, fim - vis);
+  return { vis, desloc: d, ini, fim, vazio: vis - (fim - ini) };
+}
+function zoomOrdem(f) {
+  ORD.visiveis = Math.max(10, Math.min(Math.max(BARRAS_AFASTAR, ORD.total), Math.round(ORD.visiveis * f)));
+}
+// zoom vertical: multiplica a faixa de preço exibida em torno do meio
+let zoom_preco = 1;
+const zoomPreco = (f) => { zoom_preco = Math.max(0.1, Math.min(20, zoom_preco * f)); };
+function faixaPreco(lo, hi) {
+  const meio = (lo + hi) / 2, half = (hi - lo) / 2 * zoom_preco;
+  return [meio - half, meio + half];
+}
+function sobreEixoPreco(ev, box) {
+  const r = box.getBoundingClientRect();
+  return !!ESCALA_C && r.width > 0 && (ev.clientX - r.left) * ESCALA_C.W / r.width > ESCALA_C.W - ESCALA_C.PR;
+}
 const diaDe = (ms) => new Date(ms).toISOString().slice(0, 10);
 const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 function renderOrdinal(e) {
@@ -123,18 +147,18 @@ function renderOrdinal(e) {
   if (!barras.length) return vazio(box, `${nome}: ainda sem barras (o preço precisa andar o tamanho escolhido)`);
   const [W, H] = dimGrafico(box, 1000, 430);
   const PL = EIXO_E, PR = EIXO_D, PT = 16, PB = 34;
-  const vis = Math.max(10, Math.min(barras.length, ORD.visiveis));
-  ORD.desloc = Math.max(0, Math.min(ORD.desloc, barras.length - vis));
-  const fim = barras.length - ORD.desloc, ini = fim - vis, seg = barras.slice(ini, fim);
+  const { vis, desloc, ini, fim, vazio: livres } = janelaOrdem(barras.length, ORD.visiveis, ORD.desloc);
+  const seg = barras.slice(ini, fim);
+  ORD.desloc = desloc; ORD.vazio = livres; ORD.total = barras.length;
   let lo = Infinity, hi = -Infinity;
   for (const b of seg) { lo = Math.min(lo, b.l); hi = Math.max(hi, b.h); }
   const extras = typeof indicadoresFaixa === "function" ? indicadoresFaixa(barras, ini, fim) : null;
   if (extras) { lo = Math.min(lo, extras.lo); hi = Math.max(hi, extras.hi); }
   const pad = (hi - lo) * 0.08 || 100000;
-  lo -= pad; hi += pad;
+  [lo, hi] = faixaPreco(lo - pad, hi + pad);
   const passoX = (W - PL - PR) / vis;
   ORD.passoX = passoX; ORD.ini = ini; ORD.fim = fim; ORD.barras = barras;
-  const X = (i) => PL + (i - ini + 0.5) * passoX;
+  const X = (i) => PL + (livres + i - ini + 0.5) * passoX;
   const Y = (p) => PT + (hi - p) / (hi - lo) * (H - PT - PB);
   let s = "";
   const pg = passoRedondo((hi - lo) / Math.max(3, Math.floor((H - PT - PB) / 46)), ATIVO.tick_micros);
@@ -235,11 +259,23 @@ document.addEventListener("DOMContentLoaded", () => {
   if (!box) return;
   const ordem = () => GRAF.periodo.tipo !== "tempo";
   box.addEventListener("wheel", (ev) => {
+    // sobre a escala de preço, a roda achata ou alonga o gráfico
+    if (sobreEixoPreco(ev, box)) {
+      ev.preventDefault(); ev.stopImmediatePropagation();
+      zoomPreco(ev.deltaY < 0 ? 0.8 : 1.25);
+      if (e_ultimo) renderGraficos(e_ultimo);
+      return;
+    }
     if (!ordem()) return;
     ev.preventDefault(); ev.stopImmediatePropagation();
-    ORD.visiveis = Math.max(10, Math.min(2000, Math.round(ORD.visiveis * (ev.deltaY < 0 ? 0.8 : 1.25))));
+    zoomOrdem(ev.deltaY < 0 ? 0.8 : 1.25);
     if (e_ultimo) renderGraficos(e_ultimo);
   }, { capture: true, passive: false });
+  box.addEventListener("dblclick", (ev) => {
+    if (!sobreEixoPreco(ev, box)) return;
+    zoom_preco = 1;
+    if (e_ultimo) renderGraficos(e_ultimo);
+  });
   // detalhe da barra no eixo por ordem; a dica de tempo se cala sozinha
   box.addEventListener("mousemove", ORD_MOUSEMOVE);
   let arr = null;
@@ -254,7 +290,5 @@ document.addEventListener("DOMContentLoaded", () => {
     if (e_ultimo) renderGraficos(e_ultimo);
   });
   addEventListener("mouseup", () => { arr = null; });
-  const bf = document.getElementById("btn-fim");
-  if (bf) bf.addEventListener("click", () => { ORD.desloc = 0; }, true);
   desenharSeletoresGrafico();
 });
