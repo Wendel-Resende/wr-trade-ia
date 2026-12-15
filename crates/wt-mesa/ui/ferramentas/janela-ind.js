@@ -19,7 +19,7 @@ function htmlParametro(x, k, p) {
       `<option value="${esc(val)}"${String(v) === val ? " selected" : ""}>${esc(nome)}</option>`).join("");
     return `<label>${esc(p.nome)} <select data-ind-p="${k}">${ops}</select></label>`;
   }
-  const passo = Number.isInteger(p.padrao) ? 1 : 0.1;
+  const passo = p.passo || (Number.isInteger(p.padrao) ? 1 : 0.1);
   return `<label>${esc(p.nome)} <input type="number" data-ind-p="${k}" min="${p.min}" max="${p.max}" step="${passo}" value="${v}"></label>`;
 }
 function renderJanelaInd() {
@@ -108,7 +108,8 @@ function valorParametro(p, bruto) {
   }
   const v = Number(bruto);
   if (!Number.isFinite(v) || v < p.min || v > p.max) return undefined;
-  if (Number.isInteger(p.padrao) && !Number.isInteger(v)) return undefined;
+  // sem passo declarado, padrão inteiro = parâmetro inteiro (períodos)
+  if (p.passo === undefined && Number.isInteger(p.padrao) && !Number.isInteger(v)) return undefined;
   return v;
 }
 function abrirJanelaInd() {

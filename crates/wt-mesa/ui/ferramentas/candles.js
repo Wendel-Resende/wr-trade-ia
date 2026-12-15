@@ -28,6 +28,9 @@ async function aplicarGrafico(g) {
     if (p.tipo === "range") await invoke("mesa_set_range", { passos: p.passos });
   } catch (err) { /* sem mesa: o desenho mostra o que houver */ }
   ORD.desloc = 0;
+  // no Renko e no Range só vale a linha de preço: solta a ferramenta presa ao tempo
+  if (p.tipo !== "tempo" && typeof desenhoModo !== "undefined" && desenhoModo && desenhoModo !== "nivel" && typeof escolherFerramenta === "function")
+    escolherFerramenta("");
   if (typeof document !== "undefined") desenharSeletoresGrafico();
   if (typeof e_ultimo !== "undefined" && e_ultimo && typeof renderGraficos === "function") renderGraficos(e_ultimo);
 }
@@ -42,6 +45,27 @@ function avisoSaltos(tijolos) {
 }
 // hora no eixo: com segundos quando as barras visíveis cabem em poucos minutos
 const rotuloHora = (ms, span) => fmtH(ms).slice(0, span < 600000 ? 8 : 5);
+// a dica das velas de tempo só vale na periodicidade de tempo
+const dicaDeTempoAtiva = () => GRAF.periodo.tipo === "tempo";
+// detalhe da barra sob o mouse no eixo por ordem (sem cortar o arrasto)
+function ORD_MOUSEMOVE(ev) {
+  if (dicaDeTempoAtiva() || !ESCALA_C || !ORD.barras) return;
+  const box = document.getElementById("ch-candles");
+  const r = box.getBoundingClientRect(), el = document.getElementById("tooltip-celula");
+  if (!el || !r.width) return;
+  const xs = (ev.clientX - r.left) * ESCALA_C.W / r.width;
+  const i = ORD.ini + Math.floor((xs - ESCALA_C.PL) / ORD.passoX), b = ORD.barras[i];
+  if (!b || i >= ORD.fim) { el.style.display = "none"; return; }
+  const q = (v) => qtdTxt((Number(v || 0) / 1e8).toFixed(8));
+  el.textContent = `${rotuloPeriodo()} ${fmtH(b.ini_ms)}–${fmtH(b.fim_ms)}${b.parcial ? " (em formação)" : ""}${b.salto ? " (salto: sem negócio)" : ""}
+` +
+    `Abr ${px(b.o)}  Máx ${px(b.h)}  Mín ${px(b.l)}  Fch ${px(b.c)}
+` +
+    `compra ${q(b.compra_sats)}  venda ${q(b.venda_sats)}  desconhecido ${q(b.desconhecido_sats)} ${ATIVO.base}`;
+  el.style.display = "block";
+  el.style.left = Math.min(ev.clientX + 14, innerWidth - 260) + "px";
+  el.style.top = Math.min(ev.clientY + 12, innerHeight - 120) + "px";
+}
 const rotuloPeriodo = (per) => GRAF.periodo.tipo === "renko" ? `${GRAF.periodo.n}R`
   : GRAF.periodo.tipo === "range" ? `Range ${GRAF.periodo.passos}` : fmtPer(per);
 // barras da periodicidade em uso, num formato só (para o desenho e os
@@ -169,9 +193,9 @@ function desenharSeletoresGrafico() {
   if (!se || !sr || !inp) return;
   se.value = GRAF.estilo;
   const p = GRAF.periodo;
-  if (p.tipo === "renko") { sr.value = RENKO_ATALHOS.includes(p.n) ? `r${p.n}` : "r-outro"; inp.hidden = RENKO_ATALHOS.includes(p.n); inp.value = p.n; inp.min = 2; }
   const tam = document.getElementById("per-tam");
   if (tam) tam.textContent = p.tipo === "renko" ? `= ${px(corpoRenko(p.n))} ${ATIVO.cotacao}` : "";
+  if (p.tipo === "renko") { sr.value = RENKO_ATALHOS.includes(p.n) ? `r${p.n}` : "r-outro"; inp.hidden = RENKO_ATALHOS.includes(p.n); inp.value = p.n; inp.min = 2; }
   else if (p.tipo === "range") { sr.value = "g"; inp.hidden = false; inp.value = p.passos; inp.min = 1; }
   else { sr.value = ""; inp.hidden = true; }
   const sec = document.getElementById("sec-candles");
@@ -213,26 +237,8 @@ document.addEventListener("DOMContentLoaded", () => {
     ORD.visiveis = Math.max(10, Math.min(2000, Math.round(ORD.visiveis * (ev.deltaY < 0 ? 0.8 : 1.25))));
     if (e_ultimo) renderGraficos(e_ultimo);
   }, { capture: true, passive: false });
-  // detalhe da barra sob o mouse (início, fim, OHLC e agressão), no lugar da
-  // dica das velas de tempo
-  box.addEventListener("mousemove", (ev) => {
-    if (!ordem() || !ESCALA_C || !ORD.barras) return;
-    ev.stopImmediatePropagation();
-    const r = box.getBoundingClientRect(), el = document.getElementById("tooltip-celula");
-    if (!el || !r.width) return;
-    const xs = (ev.clientX - r.left) * ESCALA_C.W / r.width;
-    const i = ORD.ini + Math.floor((xs - ESCALA_C.PL) / ORD.passoX), b = ORD.barras[i];
-    if (!b || i >= ORD.fim) { el.style.display = "none"; return; }
-    const q = (v) => qtdTxt((Number(v || 0) / 1e8).toFixed(8));
-    el.textContent = `${rotuloPeriodo()} ${fmtH(b.ini_ms)}–${fmtH(b.fim_ms)}${b.parcial ? " (em formação)" : ""}${b.salto ? " (salto: sem negócio)" : ""}
-` +
-      `Abr ${px(b.o)}  Máx ${px(b.h)}  Mín ${px(b.l)}  Fch ${px(b.c)}
-` +
-      `compra ${q(b.compra_sats)}  venda ${q(b.venda_sats)}  desconhecido ${q(b.desconhecido_sats)} ${ATIVO.base}`;
-    el.style.display = "block";
-    el.style.left = Math.min(ev.clientX + 14, innerWidth - 260) + "px";
-    el.style.top = Math.min(ev.clientY + 12, innerHeight - 120) + "px";
-  }, true);
+  // detalhe da barra no eixo por ordem; a dica de tempo se cala sozinha
+  box.addEventListener("mousemove", ORD_MOUSEMOVE);
   let arr = null;
   box.addEventListener("mousedown", (ev) => {
     if (!ordem() || (typeof desenhoModo !== "undefined" && desenhoModo)) return;

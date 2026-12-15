@@ -329,6 +329,7 @@ function atualizaZoomChip() {
 let mouse_xy = null;
 let tooltip_t = null; // instante da vela sob a dica (limpeza ao navegar)
 function tooltipEm(t, xy) {
+  if (typeof dicaDeTempoAtiva === "function" && !dicaDeTempoAtiva()) return; // parte 2: Renko/Range têm a própria
   const e = e_ultimo, L = limitesGraficos(e);
   const el = $("tooltip-celula");
   if (!L || !el) return;
