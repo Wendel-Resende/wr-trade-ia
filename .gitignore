@@ -9,3 +9,5 @@ crates/wt-ui/gen/
 crates/wt-mesa/gen/
 conferencia*.json
 conferencia*.txt
+# DLL, manuais e exemplos da Nelogica: proprietários, não vão para o repositório
+ProfitDLL/

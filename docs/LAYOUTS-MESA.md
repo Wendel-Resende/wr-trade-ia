@@ -2,6 +2,34 @@
 
 Só arrumação da tela. Nada aqui muda o motor, a leitura ou o que é gravado.
 
+## Desktops (parte 1, 2026-12-14)
+
+Telas e layouts viraram uma coisa só: **desktop**. Cada desktop guarda as
+janelas (presas e soltas) e os próprios ajustes: período, marcas, mapa de
+calor, indicadores, agrupamento do DOM e o saldo acumulado embaixo do
+gráfico.
+
+- **Guarda sozinho.** Toda mudança fica no desktop e volta igual na próxima
+  abertura (chave `wt-mesa.desktops`).
+- **De fábrica:** Day Trade (livro, Super DOM com boleta, monitor, gráfico
+  com o saldo à escolha na ⚙, Times & Trades, volume por preço e alertas), Leitura do fluxo,
+  Gráficos, Footprint, Repouso e livro, Backtest. Mexer num desktop de
+  fábrica cria uma cópia sua com o mesmo nome; **Desktops › voltar aos de
+  fábrica** repõe os originais e mantém as cópias.
+- **salvar como…** (barra e menu Desktops) cria uma cópia do desktop aberto
+  com outro nome, por exemplo Ações ou Opções.
+- **Importar layout antigo:** as telas e layouts de antes ficam em
+  `wt-mesa.layout-ultimo.v1-backup` e `wt-mesa.layouts.v1-backup`; o menu
+  traz um layout antigo como desktops novos.
+- `--visao operacao` abre o Day Trade.
+
+Cada janela usa o mesmo molde: cabeçalho de uma linha (ferramentas juntas
+em abas, ativo e variação, +, ⚙, ⇱, □, ×), as opções extras atrás da ⚙ e,
+embaixo, só as visões da ferramenta (ex.: Negócios e Ordem Original).
+
+O texto abaixo descreve as versões r54 e r55; onde disser "tela" ou
+"layout", leia "desktop".
+
 ## Barra de menus (r55)
 
 A janela principal segue a organização das plataformas profissionais: menu
