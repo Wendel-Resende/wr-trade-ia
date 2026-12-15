@@ -86,6 +86,13 @@ test("cumulative delta: candle do saldo, na sessão e em cada barra", () => {
   assert.deepEqual(ev(`candlesDelta([{ compra_sats: 5, venda_sats: 1, saldo_qtd_sats: 4 }], "sessao")`), [null], "sem máxima e mínima do motor não estima");
 });
 
+test("histograma: soma enquanto o lado é o mesmo e recomeça quando vira", () => {
+  const b = [[5, 2], [4, 0], [0, 0], [1, 0], [0, 6], [2, 5], [9, 1]].map(([compra_sats, venda_sats]) => ({ compra_sats, venda_sats, desconhecido_sats: 0 }));
+  assert.deepEqual(ev(`histogramaAgressao(${JSON.stringify(b)})`).map(x => x.soma), [3, 7, 7, 8, -6, -9, 8]);
+  const d = ev(`histogramaAgressao([{ compra_sats: 1, venda_sats: 0, desconhecido_sats: 50 }])`)[0];
+  assert.deepEqual([d.soma, d.desconhecido], [1, 50], "desconhecido fora da soma");
+});
+
 test("buscar_sem_acento", () => {
   assert.deepEqual(ev(`buscarIndicadores("keltner")`), ["keltner"]);
   assert.ok(ev(`buscarIndicadores("agressao")`).includes("volagr"));
@@ -96,7 +103,7 @@ test("buscar_sem_acento", () => {
 });
 
 test("catálogo desta entrega e padrões", () => {
-  assert.deepEqual(ev(`Object.keys(IND_CATALOGO)`).sort(), ["boll", "cumdelta", "hilo", "keltner", "mma", "mme", "saldoacum", "volagr", "vwap", "vwapb"]);
+  assert.deepEqual(ev(`Object.keys(IND_CATALOGO)`).sort(), ["boll", "cumdelta", "hilo", "histagr", "keltner", "mma", "mme", "saldoacum", "volagr", "vwap", "vwapb"]);
   assert.deepEqual(ev(`novoIndicador("keltner", "#123456")`), { tipo: "keltner", cor: "#7fb3ff", n: 20, media: "exp", mult: 1, base: "amplitude", atr: 10, meio: false });
   assert.deepEqual(ev(`novoIndicador("hilo", "#123456")`), { tipo: "hilo", cor: "#3ecf7a", n: 7 });
   assert.deepEqual(ev(`novoIndicador("mme", "#123456")`), { tipo: "mme", cor: "#123456", n: 9 });

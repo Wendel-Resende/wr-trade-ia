@@ -29,8 +29,11 @@ const IND_CATALOGO = {
            params: { modo: { nome: "mostrar", padrao: "saldo", opcoes: { saldo: "saldo", compra: "compra", venda: "venda", ambos: "compra e venda" } } } },
   saldoacum: { nome: "TR - Saldo Acumulado de Agressão", categoria: "Tape Reading", lugar: "painel", maisUsado: false,
            cor: "#d7e0ea", params: {} },
-  cumdelta: { nome: "TR - Cumulative Delta", categoria: "Tape Reading", lugar: "painel", maisUsado: true,
-           params: { modo: { nome: "acumular", padrao: "sessao", opcoes: { sessao: "na sessão", barra: "em cada barra" } } } },
+  cumdelta: { nome: "Cumulative Delta", categoria: "Tape Reading", lugar: "painel", maisUsado: true,
+           params: { modo: { nome: "acumular", padrao: "sessao", opcoes: { sessao: "na sessão", barra: "em cada barra" } },
+             // no Tryd é só o corpo; a sombra (até onde o saldo foi dentro da barra) é opção
+             sombra: { nome: "sombra", padrao: false, opcoes: { false: "não", true: "sim" } } } },
+  histagr: { nome: "TR - Histograma de Agressão", categoria: "Tape Reading", lugar: "painel", maisUsado: true, params: {} },
 };
 const IND_CATEGORIAS = ["Tape Reading", "Tendência", "Volatilidade", "Volume"];
 
@@ -109,7 +112,19 @@ function hilo(barras, { n = 7 } = {}) {
   }
   return { valor, alta };
 }
-// TR - Cumulative Delta: um candle do saldo (compra − venda) por barra, em
+// TR - Histograma de Agressão: soma o delta (compra − venda) das barras
+// seguidas do mesmo lado e recomeça quando o lado vira. O lado é o do delta,
+// não o da cor da barra de preço. Regra medida num print do Tryd (WINZ26 12R,
+// 250 barras). Delta zero (ex.: tijolo de salto) mantém a sequência.
+function histogramaAgressao(barras) {
+  let soma = 0;
+  return barras.map(b => {
+    const d = Number(b.compra_sats || 0) - Number(b.venda_sats || 0);
+    soma = d !== 0 && Math.sign(d) === -Math.sign(soma) ? d : soma + d;
+    return { soma, delta: d, desconhecido: Number(b.desconhecido_sats || 0) };
+  });
+}
+// Cumulative Delta: um candle do saldo (compra − venda) por barra, em
 // quantidade. Fechamento = saldo acumulado no fim da barra; abertura = o de
 // antes do primeiro negócio dela; máxima e mínima = até onde o saldo foi
 // dentro da barra, negócio a negócio (vêm do motor; sem elas a barra fica
