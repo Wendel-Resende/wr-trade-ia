@@ -623,7 +623,7 @@ pub(crate) fn conferir_pasta(pasta: &str, pontos: usize) -> Result<(Value, Strin
     let mut prox = 0usize;
     loop {
         let pos = st.pos;
-        let linha = st.sessao.as_ref().and_then(|s| s.fita.get(pos).cloned());
+        let linha = st.sessao.as_ref().and_then(|s| (pos < s.fita.len()).then(|| s.fita.linha(pos).into_owned()));
         let Some(linha) = linha else { break };
         if !processar_proxima(&mut st) {
             break;
@@ -720,7 +720,7 @@ pub(crate) fn conferir_pasta(pasta: &str, pontos: usize) -> Result<(Value, Strin
                         negs.len(), csv_v.lines().count(), velas.len()));
 
     // backtest pela mesma fita
-    let bt = backtest_fita(&sessao.fita, &sessao.meta, None, &ParamsBacktest::default());
+    let bt = backtest_fita(&*sessao.fita, &sessao.meta, None, &ParamsBacktest::default());
     r.checar("backtest", "Backtest com corretora simulada",
              bt.as_ref().is_ok_and(|v| v["estado"] != json!("erro")),
              || format!("{:?}", bt.as_ref().err()));

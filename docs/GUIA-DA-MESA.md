@@ -75,7 +75,9 @@ Observação: o atalho `scripts\WR Trade IA.bat` abre o painel antigo
 Sem argumentos, a mesa abre vazia: no menu **Arquivo**, digite a pasta e clique
 em **carregar sessão**, ou use **iniciar ao vivo**. Em **pregão passado**,
 escolha contrato, dia e horário de Brasília para abrir um pregão da B3
-(`WINSIM` e `WDOSIM` são simulados, para teste).
+(`WINSIM` e `WDOSIM` são simulados, para teste). Quem assina a ProfitDLL guarda
+chave, usuário e senha em **chave da ProfitDLL**, no mesmo menu; ficam no cofre
+de senhas do Windows, só naquele computador.
 
 Para gravar uma sessão nova da Binance (livro e negócios):
 
