@@ -226,7 +226,8 @@
         <option value="10000" selected>10 s</option><option value="30000">30 s</option>
         <option value="60000">60 s</option></select></label>
     </div>
-    <ul class="alertas" id="alertas-lista"><li class="nd">sem alertas ainda</li></ul>
+    <table class="alertas-tab"><thead><tr><th class="txt">Hora</th><th class="txt">Evento</th><th>Qtd</th><th>Preço</th></tr></thead>
+      <tbody id="alertas-lista"><tr><td colspan="4" class="nd">sem alertas ainda</td></tr></tbody></table>
     <h2>alertas de preço (níveis marcados no gráfico) <label style="font-weight:normal"><input type="checkbox" id="chk-alerta-preco" checked> avisar</label></h2>
     <ul class="alertas alertas-preco" id="alertas-preco"><li class="nd">marque um nível no gráfico (ferramenta ─ ou + nível) para ser avisado quando o preço passar por ele</li></ul>
     <div class="ag-nota" id="alertas-nota">Mesmo tipo e lado não repetem dentro do intervalo. A tendência descreve os últimos 300 s; no teste de 12/12 o preço andou contra ela na maior parte das vezes.</div>
@@ -640,7 +641,7 @@
 <script src="legado/02-ativo-livro.js"></script>
 <script src="legado/03-agressao.js"></script>
 <script src="legado/04-fita.js"></script>
-<script src="legado/05-alertas.js"></script>
+<script src="ferramentas/alertas.js"></script>
 <script src="legado/07-simulador.js"></script>
 <script src="legado/08-agente.js"></script>
 <script src="ferramentas/livro.js"></script>
@@ -655,6 +656,7 @@
 <script src="ferramentas/cotacoes.js"></script>
 <script src="ferramentas/fita.js"></script>
 <script src="legado/18-visoes-exportar-bt.js"></script>
+<script src="ferramentas/volpreco.js"></script>
 <script src="legado/19-janelas.js"></script>
 <script src="legado/20-layouts.js"></script>
 <script src="legado/21-footprint-volpreco.js"></script>

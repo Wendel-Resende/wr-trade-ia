@@ -629,3 +629,12 @@
 
   /* ---- parte 1: saldo acumulado embaixo do gráfico */
   #sec-candles .chart-saldo { flex: none; border-top: 1px solid var(--line); margin-left: 34px; }
+
+  /* ---- parte 1: Alertas de fluxo como tabela */
+  .alertas-tab { width: 100%; border-collapse: collapse; font-family: var(--fonte-num); }
+  .alertas-tab th { background: var(--panel2); color: var(--dim); font: 10px var(--fonte); padding: 2px 5px; text-align: right; position: sticky; top: 0; }
+  .alertas-tab th.txt, .alertas-tab td.txt { text-align: left; }
+  .alertas-tab td { font-size: 11px; line-height: 14px; padding: 1px 5px; border-bottom: 1px solid #14181d; text-align: right; white-space: nowrap; }
+  .alertas-tab td.cC { color: var(--compra); } .alertas-tab td.cV { color: var(--venda); } .alertas-tab td.cU { color: #8a929c; }
+  .alertas-tab tr.novo td { background: var(--ultimo-fundo); }
+  body.tema-wr .dom-boleta .db-linha { flex-wrap: wrap; row-gap: 3px; } body.tema-wr .dom-boleta .db-sim { white-space: nowrap; }

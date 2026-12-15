@@ -1,3 +1,16 @@
+// Alertas de fluxo (parte 1): tabela Hora, Evento, Qtd, Preço, com frase
+// curta e seta na cor do lado. Leitura do que já aconteceu, não sinal.
+function fraseCurta(a) {
+  const lado = a && (a.lado === "compra" || a.lado === "venda") ? a.lado : "";
+  switch (a && a.tipo) {
+    case "iniciativa_grande": return `${lado} grande, preço seguiu`;
+    case "absorcao_grande": return `${lado} absorvida, preço não seguiu`;
+    case "absorcao_parede": return `${lado} absorvida, parede no livro`;
+    case "varredura_grande": return `${lado} varreu níveis`;
+    case "tendencia": return "tendência: " + String(a.texto || "").replace(/^Tendência pelo fluxo:\s*/, "");
+    default: return String((a && a.texto) || "");
+  }
+}
 // ---- r26: alertas de fluxo (bloco "alertas" do estado; só leitura) ----
 let alerta_visto = 0;   // maior número de alerta já exibido
 let som_on = false;
@@ -17,9 +30,14 @@ function renderAlertas(a) {
   if (a.total < alerta_visto) alerta_visto = 0; // sessão nova
   const novos = a.total - alerta_visto;
   const lista = a.lista || [];
-  $("alertas-lista").innerHTML = lista.length ? lista.slice(0, 15).map(x =>
-    `<li class='${x.lado || ""}${x.n > alerta_visto ? " novo" : ""}'>${fmtH(x.recep_ms)} <b>${x.lado === "compra" ? "▲" : x.lado === "venda" ? "▼" : "•"}</b> ${esc(x.texto)}</li>`
-  ).join("") : "<li class='nd'>sem alertas ainda</li>";
+  // parte 1: tabela de frases curtas; o texto completo do motor fica no title
+  $("alertas-lista").innerHTML = lista.length ? lista.slice(0, 30).map(x => {
+    const cls = x.lado === "compra" ? "cC" : x.lado === "venda" ? "cV" : "cU";
+    const seta = x.lado === "compra" ? "▲" : x.lado === "venda" ? "▼" : "•";
+    return `<tr class='${x.n > alerta_visto ? "novo" : ""}' title='${esc(x.texto)}'><td class='txt'>${fmtH(x.recep_ms).slice(0, 8)}</td>` +
+      `<td class='txt ${cls}'>${seta} ${esc(fraseCurta(x))}</td>` +
+      `<td>${x.quantidade_sats == null ? "" : agSats(x.quantidade_sats)}</td><td>${x.preco_micros == null ? "" : px(x.preco_micros)}</td></tr>`;
+  }).join("") : "<tr><td colspan='4' class='nd'>sem alertas ainda</td></tr>";
   const chip = $("alerta-chip");
   chip.textContent = `alertas: ${a.total}` + (a.suprimidos ? ` (+${a.suprimidos} repetidos)` : "");
   chip.classList.toggle("novo", novos > 0);
@@ -44,3 +62,6 @@ $("btn-som").onclick = () => {
   if (som_on) bip(); // o navegador só libera áudio depois de um clique
 };
 
+
+registrarFerramenta({ id: "alertas", nome: "Alertas de fluxo", arquivo: "ferramentas/alertas.js", legada: "sec-alertas",
+  montar() {}, atualizar() {}, opcoes() {} });
