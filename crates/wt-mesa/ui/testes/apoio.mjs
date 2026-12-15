@@ -13,7 +13,7 @@ export const ORDEM_SCRIPTS = [...fs.readFileSync(path.join(UI, "index.html"), "u
 
 // objeto falso: toda propriedade é outro falso chamável; vira "" em texto
 // e 0 em número; iterar não dá nada
-function falso() {
+export function falso() {
   const alvo = function () {};
   return new Proxy(alvo, {
     get(_, k) {

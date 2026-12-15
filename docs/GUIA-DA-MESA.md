@@ -22,6 +22,23 @@ envia ordem real e não usa conta de corretora.
   aparece ao passar o mouse.
 - Testes da interface, sem internet: `node --test "crates/wt-mesa/ui/testes/*.test.mjs"`.
 
+## Gráfico da parte 2 (2026-12-14)
+
+- No gráfico: botões de tempo, seletor **Renko/Range** (2R… 20R, N livre,
+  Range N passos, com o tamanho do tijolo em preço) e seletor de estilo
+  (Candlestick, Barras, Linha).
+- **ƒx** abre a janela de indicadores: Keltner, HiLo, TR - Volume de
+  Agressão, TR - Saldo Acumulado de Agressão, TR - Cumulative Delta
+  (candles do saldo), médias, Bollinger e VWAP.
+  Detalhe em `docs/INDICADORES.md`.
+- **Zoom:** roda do mouse sobre o gráfico, botões **−** e **+** ou as teclas
+  `-` e `+` mostram mais ou menos barras, em qualquer periodicidade. Roda
+  sobre a **escala de preço** (à direita) achata ou alonga o gráfico;
+  duplo clique nela volta ao normal. Arraste para ver o passado; **⇥** (ou
+  `F`) volta ao mais recente. Com poucas barras, elas ficam à direita.
+- Passe o mouse num tijolo do Renko para ver início, fim, OHLC, compra,
+  venda e desconhecido.
+
 ## 1. Preparar (uma vez)
 
 ```powershell

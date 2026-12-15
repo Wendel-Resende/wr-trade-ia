@@ -14,6 +14,7 @@
 use serde::Serialize;
 
 use crate::fita_mesa::LinhaNegocio;
+use crate::indicadores_fluxo::FaixaDelta;
 
 /// Passos permitidos para o tamanho da vela.
 pub const PASSOS_MIN: i64 = 1;
@@ -32,6 +33,9 @@ pub struct VelaRange {
     pub venda_sats: u64,
     pub desconhecido_sats: u64,
     pub n: u64,
+    /// maior e menor delta dentro da vela, a partir de zero no início dela
+    pub delta_max_sats: i64,
+    pub delta_min_sats: i64,
 }
 
 impl VelaRange {
@@ -40,6 +44,7 @@ impl VelaRange {
             ini_ms: n.recep_ms, fim_ms: n.recep_ms,
             o: n.preco_micros, h: n.preco_micros, l: n.preco_micros, c: n.preco_micros,
             vol_sats: 0, compra_sats: 0, venda_sats: 0, desconhecido_sats: 0, n: 0,
+            delta_max_sats: 0, delta_min_sats: 0,
         };
         v.somar(n);
         v
@@ -51,6 +56,9 @@ impl VelaRange {
         self.c = n.preco_micros;
         self.fim_ms = self.fim_ms.max(n.recep_ms);
         self.vol_sats += n.qtd_sats;
+        let mut f = FaixaDelta { saldo: self.saldo_sats(), max: self.delta_max_sats, min: self.delta_min_sats };
+        f.somar(n.agressor, n.qtd_sats);
+        (self.delta_max_sats, self.delta_min_sats) = (f.max, f.min);
         match n.agressor {
             "buy" => self.compra_sats += n.qtd_sats,
             "sell" => self.venda_sats += n.qtd_sats,
@@ -173,6 +181,19 @@ mod tests {
         aos_poucos.atualizar(&negs[..3]);
         assert_eq!(aos_poucos.feitos, 3);
         assert_eq!(aos_poucos.velas.iter().map(|v| v.n).sum::<u64>(), 3);
+    }
+
+    #[test]
+    fn delta_maximo_e_minimo_dentro_da_vela() {
+        let mut r = VelasRange::novo(5, TICK).unwrap();
+        r.atualizar(&[
+            neg(1, 100, 10, "buy"), neg(2, 101, 30, "sell"), neg(3, 102, 99, "unknown"), neg(4, 103, 25, "buy"),
+            neg(5, 130, 7, "sell"), // vela nova: recomeça de zero
+        ]);
+        let v = &r.velas[0];
+        assert_eq!((v.saldo_sats(), v.delta_max_sats, v.delta_min_sats), (5, 10, -20));
+        let v = &r.velas[1];
+        assert_eq!((v.saldo_sats(), v.delta_max_sats, v.delta_min_sats), (-7, 0, -7));
     }
 
     #[test]

@@ -114,7 +114,9 @@ fn fita_filtrada<'a>(negs: &'a [LinhaNegocio], f: &FiltroFita, agora: i64) -> (V
     (out, vistos, limite)
 }
 /// r47: candles de range enviados à tela (as mais recentes).
-const RANGE_EXIBIDAS: usize = 300;
+const RANGE_EXIBIDAS: usize = 2000;
+/// parte 2: tijolos de Renko enviados à tela (os mais recentes)
+const RENKO_EXIBIDAS: usize = 2000;
 const MARCAS_EXIBIDAS: usize = 600; // marcas de rajada no gráfico de candles
 const CALOR_LINHAS: usize = 60; // r27: linhas de preço do mapa de calor
 const CALOR_COLUNAS: usize = 150; // r27: colunas de tempo do mapa de calor
@@ -223,6 +225,8 @@ struct CandleAgg {
     n_sell: u64,
     fin_buy: i128,      // financeiro por lado, em micros da moeda de cotação
     fin_sell: i128,
+    /// caminho do delta dentro da vela (candles do Cumulative Delta)
+    faixa: wt_core::indicadores_fluxo::FaixaDelta,
 }
 
 /// Métricas dos negócios JÁ PROCESSADOS: cada negócio conta UMA vez
@@ -347,13 +351,14 @@ impl Metricas {
                     lc.n_sell += c.n_sell;
                     lc.fin_buy += c.fin_buy;
                     lc.fin_sell += c.fin_sell;
+                    lc.faixa.juntar(&c.faixa);
                 }
                 _ => out.push((bucket, CandleAgg {
                     o: c.o, h: c.h, l: c.l, c: c.c,
                     vol_sats: c.vol_sats, vol_buy_sats: c.vol_buy_sats,
                     vol_sell_sats: c.vol_sell_sats, liq: c.liq, n: c.n,
                     n_buy: c.n_buy, n_sell: c.n_sell,
-                    fin_buy: c.fin_buy, fin_sell: c.fin_sell })),
+                    fin_buy: c.fin_buy, fin_sell: c.fin_sell, faixa: c.faixa })),
             }
         }
         out
@@ -421,6 +426,7 @@ impl Metricas {
             _ => 0, // desconhecido: entra no volume e no VWAP, fora do saldo
         };
         e.liq += delta;
+        e.faixa.somar(n.agressor, n.qtd_sats);
         self.vwap_num += (n.preco_micros as i128) * (n.qtd_sats as i128);
         self.vwap_den += n.qtd_sats as i128;
         let r = *self.vwap_ref.get_or_insert(n.preco_micros);
@@ -520,6 +526,8 @@ struct EstadoFeed {
     /// r47: candles de range (None = desligado). RefCell porque o estado é
     /// montado com `&EstadoFeed` e o construtor é incremental.
     range: std::cell::RefCell<Option<wt_core::grafico_range::VelasRange>>,
+    /// parte 2: Renko "NR" do gráfico (um por vez, do desktop aberto)
+    renko: std::cell::RefCell<Option<wt_core::grafico_renko::Renko>>,
     velocidade_pct: i64, // 100 = tempo real; 1000 = 10x
     parar_em: Option<usize>, // pausa automática nesta linha (evidência)
     terminou: bool,
@@ -560,6 +568,7 @@ impl EstadoFeed {
             agente_ultimo_ms: 0,
             fita_filtro: FiltroFita::default(),
             range: std::cell::RefCell::new(None),
+            renko: std::cell::RefCell::new(None),
             calor_on: false,
             fluxo_op: FluxoOpcoes::default(),
             velocidade_pct: 1000,
@@ -1021,17 +1030,44 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
             r.atualizar(&sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())]);
             let n = r.velas.len();
             let ini = n.saturating_sub(RANGE_EXIBIDAS);
+            // saldo da sessão: parte das velas que ficaram antes das exibidas
+            let mut acum: i64 = r.velas[..ini].iter().map(|v| v.saldo_sats()).sum();
             json!({
                 "passos": r.passos,
                 "faixa_micros": r.passos * r.tick_micros,
                 "total": n,
-                "velas": r.velas[ini..].iter().enumerate().map(|(i, v)| json!({
+                "velas": r.velas[ini..].iter().enumerate().map(|(i, v)| { acum += v.saldo_sats(); json!({
                     "ini_ms": v.ini_ms, "fim_ms": v.fim_ms,
                     "o": v.o, "h": v.h, "l": v.l, "c": v.c,
                     "vol_sats": v.vol_sats, "compra_sats": v.compra_sats,
                     "venda_sats": v.venda_sats, "desconhecido_sats": v.desconhecido_sats,
                     "saldo_sats": v.saldo_sats(), "n": v.n,
+                    "saldo_acum_sats": acum,
+                    "delta_max_sats": v.delta_max_sats, "delta_min_sats": v.delta_min_sats,
                     "parcial": ini + i + 1 == n,
+                }) }).collect::<Vec<_>>(),
+            })
+        }
+    };
+    // parte 2: Renko NR com os negócios já processados (só o novo é lido)
+    let renko_json = match st.renko.borrow_mut().as_mut() {
+        None => Value::Null,
+        Some(r) => {
+            r.atualizar(&sessao.negocios[..st.negocios_vistos.min(sessao.negocios.len())]);
+            let n = r.tijolos.len();
+            let ini = n.saturating_sub(RENKO_EXIBIDAS);
+            json!({
+                "n": r.n,
+                "tick_micros": r.tick_micros,
+                "corpo_micros": (r.n - 1) * r.tick_micros,
+                "total": n,
+                "tijolos": r.tijolos[ini..].iter().map(|t| json!({
+                    "ini_ms": t.ini_ms, "fim_ms": t.fim_ms, "o": t.o, "c": t.c, "max": t.max, "min": t.min,
+                    "alta": t.alta, "salto": t.salto, "parcial": t.parcial,
+                    "vol_sats": t.vol_sats, "compra_sats": t.compra_sats, "venda_sats": t.venda_sats,
+                    "desconhecido_sats": t.desconhecido_sats, "saldo_sats": t.saldo_sats(), "n": t.n,
+                    "saldo_acum_sats": t.saldo_acum_sats, "vwap_micros": t.vwap_micros,
+                    "delta_max_sats": t.delta_max_sats, "delta_min_sats": t.delta_min_sats,
                 })).collect::<Vec<_>>(),
             })
         }
@@ -1086,6 +1122,9 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
         }
     }).collect();
     let f_acc = wt_core::indicadores_fluxo::saldo_acumulado(&vf, fop.tipo, fop.acumulo, st.periodo_ui, fuso_ms);
+    // Cumulative Delta: sempre em quantidade, com a mesma regra de zerar
+    let f_acc_qtd = wt_core::indicadores_fluxo::saldo_acumulado(
+        &vf, wt_core::indicadores_fluxo::TipoVolume::Quantidade, fop.acumulo, st.periodo_ui, fuso_ms);
     let (f_c, f_v): (Vec<f64>, Vec<f64>) = vf.iter()
         .map(|v| { let (a, b) = wt_core::indicadores_fluxo::lados(v, fop.tipo); (a as f64, b as f64) }).unzip();
     let f_s: Vec<f64> = f_c.iter().zip(&f_v).map(|(a, b)| a - b).collect();
@@ -1138,6 +1177,8 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
                 "liq_btc": btc_signed(c.liq),
                 "liq_sats": c.liq,
                 "saldo_acum_sats": acum,
+                "acum_qtd_sats": f_acc_qtd[i] as i64,
+                "delta_max_sats": c.faixa.max, "delta_min_sats": c.faixa.min,
                 "n": c.n,
                 // r57: negócios e financeiro por lado (Força de Agressão,
                 // saldo por tipo de volume). Financeiro em micros.
@@ -1326,6 +1367,7 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     out["ordens_sim"] = st.ordens.json();
     out["agente"] = st.agente.json(&st.ordens, st.instante_ms);
     out["range"] = range_json;
+    out["renko"] = renko_json;
     out["fita_filtro"] = json!({
         "qtd_min_sats": st.fita_filtro.qtd_min_sats,
         "lado": st.fita_filtro.lado,
@@ -2184,6 +2226,12 @@ fn aplicar_ativo(st: &mut EstadoFeed) {
     if let Some(passos) = r.as_ref().map(|x| x.passos) {
         *r = wt_core::grafico_range::VelasRange::novo(passos, a.tick_micros).ok();
     }
+    drop(r);
+    // parte 2: o Renko também recomeça no passo do ativo novo
+    let mut k = st.renko.borrow_mut();
+    if let Some(n) = k.as_ref().map(|x| x.n) {
+        *k = wt_core::grafico_renko::Renko::novo(n, a.tick_micros).ok();
+    }
 }
 
 /// Zera a sessão viva mantendo o leitor (truncamento): a fita é relida do
@@ -2433,6 +2481,14 @@ fn mesa_fita_abas(estado: State<'_, Arc<Mutex<EstadoFeed>>>, aba: String, filtro
 }
 
 /// r47: liga (passos > 0) ou desliga (0) os candles de range.
+/// parte 2: liga (N ≥ 1; 1 vira 2) ou desliga (0) o Renko "NR"; refeito
+/// desde o início da sessão com a fita já processada.
+fn set_renko(st: &mut EstadoFeed, n: i64) -> Result<(), String> {
+    let novo = if n == 0 { None } else { Some(wt_core::grafico_renko::Renko::novo(n, st.ativo.tick_micros)?) };
+    *st.renko.borrow_mut() = novo;
+    Ok(())
+}
+
 fn set_range(st: &mut EstadoFeed, passos: i64) -> Result<(), String> {
     let novo = if passos == 0 {
         None
@@ -2489,6 +2545,13 @@ fn mesa_set_fluxo(estado: State<'_, Arc<Mutex<EstadoFeed>>>, tipo: String, acumu
                   media: String, periodos: i64) -> Result<Value, String> {
     let mut st = estado.lock().unwrap();
     st.fluxo_op = fluxo_opcoes(&tipo, &acumulo, &media, periodos)?;
+    Ok(estado_json(&st))
+}
+
+#[tauri::command]
+fn mesa_set_renko(estado: State<'_, Arc<Mutex<EstadoFeed>>>, n: i64) -> Result<Value, String> {
+    let mut st = estado.lock().unwrap();
+    set_renko(&mut st, n)?;
     Ok(estado_json(&st))
 }
 
@@ -3908,6 +3971,7 @@ fn main() {
             mesa_agente_parar,
             mesa_set_fita_filtro,
             mesa_set_range,
+            mesa_set_renko,
             mesa_exportar,
             mesa_set_calor,
             mesa_backtest,
@@ -4987,6 +5051,41 @@ mod testes {
         assert!(estado_json(&st)["range"].is_null());
     }
 
+
+    #[test]
+    fn renko_segue_a_fita_e_recomeca_na_sessao_nova() {
+        let tr = |t: i64, hora: i64, p: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": p, "q": "0.10000000", "T": hora, "m": m}});
+        let mut linhas = vec![snapshot(1000)];
+        // sobe de 0,01 em 0,01 por 40 negócios: com 5R (novo tijolo a 5 passos), 7 tijolos
+        for i in 0..40 {
+            let p = format!("{:.2}", 90001.00 + i as f64 * 0.01);
+            linhas.push(tr(i + 1, 1100 + i * 10, &p, i % 4 == 0));
+        }
+        linhas.push(json!({"tipo": "fim_coleta", "received_local_ms": 9000}));
+        let dir = sessao_sintetica("renko", &linhas);
+        let mut st = estado_com(&dir);
+        assert!(estado_json(&st)["renko"].is_null());
+        set_renko(&mut st, 5).unwrap();
+        while processar_proxima(&mut st) {}
+        let e = estado_json(&st);
+        assert_eq!(e["renko"]["n"], 5);
+        assert_eq!(e["renko"]["corpo_micros"], 40_000);
+        let t = e["renko"]["tijolos"].as_array().unwrap();
+        let fechados: Vec<_> = t.iter().filter(|x| x["parcial"] == false).collect();
+        assert_eq!(fechados.len(), 7, "{t:?}");
+        assert!(fechados.iter().all(|x| x["alta"] == true));
+        // compra + venda + desconhecido de todos os tijolos = volume da fita
+        let vol: u64 = t.iter().map(|x| x["vol_sats"].as_u64().unwrap()).sum();
+        assert_eq!(vol, 40 * 10_000_000);
+        // 1R vira 2R; desligar e valores inválidos
+        set_renko(&mut st, 1).unwrap();
+        assert_eq!(estado_json(&st)["renko"]["n"], 2);
+        assert!(set_renko(&mut st, -1).is_err());
+        set_renko(&mut st, 0).unwrap();
+        assert!(estado_json(&st)["renko"].is_null());
+    }
     #[test]
     fn exportar_so_o_que_foi_processado() {
         let tr = |t: i64, hora: i64, p: &str, m: bool| json!({
@@ -5046,6 +5145,38 @@ mod testes {
         let pri = &v[0];
         assert_eq!(pri["saldo_acum_sats"].as_i64().unwrap() as i128,
                    100 * 10_000_000 + pri["liq_sats"].as_i64().unwrap() as i128);
+    }
+
+    #[test]
+    fn cumulative_delta_no_tempo_e_no_range() {
+        let tr = |t: i64, hora: i64, p: &str, q: &str, m: bool| json!({
+            "tipo": "trade", "received_local_ms": hora,
+            "raw": {"e": "trade", "E": hora, "t": t, "p": p, "q": q, "T": hora, "m": m}});
+        let dir = sessao_sintetica("cumdelta", &[
+            snapshot(1000),
+            tr(1, 2_000, "90001.00", "0.10000000", false), // +10
+            tr(2, 2_500, "90001.00", "0.30000000", true),  // −20
+            tr(3, 3_000, "90001.00", "0.50000000", false), // +30
+            tr(4, 6_000, "90001.00", "0.40000000", true),  // −10
+            json!({"tipo": "fim_coleta", "received_local_ms": 9_000}),
+        ]);
+        let mut st = estado_com(&dir);
+        st.range.replace(Some(wt_core::grafico_range::VelasRange::novo(5, 10_000).unwrap()));
+        while processar_proxima(&mut st) {}
+        let le = |x: &Value| ["delta_max_sats", "delta_min_sats"].map(|k| x[k].as_i64().unwrap() / 1_000_000);
+        st.periodo_ui = 1000;
+        let e = estado_json(&st);
+        let v = e["metricas"]["velas"].as_array().unwrap();
+        assert_eq!(v.iter().map(le).collect::<Vec<_>>(), vec![[10, -20], [50, 0], [0, -40]]);
+        assert_eq!(v.iter().map(|x| x["acum_qtd_sats"].as_i64().unwrap() / 1_000_000).collect::<Vec<_>>(), vec![-20, 30, -10]);
+        // 5 s: junta as velas de 1 s sem perder o fundo de −20
+        st.periodo_ui = 5000;
+        let e = estado_json(&st);
+        let v = e["metricas"]["velas"].as_array().unwrap();
+        assert_eq!(v.iter().map(le).collect::<Vec<_>>(), vec![[30, -20], [0, -40]]);
+        let rg = &e["range"]["velas"][0];
+        assert_eq!(le(rg), [30, -20]);
+        assert_eq!(rg["saldo_acum_sats"].as_i64(), Some(-10_000_000));
     }
 
     fn st_negocios_ate(linhas: &[Value], n: usize) -> usize {
