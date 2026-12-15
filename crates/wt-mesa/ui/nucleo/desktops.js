@@ -26,7 +26,7 @@ const desktopFab = (t, ajustes) => ({ id: t.id, nome: t.nome, fabrica: true, jan
 const DESKTOPS_FABRICA = Object.freeze([
   desktopFab({ id: "operacao", nome: "Day Trade", jan: [
     DJ(0, 0, .22, .5, "livro"), DJ(.22, 0, .2, 1, "dom"), DJ(.42, 0, .2, .5, "cotacoes"), DJ(.62, 0, .38, .5, "candles"),
-    DJ(.42, .5, .2, .5, "fita"), DJ(.62, .5, .19, .5, "volpreco"), DJ(.81, .5, .19, .5, "alertas")] }, { saldo: true }),
+    DJ(.42, .5, .2, .5, "fita"), DJ(.62, .5, .19, .5, "volpreco"), DJ(.81, .5, .19, .5, "alertas")] }),
   ...TELAS_FABRICA_V1.filter(t => t.id !== "operacao").map(t => desktopFab(t)),
 ].map(d => Object.freeze(d)));
 const IDS_FABRICA = DESKTOPS_FABRICA.map(d => d.id);

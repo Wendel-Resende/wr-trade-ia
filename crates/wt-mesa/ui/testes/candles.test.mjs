@@ -11,10 +11,11 @@ test("dividirAltura: 70% preços e 30% saldo, saldo com no mínimo 60 px", () =>
   assert.deepEqual({ ...avaliar(c, "dividirAltura(0)") }, { precos: 0, saldo: 0 });
 });
 
-test("o saldo embaixo é um ajuste do desktop e vem ligado no Day Trade", () => {
+test("o saldo embaixo é um ajuste do desktop e não vem ligado em nenhum desktop de fábrica", () => {
   assert.equal(avaliar(c, "limparAjustes({ saldo: true }).saldo"), true);
   assert.equal(avaliar(c, "limparAjustes({ saldo: 'x' }).saldo"), undefined);
-  assert.equal(avaliar(c, "DESKTOPS_FABRICA[0].ajustes.saldo"), true);
+  // regra do usuário: o gráfico abre sem indicador; ele escolhe o que usar
+  assert.equal(avaliar(c, "DESKTOPS_FABRICA.some(d => d.ajustes.saldo === true)"), false);
 });
 
 test("Gráfico se registra no próprio arquivo", () => {

@@ -12,7 +12,7 @@ gráfico.
 - **Guarda sozinho.** Toda mudança fica no desktop e volta igual na próxima
   abertura (chave `wt-mesa.desktops`).
 - **De fábrica:** Day Trade (livro, Super DOM com boleta, monitor, gráfico
-  com saldo, Times & Trades, volume por preço e alertas), Leitura do fluxo,
+  com o saldo à escolha na ⚙, Times & Trades, volume por preço e alertas), Leitura do fluxo,
   Gráficos, Footprint, Repouso e livro, Backtest. Mexer num desktop de
   fábrica cria uma cópia sua com o mesmo nome; **Desktops › voltar aos de
   fábrica** repõe os originais e mantém as cópias.
