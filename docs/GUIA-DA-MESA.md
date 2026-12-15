@@ -5,6 +5,23 @@ para o PowerShell no PC, dentro da pasta do repositório
 (`D:\WR Trade IA\wr-trade-ia`). Tudo aqui é leitura e simulação: a mesa não
 envia ordem real e não usa conta de corretora.
 
+## Visual da parte 1 (2026-12-14)
+
+- A mesa abre no desktop **Day Trade**. Desktops guardam sozinhos; veja
+  `docs/LAYOUTS-MESA.md`.
+- **Aparência:** cor de compra, de venda e do último preço à sua escolha
+  (azul e vermelho são só o padrão); vale para todas as ferramentas e para
+  as janelas soltas. A aparência antiga fica em `wt-mesa.aparencia.v1-backup`.
+- **Super DOM:** fundo neutro, preço colorido no texto, barra proporcional à
+  quantidade e boleta embaixo (Compra, C Merc., Zerar, Inverter, V Merc.,
+  Venda), sempre **SIMULADO** e com aprovação.
+- **Livro:** visões Preços e Ofertas; na Binance a visão por oferta avisa
+  que a fonte não traz ofertas individuais.
+- **Times & Trades:** agressor em texto colorido; abas no rodapé.
+- **Alertas de fluxo:** tabela Hora, Evento, Qtd e Preço; o texto completo
+  aparece ao passar o mouse.
+- Testes da interface, sem internet: `node --test "crates/wt-mesa/ui/testes/*.test.mjs"`.
+
 ## 1. Preparar (uma vez)
 
 ```powershell
