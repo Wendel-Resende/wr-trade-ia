@@ -8,23 +8,6 @@ function dividirAltura(total) {
   const saldo = Math.min(t, Math.max(60, Math.round(t * 0.3)));
   return { precos: t - saldo, saldo };
 }
-const saldoCandlesLigado = () => { const c = document.getElementById("chk-candles-saldo"); return !!(c && c.checked === true); };
-function mostrarSaldoCandles() {
-  const box = document.getElementById("ch-candles-saldo");
-  if (!box) return;
-  const lig = saldoCandlesLigado();
-  box.hidden = !lig;
-  if (lig) {
-    const sec = document.getElementById("sec-candles");
-    box.style.height = `${dividirAltura(sec ? sec.clientHeight : 0).saldo}px`;
-  }
-  if (typeof e_ultimo !== "undefined" && e_ultimo && typeof renderGraficos === "function") renderGraficos(e_ultimo);
-}
-document.addEventListener("DOMContentLoaded", () => {
-  const c = document.getElementById("chk-candles-saldo");
-  if (c) c.addEventListener("change", mostrarSaldoCandles);
-  addEventListener("resize", mostrarSaldoCandles);
-});
 registrarFerramenta({ id: "candles", nome: "Gráfico", arquivo: "ferramentas/candles.js", legada: "sec-candles",
   montar() {}, atualizar() {}, opcoes() {} });
 
@@ -58,7 +41,7 @@ function barrasDoTipo(e) {
     const t = ((e || {}).renko || {}).tijolos || [];
     return { eixo: "ordem", barras: t.map(b => ({ ini_ms: b.ini_ms, fim_ms: b.fim_ms, o: b.o, h: b.max, l: b.min, c: b.c,
       compra_sats: b.compra_sats, venda_sats: b.venda_sats, desconhecido_sats: b.desconhecido_sats,
-      saldo_acum_sats: b.saldo_acum_sats, parcial: !!b.parcial, salto: !!b.salto })) };
+      saldo_acum_sats: b.saldo_acum_sats, vwap_micros: b.vwap_micros ?? null, parcial: !!b.parcial, salto: !!b.salto })) };
   }
   if (p.tipo === "range") {
     const v = ((e || {}).range || {}).velas || [];
@@ -71,7 +54,7 @@ function barrasDoTipo(e) {
     const c = Number(b.vol_buy_sats || 0), s = Number(b.vol_sell_sats || 0);
     return { ini_ms: b.ini_ms, fim_ms: b.ini_ms, o: b.o_micros, h: b.h_micros, l: b.l_micros, c: b.c_micros,
       compra_sats: c, venda_sats: s, desconhecido_sats: Math.max(0, Number(b.vol_sats || 0) - c - s),
-      saldo_acum_sats: b.saldo_acum_sats ?? null, parcial: !!b.parcial, salto: false };
+      saldo_acum_sats: typeof acumVela === "function" ? (acumVela(b) ?? null) : (b.saldo_acum_sats ?? null), parcial: !!b.parcial, salto: false };
   }) };
 }
 // uma barra no estilo escolhido (candle ou barras; a linha é desenhada à parte)

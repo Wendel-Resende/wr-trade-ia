@@ -64,24 +64,8 @@ function indLinha(ts, ys, X, Y, cor, tracejado) {
 }
 // desenho dos indicadores adicionados; velas em ordem, centro de cada vela no eixo
 function indicadoresSvg(vel, per, serie, desvio, X, Y, t0, t1) {
-  let s = "";
-  const ts = vel.map(v => v.ini_ms + per / 2), cs = vel.map(v => v.c_micros);
-  for (const x of ind) {
-    if (x.tipo === "mme" || x.tipo === "mma") s += indLinha(ts, indMedia(cs, x.n, x.tipo), X, Y, x.cor, false);
-    else if (x.tipo === "boll") {
-      const b = indBollinger(cs, x.n, x.k);
-      s += indLinha(ts, b.sup, X, Y, x.cor, true) + indLinha(ts, b.inf, X, Y, x.cor, true) + indLinha(ts, b.meio, X, Y, x.cor, false);
-    } else if (x.tipo === "vwap" && serie.length > 1) {
-      const sv = serie.filter(p => p[0] >= t0 - per && p[0] <= t1 + per);
-      s += indLinha(sv.map(p => p[0]), sv.map(p => p[1]), X, Y, x.cor, false).replace(/stroke-width='1.3'/g, "stroke-width='1.6'");
-    } else if (x.tipo === "vwapb" && Array.isArray(desvio) && desvio.length === serie.length && serie.length > 1) {
-      const tv = serie.map(p => p[0]);
-      for (const m of [1, 2]) for (const sg of [1, -1]) {
-        s += indLinha(tv, serie.map((p, i) => desvio[i][0] === p[0] ? p[1] + sg * m * desvio[i][1] : null), X, Y, x.cor, true);
-      }
-    }
-  }
-  return s;
+  // parte 2: o desenho está em ferramentas/ind-desenho.js
+  return indicadoresTempoSvg(vel, per, serie, desvio, X, Y, t0, t1);
 }
 const indTemVwap = () => ind.some(x => x.tipo === "vwap" || x.tipo === "vwapb");
 // rótulo no estilo do Tryd: "Keltner Channels E [20]", "HiLo Activator [7]"
@@ -210,7 +194,7 @@ function renderGraficos(e) {
   seguro(renderVolLiq, "ch-volliq");
   seguro(renderPerfil, "ch-perfil");
   seguro(renderCvd, "ch-cvd");
-  if (saldoCandlesLigado()) seguro((mm, t) => renderCvd(mm, t, "ch-candles-saldo"), "ch-candles-saldo");
+  seguro(() => renderPaineis(e), "ch-paineis");
   seguro(renderForca, "ch-forca");
   try { renderRange(e.range); } catch (err) { vazio($("ch-range"), "erro ao desenhar: " + err); }
 }
@@ -922,6 +906,10 @@ function renderCandles(m, tr) {
   let lo = Infinity, hi = -Infinity;
   for (const v of vel) { lo = Math.min(lo, v.l_micros); hi = Math.max(hi, v.h_micros); }
   if (indTemVwap()) for (const s of serie) { lo = Math.min(lo, s[1]); hi = Math.max(hi, s[1]); }
+  // parte 2: as bandas e o HiLo entram na escala
+  const barrasT = vel.map(v => ({ o: v.o_micros, h: v.h_micros, l: v.l_micros, c: v.c_micros, ini_ms: v.ini_ms }));
+  const fxi = indicadoresFaixa(barrasT, 0, vel.length);
+  if (fxi) { lo = Math.min(lo, fxi.lo); hi = Math.max(hi, fxi.hi); }
   const pad = (hi - lo) * 0.08 || 100000;
   lo -= pad; hi += pad;
   const X = (t) => PL + (t - t0) / (t1 - t0) * (W - PL - PR);
@@ -989,7 +977,7 @@ function renderCandles(m, tr) {
   s += `<text x='${PL + 4}' y='${PT - 3}' fill='${COR.eixo}' font-size='11'>` +
        `<tspan class='ohlc'>${esc(ATIVO.simbolo)} ${fmtPer(per)} (Abr ${px(ult.o_micros)} Máx ${px(ult.h_micros)} ` +
        `Mín ${px(ult.l_micros)} Fch ${px(ult.c_micros)})</tspan>` +
-       indLegenda() +
+       indLegendaValores(barrasT, vel.length - 1) +
        `</text>`;
   // r65: etiqueta do último preço no eixo, na cor da vela, e linha pontilhada
   const uv = vel[vel.length - 1], yu = Y(uv.c_micros);
@@ -999,6 +987,7 @@ function renderCandles(m, tr) {
       `<rect class='ult-preco' x='${W - PR + 1}' y='${(yu - 8).toFixed(1)}' width='${PR - 2}' height='16' fill='${cu}'/>` +
       `<text x='${W - PR + 6}' y='${(yu + 4).toFixed(1)}' fill='#fff' font-size='11'>${px(uv.c_micros)}</text>`;
   }
+  s += etiquetasIndicadores(barrasT, vel.length - 1, Y, W, PR, PT, H - PB);
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='candles de ${per / 1000} s'>${s}</svg>`;
 }
 

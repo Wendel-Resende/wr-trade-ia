@@ -94,7 +94,7 @@ test("catálogo desta entrega e padrões", () => {
   assert.equal(ev(`IND_CATALOGO.keltner.lugar`), "preco");
 });
 
-test("catalogo_sem_item_que_nao_funciona", { todo: "IND_DESENHO vem na Task 7" }, () => {
+test("catalogo_sem_item_que_nao_funciona", () => {
   const t = carregar(ORDEM_SCRIPTS);
   const falta = avaliar(t, `Object.keys(IND_CATALOGO).filter(id => typeof IND_DESENHO[id] !== "function")`);
   assert.deepEqual([...falta], []);

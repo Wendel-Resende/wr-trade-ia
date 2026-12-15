@@ -668,3 +668,10 @@
   /* ---- parte 2: estilo × periodicidade; no Renko e no Range só valem as linhas de preço */
   #inp-per-n { width: 70px; }
   #sec-candles.eixo-ordem .ferramentas button[data-ferr]:not([data-ferr="nivel"]) { display: none; }
+
+  /* ---- parte 2: painéis de indicadores embaixo do gráfico */
+  #sec-candles .paineis { flex: none; margin-left: 34px; }
+  #sec-candles .chart-painel { border-top: 1px solid var(--line); }
+  #sec-candles .chart-painel svg { display: block; width: 100%; }
+  #sec-candles .painel-tit { font-size: 11px; color: var(--dim); padding: 1px 4px; }
+  #sec-candles .painel-tit b { color: var(--txt); font-weight: 600; }

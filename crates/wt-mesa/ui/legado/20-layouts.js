@@ -11,7 +11,7 @@ function indMudou(redesenharLista) {
 renderIndLista();
 function layoutAtual() {
   return { telas: clonar(telas), tela: tela_i, periodo: Number($("sel-periodo").value), marcas: marcas_on, calor: calor_on,
-           dom_passo: Number($("sel-dom-passo").value), ind: JSON.parse(JSON.stringify(ind)), saldo: $("chk-candles-saldo").checked,
+           dom_passo: Number($("sel-dom-passo").value), ind: JSON.parse(JSON.stringify(ind)),
            grafico: typeof graficoAtual === "function" ? graficoAtual() : undefined, v: 64 };
 }
 // confere cada campo; o que não for válido fica como está
@@ -38,7 +38,6 @@ async function aplicarLayout(bruto) {
   if (!l) return;
   if (l.telas) { telas = clonar(l.telas); tela_i = l.tela; mudouTela(); sincronizarSoltas(true); }
   if (l.ind) aplicarInd(l.ind);
-  if (l.saldo !== undefined) { $("chk-candles-saldo").checked = l.saldo; mostrarSaldoCandles(); }
   // parte 2: sem gráfico guardado = candle no período de tempo
   if (typeof aplicarGrafico === "function") await aplicarGrafico(l.grafico || null);
   if (l.marcas !== undefined && l.marcas !== marcas_on) $("btn-marcas").onclick();
@@ -75,7 +74,7 @@ function abrirDesktops() {
   guardarJson(CHAVE_DESKTOPS, DESK);
   return DESK;
 }
-const ajustesAtuais = () => { const l = layoutAtual(); return { periodo: l.periodo, marcas: l.marcas, calor: l.calor, dom_passo: l.dom_passo, ind: l.ind, saldo: l.saldo, grafico: l.grafico }; };
+const ajustesAtuais = () => { const l = layoutAtual(); return { periodo: l.periodo, marcas: l.marcas, calor: l.calor, dom_passo: l.dom_passo, ind: l.ind, grafico: l.grafico }; };
 const desktopAberto = () => DESK.desktops.find(d => d.id === (telaAtual() || {}).id);
 // guarda o que mudou nas telas; desktop de fábrica mexido ganha id de cópia
 function salvarDesktops() {
