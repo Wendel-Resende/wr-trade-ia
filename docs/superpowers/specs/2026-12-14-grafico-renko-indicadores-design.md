@@ -285,5 +285,19 @@ Este bloco **prevalece** sobre o resto do documento onde houver conflito.
 - **TR - Saldo Acumulado de Agressão:** área ("montanha") verde acima de zero
   e vermelha abaixo, com o valor atual no título; zera a cada dia no modo
   automático (a regra de acúmulo do motor que já existe).
-- **HiLo Activator** aparece no print do usuário; fica fora desta entrega até
-  ele confirmar que faz parte do setup.
+- **HiLo Activator [N]** (confirmado pelo usuário: faz parte do setup;
+  definição da Nelogica, ajuda.nelogica.com.br/hc/pt-br/articles/360049089112):
+  em cada barra, média simples das **máximas** e das **mínimas** das N barras
+  **anteriores** (exemplo oficial, N = 3: máximas 101.990, 101.870 e 101.810
+  → 101.890 na 4ª barra). Fechamento acima da média das máximas vira para
+  alta e mostra a média das mínimas (abaixo, verde); fechamento abaixo da
+  média das mínimas vira para baixa e mostra a média das máximas (acima,
+  vermelho). Uma linha por vez, em escada. Padrão N = 7 (o print).
+- **Keltner pela definição da Nelogica** (ajuda.nelogica.com.br/hc/pt-br/articles/360050360131),
+  substitui a do ATR acima: centro = média do **preço típico** (máx + mín +
+  fech) ÷ 3; bandas = centro ± multiplicador × média da **amplitude** (máx −
+  mín), na mesma janela. Padrão: média **exponencial** de **20** ("Keltner
+  Channels E [20]" no print), multiplicador **1**; configuráveis a média
+  (exponencial ou simples), o período, o multiplicador e a base da banda
+  (amplitude ou ATR). A Nelogica não publica o multiplicador padrão:
+  conferir com o Tryd do usuário quando houver dado da B3.

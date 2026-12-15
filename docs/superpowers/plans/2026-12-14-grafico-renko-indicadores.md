@@ -12,13 +12,15 @@
 
 > **Ajuste (print do Tryd):** onde este plano fala em "tipo" `candle|barras|linha|renko|range`, leia **estilo** (`candle|barras|linha`) × **periodicidade** (`tempo`|`renko`|`range`): Task 3 guarda `grafico: { estilo, periodo: { tipo, ms?, n?, passos? } }` e `limparGrafico` valida as duas partes; Task 6 tem dois seletores (estilo e periodicidade, com os atalhos NR no seletor de periodicidade) e desenha qualquer estilo sobre qualquer periodicidade, Renko com sombra (`max`/`min`), eixo por ordem com rótulos de hora e linha de troca de dia; Task 7 desenha o Keltner só com as bandas (meio opcional, parâmetro `meio: false`), etiquetas de valor no eixo de preço e no cabeçalho, e o Saldo Acumulado como área verde/vermelha.
 
+> **Ajuste (HiLo e Keltner da Nelogica):** o catálogo ganha `hilo` (Tendência, sobre o preço, `maisUsado`, `n = 7`). Task 4: `keltner(barras, { n = 20, media = "exp", mult = 1, base = "amplitude" | "atr", atr = 10 })` com centro na média do preço típico e bandas ± mult × média da amplitude (ou ATR de Wilder); `hilo(barras, { n = 7 }) -> { valor: (number|null)[], alta: (bool|null)[] }` com médias das N barras anteriores; testes `hilo_exemplo_da_nelogica` (máximas 101990, 101870, 101810 → 101890 na 4ª barra) e `hilo_vira_com_o_fechamento`; o teste de Keltner à mão usa a nova fórmula. Task 7 desenha o HiLo em escada (verde embaixo na alta, vermelho em cima na baixa) com valor no cabeçalho e etiqueta no eixo.
+
 ## Global Constraints
 
 - Preço e quantidade inteiros (micros, sats). Agressor só o oficial; `conta == false` fora; desconhecido no volume e fora do saldo.
 - Renko "NR" da Nelogica: `N` ≥ 2 (1 vira 2); corpo `(N−1)·t`; mesmo sentido a `N·t` do fechamento anterior (abre `t` além do fechamento); reversão a `(2N−1)·t` do fechamento anterior (abre `t` além da abertura anterior, no sentido novo); sem sombra.
 - Nenhum indicador nem subpainel ligado por padrão em nenhum desktop.
-- Tipos: `candle`, `barras`, `linha`, `renko`, `range`. Catálogo desta entrega: `mme`, `mma`, `vwap`, `vwapb`, `boll`, `keltner`, `volagr`, `saldoacum`. Nada de item que não funciona.
-- Keltner padrão: média exponencial 20, ATR Wilder 10, multiplicador 2.
+- Tipos: `candle`, `barras`, `linha`, `renko`, `range`. Catálogo desta entrega: `mme`, `mma`, `vwap`, `vwapb`, `boll`, `keltner`, `hilo`, `volagr`, `saldoacum`. Nada de item que não funciona.
+- Keltner padrão (Nelogica): preço típico, média exponencial 20, bandas ± 1 × média da amplitude. HiLo padrão 7.
 - Até 2.000 tijolos/barras de range na tela (`RENKO_EXIBIDAS = RANGE_EXIBIDAS = 2000`).
 - Sem dependência nova; scripts clássicos; testes sem rede; commits pequenos com `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>`; sem push.
 - Comandos: `cargo test -p wt-core grafico_renko`, `cargo test -p wt-mesa renko`, `node --test "crates/wt-mesa/ui/testes/*.test.mjs"`.
