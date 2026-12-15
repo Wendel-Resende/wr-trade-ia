@@ -1,3 +1,36 @@
+# Indicadores e tipos de gráfico (parte 2, 2026-12-14)
+
+**O gráfico abre sem indicador nenhum.** Os indicadores entram pela **janela de
+indicadores** (botão **ƒx** do gráfico ou Ferramentas › indicadores…), no
+modelo do Tryd: busca, categorias, "Mais utilizados" e, à direita, **No
+gráfico**, com parâmetros, cor, esconder (👁) e remover (✕). Um ou mais; o
+mesmo indicador pode entrar mais de uma vez; até 12. Tudo fica guardado no
+desktop. Calculados sobre as barras da periodicidade em uso (tempo, Renko ou
+Range); descrevem o que já aconteceu, não são previsão.
+
+| Indicador | Onde | Padrão | Como é calculado |
+|---|---|---|---|
+| Keltner Channels | sobre o preço | E [20], multiplicador 1, só as bandas | centro = média (exponencial ou simples) do preço típico (máx + mín + fech) ÷ 3; bandas = centro ± multiplicador × média da amplitude (máx − mín) ou ATR de Wilder. Definição publicada pela Nelogica; o multiplicador padrão não é publicado: conferir com o Tryd quando houver dado da B3 |
+| HiLo Activator | sobre o preço | [7] | médias das máximas e das mínimas das N barras anteriores; fechamento acima da média das máximas = alta (mostra a das mínimas, cor de compra); abaixo da média das mínimas = baixa (mostra a das máximas, cor de venda); em escada |
+| TR - Volume de Agressão | painel | saldo | por barra: compra, venda, saldo (compra − venda) ou compra e venda; quantidade na base do ativo; desconhecido fora do saldo (aparece no título) |
+| TR - Saldo Acumulado de Agressão | painel | — | área na cor de compra acima de zero e de venda abaixo; no tempo, o acumulado do motor (opções do fluxo); no Renko, o saldo da sessão no fim de cada tijolo; no Range, a soma das barras recebidas |
+| MME, MMA, Bollinger, VWAP, bandas da VWAP | sobre o preço | como antes | como antes; as bandas da VWAP só no eixo de tempo |
+
+**Estilo × periodicidade.** Estilo: Candlestick, Barras (OHLC) ou Linha.
+Periodicidade: 1 s a 5 min, **Renko NR** (2R, 3R, 4R, 5R, 6R, 10R, 12R, 15R,
+20R ou N livre) ou **Range** (N passos). Renko pela regra da Nelogica: corpo
+`N − 1` passos, novo tijolo a `N` passos do fechamento, reversão a `2N − 1`;
+com sombra (máxima e mínima negociadas). Ao lado do N aparece o tamanho do
+tijolo em preço. **No BTC o passo é 0,01 USDT**: 12R dá tijolo de 0,11 USDT e
+a maioria dos tijolos nasce "de salto" (o preço anda mais de um tijolo entre
+negócios); a tela avisa. Para um tamanho parecido com o 12R do mini índice
+(55 pontos ≈ 0,03% do preço), use algo como 1200R no BTC (≈ 12 USDT). No
+Renko e no Range o eixo é pela ordem das barras, com a hora de cada uma e uma
+linha quando o dia muda; valem as linhas horizontais de preço (níveis e
+alertas); os desenhos presos ao tempo aparecem só na periodicidade de tempo.
+
+O texto abaixo descreve a versão anterior (r31/r64).
+
 # Indicadores no gráfico (r31, sob demanda desde r64)
 
 O gráfico abre **limpo**: sem médias, sem VWAP e sem marcas de agressão.

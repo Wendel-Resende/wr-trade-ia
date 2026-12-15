@@ -12,7 +12,8 @@ function setVisao(v) {
 function desenharPeriodos() {
   const sp = $("sel-periodo"), box = $("graf-periodos");
   if (!sp || !box) return;
-  const h = [...sp.options].map(o => `<button data-per="${o.value}"${o.value === sp.value ? " class='on'" : ""}>${esc(o.textContent)}</button>`).join("");
+  const tempo = typeof GRAF === "undefined" || GRAF.periodo.tipo === "tempo";
+  const h = [...sp.options].map(o => `<button data-per="${o.value}"${tempo && o.value === sp.value ? " class='on'" : ""}>${esc(o.textContent)}</button>`).join("");
   if (box.innerHTML !== h) box.innerHTML = h;
 }
 $("graf-periodos").onclick = (ev) => {

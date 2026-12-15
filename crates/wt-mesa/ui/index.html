@@ -103,10 +103,7 @@
       <div class="ag-nota">Níveis separados por espaço, de −500 a 1000, até 12. No Fibonacci de preço, 0% fica no ponto final e 100% no inicial. A projeção sai do 3º ponto com a distância do 1º ao 2º. Desenho na tela, não é previsão.</div>
     </div>
   </details>
-  <details id="det-ind" class="menu sub">
-    <summary class="sub" title="médias, Bollinger e VWAP sobre os candles; o gráfico abre sem nenhum, cada um entra quando você adicionar; descrevem o que já aconteceu, não são previsão">indicadores</summary>
-    <div class="layout-menu"><div class="ind-lista" data-ind-host="menu"></div></div>
-  </details>
+  <div class="mn-linha"><button id="btn-ind-menu" title="abre a janela de indicadores do gráfico">indicadores…</button></div>
       <div class="mn-linha">
   <button id="btn-som" title="toca um aviso curto a cada alerta novo (desligado por padrão)">som: não</button>
       </div>
@@ -261,7 +258,6 @@
         nível <input id="inp-nivel" type="text" inputmode="decimal" placeholder="preço (vazio = último)" />
         <button id="btn-nivel">+ nível</button>
         <label title="posição, preço médio, ordens abertas e execuções do simulador sobre os candles; tudo simulado, nada sai da mesa"><input id="chk-sim-grafico" type="checkbox" checked> simulador</label>
-        <label title="saldo de agressão acumulado embaixo do gráfico, no mesmo eixo de tempo"><input id="chk-candles-saldo" type="checkbox"> saldo acumulado embaixo</label>
         <span id="niveis-lista"></span>
         <span id="desenhos-lista"></span>
         <span id="niveis-nota" class="nota-nivel"></span>
@@ -289,6 +285,10 @@
       </div>
       <div class="graf-topo">
         <span id="graf-periodos" class="graf-periodos" role="group" aria-label="período"></span>
+        <select id="sel-renko" title="periodicidade atemporal: Renko NR (regra do Tryd/Profit) ou Range"></select>
+        <input id="inp-per-n" type="number" min="2" max="100000" step="1" hidden title="N do Renko (NR) ou passos do Range">
+        <span id="per-tam" class="per-tam" title="corpo do tijolo em preço: (N − 1) passos do ativo"></span>
+        <select id="sel-estilo" title="estilo do gráfico"><option value="candle">Candlestick</option><option value="barras">Barras</option><option value="linha">Linha</option></select>
         <select id="sel-periodo" title="período dos candles, volume, saldo por intervalo e footprint, pela recepção dos executados; VWAP e totais da sessão não mudam">
     <option value="1000" selected>1 s</option>
     <option value="5000">5 s</option>
@@ -301,10 +301,7 @@
         <button id="btn-zoom-" title="afastar: mostra mais tempo no recorte (-)">−</button>
         <button id="btn-zoom+" title="aproximar: mostra menos tempo, velas maiores (+)">+</button>
         <button id="btn-fim" title="voltar ao trecho mais recente e acompanhar as atualizações (F)">⇥</button>
-        <details id="det-ind-graf" class="menu">
-          <summary title="adicionar, configurar e remover indicadores do gráfico; o gráfico abre sem nenhum">ƒx<span id="ind-qtd"></span></summary>
-          <div class="layout-menu"><div class="ind-lista" data-ind-host="grafico"></div></div>
-        </details>
+        <button id="btn-ind" title="indicadores: escolha um ou mais; o gráfico abre sem nenhum">ƒx<span id="ind-qtd"></span></button>
       </div>
       <div class="graf-linha">
         <div class="ferramentas" role="toolbar" aria-label="ferramentas de desenho">
@@ -332,7 +329,7 @@
         </div>
         <div class="chart" id="ch-candles"></div>
       </div>
-      <div class="chart chart-saldo" id="ch-candles-saldo" hidden></div>
+      <div class="paineis" id="ch-paineis" hidden></div>
     </section>
     <section id="sec-volliq">
       <h2 id="h2-volliq">volume e saldo por intervalo (1 s)</h2>
@@ -634,6 +631,7 @@
 <script src="nucleo/cores.js"></script>
 <script src="nucleo/desktops.js"></script>
 <script src="nucleo/catalogo.js"></script>
+<script src="nucleo/indicadores.js"></script>
 <script src="nucleo/registro.js"></script>
 <script src="nucleo/molde.js"></script>
 <script src="legado/00-comum.js"></script>
@@ -646,7 +644,9 @@
 <script src="ferramentas/agente.js"></script>
 <script src="ferramentas/livro.js"></script>
 <script src="ferramentas/dom.js"></script>
+<script src="ferramentas/janela-ind.js"></script>
 <script src="ferramentas/candles.js"></script>
+<script src="ferramentas/ind-desenho.js"></script>
 <script src="legado/10-graficos.js"></script>
 <script src="ferramentas/forca-cvd.js"></script>
 <script src="ferramentas/coloracao.js"></script>

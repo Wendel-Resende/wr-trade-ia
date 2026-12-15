@@ -41,7 +41,8 @@ function aplicarAtivo(a) {
     }
   }
 }
-const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
+// let (não const): os testes trocam por um espião
+let invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
 const $ = (id) => document.getElementById(id);
 
 // Motivos como TEXTO LITERAL: nunca markup, nunca innerHTML.

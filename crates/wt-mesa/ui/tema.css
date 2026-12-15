@@ -638,3 +638,41 @@
   .alertas-tab td.cC { color: var(--compra); } .alertas-tab td.cV { color: var(--venda); } .alertas-tab td.cU { color: #8a929c; }
   .alertas-tab tr.novo td { background: var(--ultimo-fundo); }
   body.tema-wr .dom-boleta .db-linha { flex-wrap: wrap; row-gap: 3px; } body.tema-wr .dom-boleta .db-sim { white-space: nowrap; }
+
+  /* ---- parte 2: janela de indicadores */
+  #janela-ind { position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; }
+  #janela-ind[hidden] { display: none; }
+  #janela-ind .ji-caixa { width: min(980px, 94vw); height: min(620px, 88vh); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; display: flex; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,.6); }
+  #janela-ind .ji-topo { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  #janela-ind .ji-qtd { color: var(--dim); font-size: 11px; }
+  #janela-ind .ji-esp { flex: 1; }
+  #janela-ind .ji-corpo { flex: 1; min-height: 0; display: grid; grid-template-columns: 200px 1fr 330px; }
+  #janela-ind .ji-esq, #janela-ind .ji-centro, #janela-ind .ji-dir { padding: 10px; overflow: auto; min-height: 0; }
+  #janela-ind .ji-esq { border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+  #janela-ind .ji-dir { border-left: 1px solid var(--line); }
+  #janela-ind .ji-busca { width: 100%; }
+  #janela-ind .ji-cats button { display: block; width: 100%; text-align: left; margin: 1px 0; background: transparent; border-color: transparent; }
+  #janela-ind .ji-cats button.on { background: var(--panel2); border-color: var(--line); color: var(--txt); }
+  #janela-ind .ji-titulo { font-weight: 600; margin: 2px 0 8px; }
+  #janela-ind .ji-lista { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; }
+  #janela-ind .ji-cartao { text-align: left; padding: 8px 10px; height: auto; display: flex; flex-direction: column; gap: 3px; background: var(--panel2); }
+  #janela-ind .ji-cartao:hover { border-color: var(--ultimo); }
+  #janela-ind .ji-cat { font-size: 10px; color: var(--dim); }
+  #janela-ind .ji-item { border: 1px solid var(--line); border-radius: 4px; padding: 6px; margin-bottom: 6px; background: var(--panel2); }
+  #janela-ind .ji-item.oculto { opacity: .5; }
+  #janela-ind .ji-item-cab { display: flex; align-items: center; gap: 6px; }
+  #janela-ind .ji-item-cab input[type=color] { width: 22px; height: 18px; padding: 0; border: 0; background: none; }
+  #janela-ind .ji-params { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 5px; font-size: 11px; color: var(--dim); }
+  #janela-ind .ji-params input[type=number] { width: 62px; }
+
+  /* ---- parte 2: estilo × periodicidade; no Renko e no Range só valem as linhas de preço */
+  #inp-per-n { width: 70px; }
+  #sec-candles.eixo-ordem .ferramentas button[data-ferr]:not([data-ferr="nivel"]) { display: none; }
+
+  /* ---- parte 2: painéis de indicadores embaixo do gráfico */
+  #sec-candles .paineis { flex: none; margin-left: 34px; }
+  #sec-candles .chart-painel { border-top: 1px solid var(--line); }
+  #sec-candles .chart-painel svg { display: block; width: 100%; }
+  #sec-candles .painel-tit { font-size: 11px; color: var(--dim); padding: 1px 4px; }
+  #sec-candles .painel-tit b { color: var(--txt); font-weight: 600; }
+  #sec-candles .per-tam { color: var(--dim); font-size: 11px; white-space: nowrap; }

@@ -8,41 +8,11 @@ function indMudou(redesenharLista) {
   if (typeof publicarTela === "function") publicarTela();
   if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
 }
-document.addEventListener("click", (ev) => {
-  const b = ev.target;
-  if (!b || !b.closest) return;
-  const host = b.closest("[data-ind-host]");
-  if (!host) return;
-  if (b.matches("[data-ind-add]")) {
-    if (ind.length >= IND_MAX) return;
-    const novo = indNovo(host.querySelector("[data-ind-tipo]").value);
-    if (novo) { ind.push(novo); indMudou(true); }
-  } else if (b.matches("[data-ind-rem]")) {
-    const i = Number(b.closest("[data-ind-i]").dataset.indI);
-    if (ind[i]) { ind.splice(i, 1); indMudou(true); }
-  }
-});
-document.addEventListener("change", (ev) => {
-  const c = ev.target;
-  if (!c || !c.closest || !c.closest("[data-ind-host]")) return;
-  const it = c.closest("[data-ind-i]");
-  const x = it ? ind[Number(it.dataset.indI)] : null;
-  if (!x) return;
-  if (c.matches("[data-ind-n]")) {
-    const n = Math.round(Number(c.value));
-    if (n >= 2 && n <= 500) x.n = n;
-  } else if (c.matches("[data-ind-k]")) {
-    const k = Number(c.value);
-    if (k >= 0.5 && k <= 5) x.k = k;
-  } else if (c.matches("[data-ind-cor]")) {
-    if (/^#[0-9a-fA-F]{6}$/.test(c.value)) x.cor = c.value.toLowerCase();
-  } else return;
-  indMudou(true);
-});
 renderIndLista();
 function layoutAtual() {
   return { telas: clonar(telas), tela: tela_i, periodo: Number($("sel-periodo").value), marcas: marcas_on, calor: calor_on,
-           dom_passo: Number($("sel-dom-passo").value), ind: JSON.parse(JSON.stringify(ind)), saldo: $("chk-candles-saldo").checked, v: 64 };
+           dom_passo: Number($("sel-dom-passo").value), ind: JSON.parse(JSON.stringify(ind)),
+           grafico: typeof graficoAtual === "function" ? graficoAtual() : undefined, v: 64 };
 }
 // confere cada campo; o que não for válido fica como está
 function limparLayout(l) {
@@ -54,6 +24,8 @@ function limparLayout(l) {
   if (typeof l.calor === "boolean") ok.calor = l.calor;
   if ([1, 10, 100, 1000].includes(l.dom_passo)) ok.dom_passo = l.dom_passo;
   if (typeof l.saldo === "boolean") ok.saldo = l.saldo;
+  const g = limparGrafico(l.grafico);
+  if (g) ok.grafico = g;
   // layout de antes das telas: os painéis de cima não valem mais
   const t = limparTelas(l.telas);
   if (t) { ok.telas = t; ok.tela = Number.isInteger(l.tela) && l.tela >= 0 && l.tela < t.length ? l.tela : 0; }
@@ -66,7 +38,8 @@ async function aplicarLayout(bruto) {
   if (!l) return;
   if (l.telas) { telas = clonar(l.telas); tela_i = l.tela; mudouTela(); sincronizarSoltas(true); }
   if (l.ind) aplicarInd(l.ind);
-  if (l.saldo !== undefined) { $("chk-candles-saldo").checked = l.saldo; mostrarSaldoCandles(); }
+  // parte 2: sem gráfico guardado = candle no período de tempo
+  if (typeof aplicarGrafico === "function") await aplicarGrafico(l.grafico || null);
   if (l.marcas !== undefined && l.marcas !== marcas_on) $("btn-marcas").onclick();
   if (l.calor !== undefined && l.calor !== calor_on) await $("btn-calor").onclick();
   if (l.periodo && String(l.periodo) !== $("sel-periodo").value) {
@@ -101,7 +74,7 @@ function abrirDesktops() {
   guardarJson(CHAVE_DESKTOPS, DESK);
   return DESK;
 }
-const ajustesAtuais = () => { const l = layoutAtual(); return { periodo: l.periodo, marcas: l.marcas, calor: l.calor, dom_passo: l.dom_passo, ind: l.ind, saldo: l.saldo }; };
+const ajustesAtuais = () => { const l = layoutAtual(); return { periodo: l.periodo, marcas: l.marcas, calor: l.calor, dom_passo: l.dom_passo, ind: l.ind, grafico: l.grafico }; };
 const desktopAberto = () => DESK.desktops.find(d => d.id === (telaAtual() || {}).id);
 // guarda o que mudou nas telas; desktop de fábrica mexido ganha id de cópia
 function salvarDesktops() {
