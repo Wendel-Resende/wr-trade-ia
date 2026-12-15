@@ -1,26 +1,6 @@
 // r65: quantidade sem zeros à direita ("0.02500000" vira "0.025")
 const qtdTxt = (s) => typeof s === "string" && s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
-function renderFita(rows) {
-  const corpo = $("fita-corpo");
-  corpo.innerHTML = rows.map(r => {
-    const ag = r.agressor === "buy" ? "<span class='ag-compra'>Comprador</span>"
-             : r.agressor === "sell" ? "<span class='ag-venda'>Vendedor</span>"
-             : "<span class='ag-desc'>Desconhecido</span>";
-    const liq = r.saldo_liquido_btc;
-    const cls = liq.startsWith("-") ? "neg" : "pos";
-    const lin = r.agressor === "buy" ? "lc" : r.agressor === "sell" ? "lv" : "ld"; // r62: linha na cor do agressor
-    return `<tr class='${lin}${r.grande ? " grande" : ""}'><td class='txt'>${r.hora_recep.slice(11)}</td><td>${qtdTxt(r.qtd_btc)}</td><td>${r.preco}</td>`
-         + `<td class='corr txt'>${r.compradora ?? "–"}</td><td class='corr txt'>${r.vendedora ?? "–"}</td><td class='txt'>${ag}</td>`
-         + `<td class='${cls}'>${qtdTxt(liq)}</td><td class='tid'>${r.t}</td></tr>`;
-  }).join("");
-  // r59: colunas de corretora só quando a fonte informa (B3); Binance não tem
-  $("fita").classList.toggle("com-corretora", rows.some(r => r.compradora != null || r.vendedora != null));
-  // negócio mais recente visível (a menos que o usuário tenha subido a fita)
-  if (scroll_fita_ok) {
-    const el = $("sec-fita");
-    el.scrollTop = el.scrollHeight;
-  }
-}
+// renderFita: ferramentas/fita.js
 let scroll_fita_ok = true;
 // Filtro da fita (Times & Trades): quantidade na base do ativo → 1e-8.
 function filtroFitaArgs() {

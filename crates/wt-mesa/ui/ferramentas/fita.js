@@ -1,3 +1,28 @@
+// Times & Trades (parte 1): Hora, Qtd, Preço, corretoras (só onde a fonte
+// informa), Agressor em texto colorido e Saldo. As abas (Negócios, Ordem
+// Original, Compradores, Vendedores, Saldo, Evolução) são as visões do
+// rodapé da janela; o filtro fica na ⚙.
+const classeAgressor = (lado) => lado === "buy" ? "cC" : lado === "sell" ? "cV" : "cU";
+function renderFita(rows) {
+  const corpo = $("fita-corpo");
+  corpo.innerHTML = rows.map(r => {
+    const ag = `<span class='${classeAgressor(r.agressor)}'>${r.agressor === "buy" ? "Comprador" : r.agressor === "sell" ? "Vendedor" : "Desconhecido"}</span>`;
+    const liq = r.saldo_liquido_btc;
+    const cls = liq.startsWith("-") ? "neg" : "pos";
+    const lin = r.agressor === "buy" ? "lc" : r.agressor === "sell" ? "lv" : "ld"; // r62: linha na cor do agressor
+    return `<tr class='${lin}${r.grande ? " grande" : ""}'><td class='txt'>${r.hora_recep.slice(11)}</td><td>${qtdTxt(r.qtd_btc)}</td><td>${r.preco}</td>`
+         + `<td class='corr txt'>${r.compradora ?? "–"}</td><td class='corr txt'>${r.vendedora ?? "–"}</td><td class='txt'>${ag}</td>`
+         + `<td class='${cls}'>${qtdTxt(liq)}</td><td class='tid'>${r.t}</td></tr>`;
+  }).join("");
+  // r59: colunas de corretora só quando a fonte informa (B3); Binance não tem
+  $("fita").classList.toggle("com-corretora", rows.some(r => r.compradora != null || r.vendedora != null));
+  // negócio mais recente visível (a menos que o usuário tenha subido a fita)
+  if (scroll_fita_ok) {
+    const el = $("sec-fita");
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
 // ---- r59: fita em abas (Times & Trades): Negócios, Ordem Original,
 // Compradores, Vendedores, Saldo e Evolução no tempo. As abas além de
 // Negócios pedem ao motor (mesa_fita_abas) só enquanto a fita está na tela.
@@ -31,6 +56,7 @@ function desenharAbasFita() {
 function trocarAbaFita(k) {
   if (!FITA_ABAS.some(a => a[0] === k)) return;
   fita_aba = k; guardarJson("wt-mesa.fita-aba", k);
+  prefsDe("fita").guardar("visao", k);
   fita_abas_dados = null; fita_abas_ms = 0;
   desenharAbasFita();
   $("fita-aba-corpo").innerHTML = "<div class='nd'>calculando...</div>";
@@ -353,3 +379,10 @@ function renderPerfil(m) {
   box.innerHTML = `<svg viewBox='0 0 ${W} ${H}' role='img' aria-label='perfil de volume por preço'>${s}</svg>`;
 }
 
+
+// a visão escolhida no rodapé é a aba da fita (mesma chave de antes também)
+if (prefsDe("fita").ler("visao", null) === null) prefsDe("fita").guardar("visao", fita_aba);
+registrarFerramenta({ id: "fita", nome: "Times & Trades", arquivo: "ferramentas/fita.js", legada: "sec-fita",
+  visoes: FITA_ABAS.map(([id, nome]) => ({ id, nome })),
+  montar() {}, opcoes() {},
+  atualizar() { const v = prefsDe("fita").ler("visao", fita_aba); if (v !== fita_aba) trocarAbaFita(v); } });
