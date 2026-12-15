@@ -204,7 +204,9 @@ function renderGraficos(e) {
   const seguro = (fn, id) => {
     try { fn(m, tr); } catch (err) { vazio($(id), "erro ao desenhar: " + err); }
   };
-  seguro(renderCandles, "ch-candles");
+  // parte 2: periodicidade de tempo no eixo de tempo; Renko e Range por ordem
+  if (GRAF.periodo.tipo === "tempo") seguro(renderCandles, "ch-candles");
+  else seguro(() => renderOrdinal(e), "ch-candles");
   seguro(renderVolLiq, "ch-volliq");
   seguro(renderPerfil, "ch-perfil");
   seguro(renderCvd, "ch-cvd");
@@ -943,11 +945,21 @@ function renderCandles(m, tr) {
     `width='${W - PL - PR}' height='${H - PT - PB + 6}'/></clipPath><g clip-path='url(#clip-c)'>`;
   if (calor_on) plot += calorSvg(m.mapa_calor, X, Y, t0, t1); // por baixo de tudo
   const cores = coresDasVelas(vel); // r57: regras de coloração
+  // parte 2: estilo Linha = fechamentos ligados; Barras = OHLC
+  if (GRAF.estilo === "linha") {
+    const pts = vel.filter(v => !tr || interseca(v, tr, per)).map(v => `${X(v.ini_ms + per / 2).toFixed(1)},${Y(v.c_micros).toFixed(1)}`).join(" ");
+    plot += `<polyline fill='none' stroke='${COR.eixo}' stroke-width='1.4' points='${pts}'/>`;
+  }
   for (let i = 0; i < vel.length; i++) {
     const v = vel[i];
     if (tr && !interseca(v, tr, per)) continue; // critério único de interseção
+    if (GRAF.estilo === "linha") continue;
     const x = X(v.ini_ms + per / 2);
     const cor = cores[i];
+    if (GRAF.estilo === "barras") {
+      plot += barraSvg("barras", x, cw, { o: v.o_micros, h: v.h_micros, l: v.l_micros, c: v.c_micros, parcial: v.parcial }, Y, cor);
+      continue;
+    }
     s += `<line x1='${x.toFixed(1)}' y1='${Y(v.h_micros).toFixed(1)}' x2='${x.toFixed(1)}' y2='${Y(v.l_micros).toFixed(1)}' stroke='${cor}'/>`;
     const yO = Y(v.o_micros), yC = Y(v.c_micros);
     const top = Math.min(yO, yC), hgt = Math.max(1, Math.abs(yO - yC));

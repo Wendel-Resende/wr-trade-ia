@@ -664,3 +664,7 @@
   #janela-ind .ji-item-cab input[type=color] { width: 22px; height: 18px; padding: 0; border: 0; background: none; }
   #janela-ind .ji-params { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 5px; font-size: 11px; color: var(--dim); }
   #janela-ind .ji-params input[type=number] { width: 62px; }
+
+  /* ---- parte 2: estilo × periodicidade; no Renko e no Range só valem as linhas de preço */
+  #inp-per-n { width: 70px; }
+  #sec-candles.eixo-ordem .ferramentas button[data-ferr]:not([data-ferr="nivel"]) { display: none; }
