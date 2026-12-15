@@ -168,7 +168,7 @@ async function atualizar() {
       ? "—" : `${q.idade_bolsa_ms} ms`;
     // Modo explícito: replay (padrão) ou leitura pública ao vivo.
     $("chip-modo").textContent = e.ao_vivo
-      ? "AO VIVO — dados públicos (sem conta, sem sinal)"
+      ? "AO VIVO — só dados (sem ordens, sem sinal)"
       : "(somente replay, offline — sem conta, sem sinal)";
     const av = $("chip-aviso");
     if (av) {
@@ -200,7 +200,7 @@ async function atualizar() {
     if (rodape_modo !== rodape) {
       rodape_modo = rodape;
       $("aviso").textContent = e.ao_vivo
-        ? `Leitura pública ao vivo (Binance Spot ${ATIVO.simbolo}, dados públicos; sem conta, sem sinal): a mesa lê a fita gravada pelo procedimento oficial de captura com o mesmo motor do replay. Parada manual encerra a captura com segurança e preserva a fita; sem fim_coleta a captura é INCOMPLETA. Idade e estado vêm de relógio real por fonte (profundidade, negócios, bolsa).`
+        ? `Leitura ao vivo (${ehSimulado(ATIVO.simbolo) ? "MERCADO SIMULADO" : ATIVO.mercado === "b3" ? "B3" : "Binance Spot"} ${ATIVO.simbolo}, só dados; sem ordens, sem sinal): a mesa lê a fita gravada pelo procedimento oficial de captura com o mesmo motor do replay. Parada manual encerra a captura com segurança e preserva a fita; sem fim_coleta a captura é INCOMPLETA. Idade e estado vêm de relógio real por fonte (profundidade, negócios, bolsa).`
         : `Dados gravados (replay): processamento sequencial pela gravação, sem evento futuro. Preço em ${ATIVO.cotacao}, quantidade em ${ATIVO.base} (1e-8 na origem). Idade e estado vêm do mesmo motor do replay. Lado desconhecido entra no volume e fica fora do saldo. Nenhum sinal de compra/venda nesta fatia.`;
     }
     renderLivro(q);

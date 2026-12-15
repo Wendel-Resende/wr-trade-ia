@@ -43,6 +43,35 @@ função da DLL seja usada ali. Por isso:
 - detalhes de ordem (`GetOrderDetails`), livro (`GetPriceGroup`) e posição
   são lidos depois, por `ProfitConnector::pump`, fora do callback.
 
+## Ligação com a mesa (2026-12-15)
+
+A DLL roda num programa separado, `wt_gravar_profit`, que grava no formato de
+fita da mesa. Se a DLL travar, a mesa continua. Caminho: callbacks → fila →
+gravador → fita → o mesmo motor da Binance.
+
+- **Ao vivo:** menu Arquivo, símbolo WIN ou WDO (ex.: `WINZ26`), "iniciar ao
+  vivo". Grava até parar. Parar, fechar ou derrubar a mesa fecha a fita inteira.
+- **Pregão passado:** menu Arquivo, "pregão passado": contrato, dia e horário
+  de Brasília. Só negócios: a DLL não entrega o livro do passado, então livro,
+  simulador de ordens e agente ficam sem dados. A hora de recepção gravada é a
+  hora do negócio.
+- **Simulada:** `WINSIM` e `WDOSIM` usam uma DLL simulada, com mercado
+  inventado, sem assinatura. Só esses dois nomes, que não existem na B3: dado
+  inventado nunca leva o nome de um contrato real, e o rodapé avisa.
+- **Lacuna:** negócio perdido ou queda do market data encerra a gravação ali,
+  com o motivo na tela. O que veio antes continua válido.
+- **Leilão:** o livro fica suspenso até haver preço real de novo.
+- **Correção da bolsa:** no pregão passado é aplicada; ao vivo fica gravada e
+  contada (`correcoes_nao_aplicadas`), mas não muda volume nem saldo.
+- `WR_B3_FONTE=mt5` volta ao gravador do MT5. `PROFIT_DLL` muda o caminho da DLL.
+
+Medido com dados simulados (599.159 negócios, 9h30): baixar e abrir em 8 s, ir
+ao fim em 6 s, 1,3 GB de memória. Um pregão real pode ter mais negócios: abra
+por trechos enquanto isso não for otimizado.
+
+Conferido em 2026-12-15 sem carregar a DLL: todas as funções usadas pelo
+conector existem na tabela de exportação da `ProfitDLL.dll` x64 da pasta.
+
 ## Segurança
 
 - Modo padrão: **só dados** (`DLLInitializeMarketLogin`). Nesse modo toda
@@ -91,6 +120,8 @@ contra conta.
 - Leitura de `GetOrderDetails` em duas chamadas (tamanhos, depois textos).
 - `EnumerateAllOrders`, `GetPositionV2` (versão 1) e o lado da posição
   (`OpenSide` 1 compra, 2 venda).
+- `GetHistoryTrades`: formato das datas, aviso de fim (`TC_LAST_PACKET`),
+  ordem de entrega e quantos dias para trás alcança.
 - `SendOrder` versão 1, alteração, cancelamento e zeragem.
 - Fuso do horário dos negócios (assumido UTC-3).
 - Só x64; 32 bits não é suportado.
@@ -104,12 +135,12 @@ contra conta.
   `unparsed_orders`); a reconciliação a marca como desconhecida.
 - `cancel_all` não informa quantas ordens cancelou: cada cancelamento chega
   pelo callback.
-- A ligação com a tela e com o MCP fica para depois do teste da fita no
-  Windows.
+- A ligação com o MCP fica para depois do teste com a DLL real.
+- Chave, usuário e senha ainda são lidos só de variáveis de ambiente.
 
 ## Testes
 
-`cargo test -p wt-core --lib connectors::profit`: 26 testes, cobrindo
+`cargo test -p wt-core --lib connectors::profit`: 31 testes, cobrindo
 layout, cópia dos callbacks, fila cheia, agressor oficial, horário,
 sequência, duplicados, correções, ligação com o motor de fluxo, livro em
 lote e em leilão, modo só dados, estado do roteamento, códigos de envio e de

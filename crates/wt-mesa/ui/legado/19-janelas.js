@@ -214,7 +214,8 @@ function renderStatus(e) {
   if (!$("barra-status")) return;
   const modo = !e ? "sem sessão" : e.bloqueado || (e.motivos && e.motivos.length) ? "sessão bloqueada"
     : !e.sessao ? (e.ao_vivo ? "aguardando a leitura ao vivo" : "sem sessão")
-    : e.ao_vivo ? "dados públicos da Binance ao vivo" : "replay da gravação";
+    : (ehSimulado(ATIVO.simbolo) ? "MERCADO SIMULADO (inventado) · " : "")
+      + (!e.ao_vivo ? "replay da gravação" : ehSimulado(ATIVO.simbolo) ? "ao vivo" : ATIVO.mercado === "b3" ? "B3 ao vivo pela ProfitDLL, só dados" : "dados públicos da Binance ao vivo");
   $("st-modo").textContent = `${modo} · sem conexão com corretora`;
   $("st-modo").title = (($("aviso") || {}).textContent || "").replace(/\s+/g, " ").trim();
   $("st-hora").textContent = e && e.sessao && e.relogio_ms ? fmtDataHora(e.relogio_ms) : "—";

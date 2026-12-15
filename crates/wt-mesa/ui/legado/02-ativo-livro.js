@@ -59,7 +59,7 @@ function badgeEstado(texto) {
   const el = $("estado");
   el.textContent = texto || "—";
   el.className = "badge " + (texto && texto.startsWith("valido") ? "valido"
-                 : texto && texto.startsWith("final_captura") ? "final"
+                 : texto && (texto.startsWith("final_captura") || texto.startsWith("só negócios")) ? "final"
                  : texto && (texto.startsWith("defasado")
                              || texto.startsWith("pausado")) ? "defasado"
                  : "ressinc");

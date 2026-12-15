@@ -18,10 +18,19 @@
       </div>
       <div class="mn-linha">
   <input id="inp-simbolo" value="BTCUSDT" size="9" maxlength="20" style="display:none"
-         title="ativo da leitura ao vivo (mercado à vista da Binance, ex.: ETHUSDT, SOLUSDT); vale no próximo iniciar" />
+         title="ativo da leitura ao vivo: Binance à vista (ex.: BTCUSDT, ETHUSDT) ou B3 pela ProfitDLL (ex.: WINZ26, WDOF27). WINSIM e WDOSIM são simulados, para teste. Vale no próximo iniciar" />
   <button id="btn-vivo" class="warn" style="display:none" 
           title="para o processo de captura pública; o replay não é afetado">parar ao vivo</button>
       </div>
+      <div class="mn-linha" title="pregão passado da B3 pela ProfitDLL, no horário de Brasília: só negócios, sem livro">
+  <span>pregão passado:</span>
+  <input id="inp-preg-simbolo" value="WINSIM" size="8" maxlength="20" title="contrato da B3, ex.: WINZ26 ou WDOF27; WINSIM e WDOSIM são simulados, para teste">
+  <input id="inp-preg-dia" type="date" title="dia do pregão">
+  <input id="inp-preg-de" type="time" value="09:00" title="das (horário de Brasília)">
+  <input id="inp-preg-ate" type="time" value="10:00" title="até (horário de Brasília)">
+  <button id="btn-pregao">abrir pregão</button>
+      </div>
+      <div id="preg-nota" class="dica" style="display:none"></div>
       <div class="mn-linha">
   <button id="btn-exportar" title="grava em CSV os negócios, as velas do período na tela e o volume por preço já processados, numa pasta exportacoes dentro da pasta da sessão (E)">exportar CSV</button>
       </div>
@@ -661,6 +670,7 @@
 <script src="legado/20-layouts.js"></script>
 <script src="ferramentas/foot.js"></script>
 <script src="ferramentas/repouso.js"></script>
+<script src="ferramentas/b3.js"></script>
 <script src="legado/23-atalhos-replay.js"></script>
 </body>
 </html>

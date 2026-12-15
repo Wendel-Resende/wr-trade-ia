@@ -40,6 +40,10 @@ pub enum RawEvent {
     /// `TStateCallback`.
     State { kind: i32, result: i32 },
     Trade(RawTrade),
+    /// `SetHistoryTradeCallbackV2`: negócio de pregão passado. `trade` vem
+    /// vazio quando a tradução falhou (`code`) ou quando o aviso de fim veio
+    /// sem negócio (`code` = 0). `last` é a flag `TC_LAST_PACKET`.
+    History { trade: Option<RawTrade>, code: i32, last: bool },
     /// `TConnectorOrderCallback`: só o identificador; detalhes são lidos
     /// depois com `GetOrderDetails`.
     OrderChanged { local_id: i64, cl_ord_id: String },
@@ -86,6 +90,14 @@ impl CallbackSink {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+}
+
+impl CallbackSink {
+    /// Espera por espaço na fila. Só para a fonte simulada; a DLL de verdade
+    /// usa [`CallbackSink::push`], que nunca espera.
+    pub(super) fn push_wait(&self, ev: RawEvent) -> bool {
+        self.tx.send(ev).is_ok()
     }
 }
 
@@ -140,6 +152,15 @@ pub mod copy {
             flags,
             received_ms,
         })
+    }
+
+    /// Negócio do histórico: mesma cópia do negócio ao vivo.
+    pub unsafe fn history(a: *const AssetIdentifier, t: &ConnectorTrade, flags: u32) -> RawEvent {
+        let last = flags & TC_LAST_PACKET != 0;
+        match trade(a, t, flags, now_ms()) {
+            RawEvent::Trade(t) => RawEvent::History { trade: Some(t), code: 0, last },
+            _ => RawEvent::History { trade: None, code: 0, last },
+        }
     }
 
     pub unsafe fn order(id: *const OrderIdentifier) -> RawEvent {
