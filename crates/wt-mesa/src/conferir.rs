@@ -123,6 +123,8 @@ struct Bruto {
     lado: usize,
     recep: i64,
     conta: bool,
+    /// Corretoras (compradora, vendedora), só onde a fonte informa.
+    corretoras: (Option<u64>, Option<u64>),
 }
 
 fn bruto_da_linha(v: &Value) -> Option<(i64, Option<i64>, Option<u64>, usize, i64)> {
@@ -297,12 +299,43 @@ fn checar_ponto(st: &EstadoFeed, brutos: &[Bruto], s: &Somas, r: &mut Relatorio)
     if let [Ok(oo), Ok(cc), Ok(vv), Ok(ss), Ok(_)] = &abas[..] {
         ok_c = u(&cc["total_qtd_sats"]) == compra && soma(cc, "qtd_sats") == compra;
         ok_v = u(&vv["total_qtd_sats"]) == venda && soma(vv, "qtd_sats") == venda;
+        // com corretora (B3) as abas somam tudo o que cada uma comprou e
+        // vendeu, não só a agressão: recontagem corretora por corretora
+        let mut cor: BTreeMap<u64, [u64; 4]> = BTreeMap::new();
+        for b in brutos.iter().filter(|b| b.conta) {
+            if let Some(c) = b.corretoras.0 {
+                let x = cor.entry(c).or_default();
+                x[0] += b.qtd;
+                if b.lado == 0 { x[2] += b.qtd; }
+            }
+            if let Some(c) = b.corretoras.1 {
+                let x = cor.entry(c).or_default();
+                x[1] += b.qtd;
+                if b.lado == 1 { x[3] += b.qtd; }
+            }
+        }
+        let com_corretora = !cor.is_empty();
+        let bate = |v: &Value, campo: &str, k: usize| {
+            let l = v["linhas"].as_array().cloned().unwrap_or_default();
+            l.len() == cor.values().filter(|x| x[k] > 0).count()
+                && l.iter().all(|x| cor.get(&u(&x["corretora"])).is_some_and(|c| c[k] == u(&x[campo])))
+        };
+        if com_corretora {
+            ok_c = bate(cc, "qtd_sats", 0);
+            ok_v = bate(vv, "qtd_sats", 1);
+        }
         let sl = ss["linhas"].as_array().cloned().unwrap_or_default();
         let agc: u64 = sl.iter().map(|x| u(&x["agressao_compra_sats"])).sum();
         let agv: u64 = sl.iter().map(|x| u(&x["agressao_venda_sats"])).sum();
         let unk: u64 = sl.iter().map(|x| x["desconhecido_sats"].as_u64().unwrap_or(0)).sum();
         ok_s = (agc, agv, unk) == (compra, venda, desc)
             && sl.iter().all(|x| x["saldo_sats"].as_i64() == x["agressao_liquida_sats"].as_i64());
+        if com_corretora {
+            ok_s = sl.len() == cor.len() && sl.iter().all(|x| cor.get(&u(&x["corretora"])).is_some_and(|c| {
+                x["saldo_sats"].as_i64() == Some(c[0] as i64 - c[1] as i64)
+                    && u(&x["agressao_compra_sats"]) == c[2] && u(&x["agressao_venda_sats"]) == c[3]
+            }));
+        }
         let grupos = u(&oo["total"]);
         let lin = oo["linhas"].as_array().cloned().unwrap_or_default();
         ok_o = if grupos as usize == lin.len() {
@@ -410,8 +443,7 @@ fn conferir_agente(st: &mut EstadoFeed, tmp: &std::path::Path, r: &mut Relatorio
     let parede = wall_ms();
     let simbolo = st.ativo.simbolo.clone();
     st.agente.abrir_sessao(Some(tmp));
-    let mesa_max = st.ordens.json()["limites"]["max_ordem_sats"].as_i64().unwrap_or(SATS_BTC);
-    let q = (mesa_max / 100).max(1);
+    let q = qtd_de_teste(st);
     let lim = agente::LimitesAgente {
         max_ordem_sats: q, max_posicao_sats: 4 * q, max_perda_dia_micros: 1_000_000_000_000,
         max_ordens: 2, periodo_s: 60, inicio_min: 0, fim_min: 1439, ativos: vec![simbolo.clone()],
@@ -487,7 +519,7 @@ struct OrdensConferencia {
 }
 
 fn abrir_ordens(st: &mut EstadoFeed) -> OrdensConferencia {
-    let q = (st.ordens.json()["limites"]["max_ordem_sats"].as_i64().unwrap_or(SATS_BTC) / 100).max(1);
+    let q = qtd_de_teste(st);
     let tick = st.ativo.tick_micros.max(1);
     let mut oc = OrdensConferencia { mercado: None, limite: None, erro: None };
     let r1 = st.ordens.propor(&ordens::Pedido { lado: "compra".into(), qtd_sats: q, tipo: ordens::Tipo::Mercado, preco_micros: None })
@@ -537,6 +569,15 @@ fn fechar_ordens(st: &mut EstadoFeed, oc: &OrdensConferencia, s: &Somas, r: &mut
 
 const SATS_BTC: i64 = 100_000_000;
 
+/// Quantidade das ordens de teste: 1% do limite da mesa; na B3, 1 contrato
+/// (lá não existe fração).
+fn qtd_de_teste(st: &EstadoFeed) -> i64 {
+    if st.ativo.eh_b3() {
+        return SATS_BTC;
+    }
+    (st.ordens.json()["limites"]["max_ordem_sats"].as_i64().unwrap_or(SATS_BTC) / 100).max(1)
+}
+
 pub(crate) fn conferir_pasta(pasta: &str, pontos: usize) -> Result<(Value, String), String> {
     let mut st = EstadoFeed::novo();
     carregar_no_estado(&mut st, pasta)?;
@@ -553,6 +594,12 @@ pub(crate) fn conferir_pasta(pasta: &str, pontos: usize) -> Result<(Value, Strin
     r.info("Ativo", simbolo);
     r.info("Origem dos dados", meta_origem);
     r.info("Linhas da fita", n_linhas.to_string());
+    // pregão passado da B3 vem sem livro: o simulador e o agente recusam
+    // trabalhar sem livro, então não há o que conferir neles
+    let sem_livro = st.sessao.as_ref().is_some_and(|s| s.meta["livro"] == json!("ausente"));
+    if sem_livro {
+        r.info("Não conferidos", "simulador de ordens e agente (gravação sem livro)");
+    }
     let pontos = pontos.clamp(1, 1000);
     let marcas: Vec<usize> = (1..=pontos).map(|k| (n_linhas * k / pontos).max(1)).collect();
     // ordens primeiro (a parada geral do agente cancela tudo no simulador)
@@ -583,7 +630,8 @@ pub(crate) fn conferir_pasta(pasta: &str, pontos: usize) -> Result<(Value, Strin
         }
         if let Some((t, p, q, lado, recep)) = bruto_da_linha(&linha) {
             let conta = vistos_t.insert(t);
-            let b = Bruto { t, preco: p.unwrap_or(0), qtd: q.unwrap_or(0), lado, recep, conta };
+            let corretoras = (linha["compradora"].as_u64(), linha["vendedora"].as_u64());
+            let b = Bruto { t, preco: p.unwrap_or(0), qtd: q.unwrap_or(0), lado, recep, conta, corretoras };
             let k = brutos.len();
             brutos.push(b);
             if let Some(n) = st.sessao.as_ref().and_then(|s| s.negocios.get(k)) {
@@ -619,7 +667,7 @@ pub(crate) fn conferir_pasta(pasta: &str, pontos: usize) -> Result<(Value, Strin
                 livro_cruzado += 1;
             }
         }
-        if oc.is_none() && st.pos >= pos_ordens && somas.n_contados > 0 {
+        if !sem_livro && oc.is_none() && st.pos >= pos_ordens && somas.n_contados > 0 {
             oc = Some(abrir_ordens(&mut st));
         }
         if !ordens_fechadas && st.pos >= pos_ordens_fim {
@@ -642,7 +690,7 @@ pub(crate) fn conferir_pasta(pasta: &str, pontos: usize) -> Result<(Value, Strin
             fechar_ordens(&mut st, o, &somas, &mut r);
         }
     }
-    if !agente_feito {
+    if !agente_feito && !sem_livro {
         r.checar("agente_ligar", "Agente: ligar sozinho com limites", false,
                  || "a gravação não teve negócio com livro aplicado até a metade".into());
     }
@@ -651,7 +699,7 @@ pub(crate) fn conferir_pasta(pasta: &str, pontos: usize) -> Result<(Value, Strin
     // fim da gravação: o agente não liga sem dados
     let fim = cmd_agente_modo(&mut st, true, wall_ms());
     r.checar("agente_fim", "Agente: não liga no fim da gravação (sem dados)",
-             fim.as_ref().err().is_some_and(|e| e.contains("fim da gravação")) && !st.agente.autonomo,
+             (sem_livro && fim.is_err()) || fim.as_ref().err().is_some_and(|e| e.contains("fim da gravação")) && !st.agente.autonomo,
              || format!("{fim:?}"));
     st.agente.abrir_sessao(None);
     let _ = std::fs::remove_dir_all(&tmp);

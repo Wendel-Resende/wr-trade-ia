@@ -111,7 +111,7 @@ setInterval(atualizar, 150);
         await invoke("mesa_ao_vivo_parar");
       } else {
         const simbolo = ($("inp-simbolo").value || "BTCUSDT").trim().toUpperCase();
-        try { await invoke("mesa_ao_vivo_iniciar", { duracao: 90, simbolo }); }
+        try { await invoke("mesa_ao_vivo_iniciar", { duracao: duracaoVivo(simbolo), simbolo }); }
         catch (err) { /* já ativa: nada a fazer */ }
       }
     };

@@ -72,6 +72,10 @@ pub type NlResult<T> = Result<T, i32>;
 pub trait ProfitApi: Send + Sync {
     fn subscribe_ticker(&self, ticker: &str, exchange: &str) -> NlResult<()>;
     fn subscribe_depth(&self, ticker: &str, exchange: &str) -> NlResult<()>;
+    /// `GetHistoryTrades`: pede os negócios de um período. Datas no formato
+    /// do manual, `DD/MM/YYYY HH:mm:SS`, no horário da bolsa. A resposta
+    /// chega pelo callback de histórico.
+    fn history_trades(&self, ticker: &str, exchange: &str, start: &str, end: &str) -> NlResult<()>;
     fn depth_count(&self, ticker: &str, exchange: &str, side: u8) -> NlResult<i32>;
     fn price_group(&self, ticker: &str, exchange: &str, side: u8, position: i32) -> NlResult<DepthLevel>;
 

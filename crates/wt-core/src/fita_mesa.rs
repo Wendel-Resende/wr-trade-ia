@@ -105,7 +105,10 @@ pub fn validar_sessao(fita: &[Value], meta: &Value) -> Vec<String> {
     }
     let snapshots = fita.iter()
         .filter(|v| v.get("tipo").and_then(|t| t.as_str()) == Some("snapshot")).count();
-    if snapshots == 0 {
+    // pregão passado da ProfitDLL: a fonte só entrega negócios, e a gravação
+    // declara isso
+    let sem_livro = meta.get("livro").and_then(|x| x.as_str()) == Some("ausente");
+    if snapshots == 0 && !sem_livro {
         motivos.push("sem snapshot na fita: o livro nunca foi sincronizado".into());
     }
     let obrigatorios = ["inicio_ms", "fim_coleta_ms", "duracao_ms",

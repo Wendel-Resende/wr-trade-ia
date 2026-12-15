@@ -49,6 +49,8 @@ struct Fns {
     ) -> i32,
     finalize: unsafe extern "system" fn() -> i32,
     set_trade_callback_v2: unsafe extern "system" fn(Option<TradeCb>) -> i32,
+    set_history_trade_callback_v2: unsafe extern "system" fn(Option<TradeCb>) -> i32,
+    get_history_trades: unsafe extern "system" fn(PWideChar, PWideChar, PWideChar, PWideChar) -> i32,
     set_order_callback: unsafe extern "system" fn(Option<OrderCb>) -> i32,
     set_price_depth_callback: unsafe extern "system" fn(Option<DepthCb>) -> i32,
     set_trading_message_result_callback: unsafe extern "system" fn(Option<MessageCb>) -> i32,
@@ -91,6 +93,8 @@ impl Fns {
             initialize_market_login: sym(m, "DLLInitializeMarketLogin")?,
             finalize: sym(m, "DLLFinalize")?,
             set_trade_callback_v2: sym(m, "SetTradeCallbackV2")?,
+            set_history_trade_callback_v2: sym(m, "SetHistoryTradeCallbackV2")?,
+            get_history_trades: sym(m, "GetHistoryTrades")?,
             set_order_callback: sym(m, "SetOrderCallback")?,
             set_price_depth_callback: sym(m, "SetPriceDepthCallback")?,
             set_trading_message_result_callback: sym(m, "SetTradingMessageResultCallback")?,
@@ -137,6 +141,23 @@ extern "system" fn on_trade(asset: *const AssetIdentifier, p: TradePtr, flags: u
         } else {
             push(RawEvent::TradeLost { ticker: copy::asset(asset).0, code: rc });
         }
+    });
+}
+
+extern "system" fn on_history(asset: *const AssetIdentifier, p: TradePtr, flags: u32) {
+    let _ = std::panic::catch_unwind(|| unsafe {
+        let last = flags & TC_LAST_PACKET != 0;
+        if p.is_null() {
+            return push(RawEvent::History { trade: None, code: NL_OK, last });
+        }
+        let Some(translate) = TRANSLATE.get() else { return };
+        let mut t = ConnectorTrade::default();
+        let rc = translate(p, &mut t);
+        push(if rc == NL_OK {
+            copy::history(asset, &t, flags)
+        } else {
+            RawEvent::History { trade: None, code: rc, last }
+        });
     });
 }
 
@@ -250,6 +271,7 @@ impl ProfitDll {
         unsafe {
             let data = [
                 ("SetTradeCallbackV2", (f.set_trade_callback_v2)(Some(on_trade))),
+                ("SetHistoryTradeCallbackV2", (f.set_history_trade_callback_v2)(Some(on_history))),
                 ("SetPriceDepthCallback", (f.set_price_depth_callback)(Some(on_depth))),
             ];
             let orders = [
@@ -367,6 +389,12 @@ impl ProfitApi for ProfitDll {
         let _g = self.lock.lock().unwrap();
         let a = asset(ticker, exchange);
         ok(unsafe { (self.f.subscribe_price_depth)(&a.id) })
+    }
+
+    fn history_trades(&self, ticker: &str, exchange: &str, start: &str, end: &str) -> NlResult<()> {
+        let _g = self.lock.lock().unwrap();
+        let (t, e, a, b) = (to_wide(ticker), to_wide(exchange), to_wide(start), to_wide(end));
+        ok(unsafe { (self.f.get_history_trades)(t.as_ptr(), e.as_ptr(), a.as_ptr(), b.as_ptr()) })
     }
 
     fn depth_count(&self, ticker: &str, exchange: &str, side: u8) -> NlResult<i32> {
