@@ -8,7 +8,9 @@
 
 **Tech Stack:** Rust (wt-core, wt-mesa/Tauri 2), JavaScript sem framework, `cargo test`, `node --test`.
 
-**Spec:** `docs/superpowers/specs/2026-12-14-grafico-renko-indicadores-design.md`
+**Spec:** `docs/superpowers/specs/2026-12-14-grafico-renko-indicadores-design.md` — o bloco final "Ajuste pelo print do Tryd" prevalece.
+
+> **Ajuste (print do Tryd):** onde este plano fala em "tipo" `candle|barras|linha|renko|range`, leia **estilo** (`candle|barras|linha`) × **periodicidade** (`tempo`|`renko`|`range`): Task 3 guarda `grafico: { estilo, periodo: { tipo, ms?, n?, passos? } }` e `limparGrafico` valida as duas partes; Task 6 tem dois seletores (estilo e periodicidade, com os atalhos NR no seletor de periodicidade) e desenha qualquer estilo sobre qualquer periodicidade, Renko com sombra (`max`/`min`), eixo por ordem com rótulos de hora e linha de troca de dia; Task 7 desenha o Keltner só com as bandas (meio opcional, parâmetro `meio: false`), etiquetas de valor no eixo de preço e no cabeçalho, e o Saldo Acumulado como área verde/vermelha.
 
 ## Global Constraints
 

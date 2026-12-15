@@ -257,3 +257,33 @@ embaixo" ligado passa a ter o indicador TR - Saldo Acumulado de Agressão.
   ficar uma coisa só.
 - **Um gráfico por desktop**; dois gráficos no mesmo desktop ficam para
   depois.
+
+## Ajuste pelo print do Tryd do usuário (2026-12-14, WINZ26 12R com Keltner)
+
+Este bloco **prevalece** sobre o resto do documento onde houver conflito.
+
+- **Estilo × periodicidade (como no Tryd).** O gráfico tem duas escolhas
+  separadas: **estilo** — Candlestick, Barras (OHLC) ou Linha — e
+  **periodicidade** — 1 s, 5 s, 15 s, 1 min, 5 min, **Renko "NR"** (2R, 3R,
+  4R, 5R, 6R, 10R, 12R, 15R, 20R ou N livre) ou **Range** (N passos). Qualquer
+  estilo vale com qualquer periodicidade (Renko em Candlestick é o caso do
+  usuário). No desktop: `grafico: { estilo, periodo: { tipo: "tempo"|"renko"|
+  "range", ms?, n?, passos? } }`.
+- **Renko com sombra.** O tijolo mostra máxima e mínima negociadas enquanto
+  ele se formou (o print mostra Abr/Máx/Mín/Fch diferentes e pavio). O corpo
+  segue a regra NR (abertura e fechamento).
+- **Eixo de tempo no Renko e no Range.** O eixo X é pela ordem das barras, mas
+  os rótulos mostram a hora de cada barra (início) e há uma linha e um rótulo
+  de data quando o dia muda.
+- **Keltner** desenha por padrão só as **duas bandas** (azul claro), com a
+  linha do meio como opção. O nome com os parâmetros ("Keltner E [20]") e o
+  valor das bandas da última barra aparecem no cabeçalho do gráfico, e cada
+  valor ganha uma etiqueta no eixo de preço, como o último preço.
+- **Cabeçalho do gráfico:** ativo e periodicidade (ex.: "BTCUSDT 12R"), Abr,
+  Máx, Mín, Fch e variação da barra sob o mouse (ou da última), seguidos de
+  cada indicador sobre o preço com seus valores.
+- **TR - Saldo Acumulado de Agressão:** área ("montanha") verde acima de zero
+  e vermelha abaixo, com o valor atual no título; zera a cada dia no modo
+  automático (a regra de acúmulo do motor que já existe).
+- **HiLo Activator** aparece no print do usuário; fica fora desta entrega até
+  ele confirmar que faz parte do setup.
