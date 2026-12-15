@@ -8,37 +8,6 @@ function indMudou(redesenharLista) {
   if (typeof publicarTela === "function") publicarTela();
   if (e_ultimo && vendoGraficos()) renderGraficos(e_ultimo);
 }
-document.addEventListener("click", (ev) => {
-  const b = ev.target;
-  if (!b || !b.closest) return;
-  const host = b.closest("[data-ind-host]");
-  if (!host) return;
-  if (b.matches("[data-ind-add]")) {
-    if (ind.length >= IND_MAX) return;
-    const novo = indNovo(host.querySelector("[data-ind-tipo]").value);
-    if (novo) { ind.push(novo); indMudou(true); }
-  } else if (b.matches("[data-ind-rem]")) {
-    const i = Number(b.closest("[data-ind-i]").dataset.indI);
-    if (ind[i]) { ind.splice(i, 1); indMudou(true); }
-  }
-});
-document.addEventListener("change", (ev) => {
-  const c = ev.target;
-  if (!c || !c.closest || !c.closest("[data-ind-host]")) return;
-  const it = c.closest("[data-ind-i]");
-  const x = it ? ind[Number(it.dataset.indI)] : null;
-  if (!x) return;
-  if (c.matches("[data-ind-n]")) {
-    const n = Math.round(Number(c.value));
-    if (n >= 2 && n <= 500) x.n = n;
-  } else if (c.matches("[data-ind-k]")) {
-    const k = Number(c.value);
-    if (k >= 0.5 && k <= 5) x.k = k;
-  } else if (c.matches("[data-ind-cor]")) {
-    if (/^#[0-9a-fA-F]{6}$/.test(c.value)) x.cor = c.value.toLowerCase();
-  } else return;
-  indMudou(true);
-});
 renderIndLista();
 function layoutAtual() {
   return { telas: clonar(telas), tela: tela_i, periodo: Number($("sel-periodo").value), marcas: marcas_on, calor: calor_on,

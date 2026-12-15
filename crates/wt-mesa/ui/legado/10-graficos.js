@@ -17,25 +17,12 @@ let calor_on = false;
 // r64: o gráfico abre limpo; cada indicador entra só quando o operador
 // adiciona (menu do gráfico ou Ferramentas), com configurar e remover. A
 // lista fica no layout de cada desktop.
-const IND_TIPOS = {
-  mme:   { nome: "MME", titulo: "média móvel exponencial do fechamento", n: 9 },
-  mma:   { nome: "MMA", titulo: "média móvel aritmética do fechamento", n: 50 },
-  boll:  { nome: "Bollinger", titulo: "média simples ± desvios do fechamento", n: 20, k: 2 },
-  vwap:  { nome: "VWAP", titulo: "preço médio da sessão pesado pelo volume, até cada instante" },
-  vwapb: { nome: "bandas da VWAP", titulo: "VWAP ± 1 e 2 desvios do preço da sessão, pesado pelo volume" },
-};
+// parte 2: o catálogo dos indicadores está em nucleo/indicadores.js (IND_CATALOGO)
 const IND_PALETA = ["#c678dd", "#e5c07b", "#56b6c2", "#98c379", "#d19a66", "#61afef", "#8b949e", "#58a6ff"];
 const IND_MAX = 12;
 let ind = [];
 const indCorLivre = () => IND_PALETA.find(c => !ind.some(x => x.cor === c)) || IND_PALETA[ind.length % IND_PALETA.length];
-function indNovo(tipo) {
-  const t = IND_TIPOS[tipo];
-  if (!t) return null;
-  const o = { tipo, cor: tipo.startsWith("vwap") ? "#58a6ff" : indCorLivre() };
-  if ("n" in t) o.n = t.n;
-  if ("k" in t) o.k = t.k;
-  return o;
-}
+const indNovo = (tipo) => novoIndicador(tipo, indCorLivre());
 // média simples ou exponencial; null até juntar n valores
 function indMedia(xs, n, tipo) {
   const out = new Array(xs.length).fill(null);
@@ -97,10 +84,15 @@ function indicadoresSvg(vel, per, serie, desvio, X, Y, t0, t1) {
   return s;
 }
 const indTemVwap = () => ind.some(x => x.tipo === "vwap" || x.tipo === "vwapb");
+// rótulo no estilo do Tryd: "Keltner Channels E [20]", "HiLo Activator [7]"
 function indRotulo(x) {
-  if (x.tipo === "boll") return `Bollinger ${x.n}, ${x.k}`;
-  if (x.tipo === "vwapb") return "bandas da VWAP 1 e 2 desvios";
-  return "n" in x ? `${IND_TIPOS[x.tipo].nome} ${x.n}` : IND_TIPOS[x.tipo].nome;
+  const def = IND_CATALOGO[x.tipo];
+  if (!def) return x.tipo;
+  if (x.tipo === "mme" || x.tipo === "mma") return `${x.tipo.toUpperCase()} [${x.n}]`;
+  if (x.tipo === "keltner") return `${def.nome} ${x.media === "simples" ? "S" : "E"} [${x.n}]`;
+  if (x.tipo === "boll") return `Bollinger [${x.n}, ${x.k}]`;
+  if (x.tipo === "volagr") return `${def.nome} (${def.params.modo.opcoes[x.modo] || x.modo})`;
+  return "n" in x ? `${def.nome} [${x.n}]` : def.nome;
 }
 function indLegenda() {
   return ind.length ? " · " + ind.map(x => `<tspan fill='${x.cor}'>━</tspan> ${esc(indRotulo(x))}`).join(", ") : "";
@@ -121,18 +113,22 @@ function indDoFormatoAntigo(b) {
   }
   return out;
 }
-// confere a lista de indicadores vinda do armazenamento ou de um layout
+// confere a lista de indicadores vinda do armazenamento ou de um layout:
+// tipo do catálogo, parâmetros dentro dos limites (fora volta ao padrão)
 function limparInd(b) {
   if (!b || typeof b !== "object") return null;
   const lista = Array.isArray(b) ? b : indDoFormatoAntigo(b);
   const ok = [];
   for (const x of lista) {
     if (ok.length >= IND_MAX) break;
-    if (!x || typeof x !== "object" || !IND_TIPOS[x.tipo]) continue;
-    const o = indNovo(x.tipo);
-    if (typeof x.cor === "string" && /^#[0-9a-fA-F]{6}$/.test(x.cor)) o.cor = x.cor.toLowerCase();
-    if ("n" in o && Number.isInteger(x.n) && x.n >= 2 && x.n <= 500) o.n = x.n;
-    if ("k" in o && typeof x.k === "number" && x.k >= 0.5 && x.k <= 5) o.k = x.k;
+    if (!x || typeof x !== "object" || !IND_CATALOGO[x.tipo]) continue;
+    const o = novoIndicador(x.tipo, IND_PALETA[ok.length % IND_PALETA.length]);
+    if (o.cor && typeof x.cor === "string" && /^#[0-9a-fA-F]{6}$/.test(x.cor)) o.cor = x.cor.toLowerCase();
+    for (const [k, p] of Object.entries(IND_CATALOGO[x.tipo].params)) {
+      const v = x[k] === undefined ? undefined : valorParametro(p, x[k]);
+      if (v !== undefined) o[k] = v;
+    }
+    if (x.oculto === true) o.oculto = true;
     ok.push(o);
   }
   return ok;
@@ -143,27 +139,12 @@ function aplicarInd(bruto) {
   ind = b;
   renderIndLista();
 }
-// o mesmo gerenciador aparece no botão do gráfico e no menu Ferramentas
+// parte 2: a lista fica na janela de indicadores; o ƒx mostra quantos há
 function renderIndLista() {
-  const linhas = ind.map((x, i) => `<div class="ind-item" data-ind-i="${i}">` +
-    `<input type="color" data-ind-cor value="${x.cor}" title="cor">` +
-    `<span class="ind-nome" title="${esc(IND_TIPOS[x.tipo].titulo)}">${esc(IND_TIPOS[x.tipo].nome)}</span>` +
-    ("n" in x ? `<input type="number" data-ind-n min="2" max="500" value="${x.n}" title="períodos"> períodos` : "") +
-    ("k" in x ? `<input type="number" data-ind-k min="0.5" max="5" step="0.5" value="${x.k}" title="desvios"> desvios` : "") +
-    `<button data-ind-rem title="tirar do gráfico">remover</button></div>`).join("");
-  const opcoes = Object.entries(IND_TIPOS).map(([k, t]) => `<option value="${k}" title="${esc(t.titulo)}">${esc(t.nome)}</option>`).join("");
-  const html = (ind.length ? linhas : `<div class="ag-nota">Nenhum indicador no gráfico.</div>`) +
-    `<div class="ind-add"><select data-ind-tipo>${opcoes}</select>` +
-    `<button data-ind-add${ind.length >= IND_MAX ? " disabled" : ""}>adicionar</button></div>` +
-    `<div class="ag-nota">Médias e Bollinger usam o fechamento de cada vela do período escolhido, só as velas com negócio, e aparecem depois de juntar velas suficientes. A vela aberta entra e muda até fechar. Descrevem o que já aconteceu, não são previsão. Até ${IND_MAX} indicadores; a lista fica no layout do desktop.</div>`;
   if (typeof document === "undefined") return;
-  document.querySelectorAll("[data-ind-host]").forEach(h => {
-    const sel = h.querySelector("[data-ind-tipo]"), escolhido = sel ? sel.value : null;
-    h.innerHTML = html;
-    if (escolhido) h.querySelector("[data-ind-tipo]").value = escolhido;
-  });
   const q = document.getElementById("ind-qtd");
   if (q) q.textContent = ind.length ? ` (${ind.length})` : "";
+  if (typeof renderJanelaInd === "function") renderJanelaInd();
 }
 function calorSvg(mc, X, Y, t0, t1) {
   if (!mc || !Array.isArray(mc.celulas) || !mc.celulas.length) return "";
