@@ -17,6 +17,7 @@ pub mod backtest;
 pub mod datasource;
 pub mod replay_livro;
 pub mod fita_mesa;
+pub mod fita_texto;
 pub mod ativo;
 pub mod fita_b3;
 pub mod grafico_range;

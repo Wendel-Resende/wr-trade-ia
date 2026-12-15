@@ -9,7 +9,8 @@
 //!
 //! WINSIM e WDOSIM usam a ProfitDLL simulada (mercado inventado), para testar
 //! o caminho sem assinatura. Os outros símbolos precisam da DLL e de
-//! PROFIT_ACTIVATION_KEY, PROFIT_USER e PROFIT_PASSWORD no ambiente.
+//! PROFIT_ACTIVATION_KEY, PROFIT_USER e PROFIT_PASSWORD no ambiente,
+//! ou guardados pela mesa no cofre do Windows (Arquivo > chave da ProfitDLL).
 //!
 //! Opções: --livro-ms 250, --profundidade 20, --dll <caminho> e
 //! --parar-com-a-entrada (a mesa usa: encerra quando a entrada fecha).
@@ -141,8 +142,9 @@ fn historico<A: ProfitApi>(conn: &ProfitConnector<A>, p: &Pedido,
 fn real(p: &Pedido, cfg: ProfitConfig, dll: &str, parar: &AtomicBool) -> Result<(), String> {
     use wt_core::connectors::profit::ffi::{ProfitCredentials, ProfitDll};
     use wt_core::connectors::profit::ProfitMode;
-    let cred = ProfitCredentials::from_env(ProfitMode::MarketOnly)
+    let cred = ProfitCredentials::para_dados()
         .map_err(|e| format!("ProfitDLL ainda não configurada neste computador ({e}). \
+                              Guarde em Arquivo > chave da ProfitDLL. \
                               Para testar sem ela, use WINSIM ou WDOSIM"))?;
     let (api, fonte) = ProfitDll::start(dll, ProfitMode::MarketOnly, &cred, FILA)?;
     drop(cred);

@@ -9,8 +9,8 @@
 //! - Callbacks só copiam para a fila e retornam. Nenhuma função da DLL é
 //!   chamada dentro deles, com uma exceção: `TranslateTrade` no callback de
 //!   negócio, porque o ponteiro do negócio só vale durante o callback.
-//! - Chave de ativação, usuário e senhas vêm de variáveis de ambiente e
-//!   nunca vão para log, `Debug` ou banco.
+//! - Chave de ativação, usuário e senhas vêm de variáveis de ambiente ou do
+//!   cofre do Windows (`cofre`, só dados) e nunca vão para log, `Debug` ou banco.
 //! - Toda chamada à DLL fora dos callbacks passa por um `Mutex`, uma de cada
 //!   vez.
 
@@ -197,6 +197,24 @@ impl fmt::Debug for ProfitCredentials {
 }
 
 impl ProfitCredentials {
+    /// Só dados: variáveis de ambiente, se as três existirem; senão, o que a
+    /// mesa guardou no cofre do Windows.
+    pub fn para_dados() -> Result<Self, String> {
+        if let Ok(c) = Self::from_env(ProfitMode::MarketOnly) {
+            return Ok(c);
+        }
+        let s = super::cofre::ler()?.ok_or("chave não guardada")?;
+        Ok(Self {
+            activation_key: s.chave,
+            user: s.usuario,
+            password: s.senha,
+            routing_password: None,
+            broker_id: 0,
+            account_id: String::new(),
+            sub_account_id: None,
+        })
+    }
+
     /// `PROFIT_ACTIVATION_KEY`, `PROFIT_USER`, `PROFIT_PASSWORD` sempre;
     /// para roteamento também `PROFIT_ROUTING_PASSWORD`, `PROFIT_BROKER_ID`,
     /// `PROFIT_ACCOUNT_ID` e, se houver, `PROFIT_SUBACCOUNT_ID`.

@@ -31,6 +31,19 @@
   <button id="btn-pregao">abrir pregão</button>
       </div>
       <div id="preg-nota" class="dica" style="display:none"></div>
+      <details id="det-chave">
+        <summary title="a chave, o usuário e a senha que a Nelogica manda a quem assina a ProfitDLL; só para receber dados, sem envio de ordens">chave da ProfitDLL: <span id="chave-estado">…</span></summary>
+        <div class="dica">Fica no cofre de senhas do Windows, só neste computador. A mesa nunca mostra de volta nem envia ordens com ela.</div>
+        <div class="mn-linha"><input id="inp-chave" type="password" size="34" maxlength="256" autocomplete="off" spellcheck="false" placeholder="chave de ativação" aria-label="chave de ativação"></div>
+        <div class="mn-linha"><input id="inp-chave-usuario" type="text" size="34" maxlength="256" autocomplete="off" spellcheck="false" placeholder="usuário" aria-label="usuário da Nelogica"></div>
+        <div class="mn-linha"><input id="inp-chave-senha" type="password" size="34" maxlength="256" autocomplete="off" placeholder="senha" aria-label="senha da Nelogica"></div>
+        <div class="mn-linha">
+  <label title="mostra o que você digitou, para conferir antes de guardar"><input id="chk-chave-ver" type="checkbox"> mostrar</label>
+  <button id="btn-chave-guardar">guardar</button>
+  <button id="btn-chave-apagar" style="display:none">apagar do computador</button>
+        </div>
+        <div id="chave-nota" class="dica" role="status"></div>
+      </details>
       <div class="mn-linha">
   <button id="btn-exportar" title="grava em CSV os negócios, as velas do período na tela e o volume por preço já processados, numa pasta exportacoes dentro da pasta da sessão (E)">exportar CSV</button>
       </div>

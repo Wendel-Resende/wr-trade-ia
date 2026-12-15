@@ -44,6 +44,7 @@ use tauri::{Emitter, Manager, State};
 use wt_core::connectors::binance_livro::{
     EstadoLivro, Livro,
 };
+use wt_core::fita_texto::{Fita, Linhas};
 use wt_core::replay_livro::{formatar_preco, ReplaySessao};
 
 use wt_core::agressao::alertas::{Alertas, Regras as RegrasAlerta};
@@ -51,7 +52,7 @@ use wt_core::ativo::Ativo;
 use wt_core::agressao::sessao::LeituraSessao;
 use wt_core::backtest::fluxo::{backtest_fita, Params as ParamsBacktest};
 use wt_core::fita_mesa::{
-    hora_linha, raw_e, validar_sessao, AcumuladorNegocios, LinhaNegocio,
+    hora_linha, raw_e, Validador, AcumuladorNegocios, LinhaNegocio,
 };
 
 const PROFUNDIDADE_MESA: usize = 12;
@@ -167,7 +168,8 @@ fn wall_ms() -> i64 {
 
 struct SessaoCarregada {
     pasta: String,
-    fita: Vec<Value>,
+    /// Texto compacto; `Arc` para o backtest ler sem copiar.
+    fita: Arc<Fita>,
     negocios: Vec<LinhaNegocio>,
     meta: Value,
     origem: String,
@@ -635,12 +637,6 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
     if !arq_fita.exists() {
         return Err(format!("fita não encontrada: {}", arq_fita.display()));
     }
-    let texto = std::fs::read_to_string(&arq_fita)
-        .map_err(|e| format!("leitura da fita: {e}"))?;
-    let fita: Vec<Value> = texto.lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect();
     let meta: Value = if arq_meta.exists() {
         std::fs::read_to_string(&arq_meta).ok()
             .and_then(|t| serde_json::from_str(&t).ok())
@@ -648,36 +644,36 @@ fn carregar_sessao(pasta: &str) -> Result<(SessaoCarregada, Vec<String>), String
     } else {
         Value::Null
     };
-    let mut bloqueios = validar_sessao(&fita, &meta);
     // r34: ativo da captura; sem passo de preço gravado (fora BTCUSDT) a
     // sessão é bloqueada com o motivo, nunca lida com passo chutado.
-    let ativo = match Ativo::da_meta(&meta) {
-        Ok(a) => a,
-        Err(e) => {
-            bloqueios.push(e);
-            Ativo::btcusdt()
-        }
+    let (ativo, erro_ativo) = match Ativo::da_meta(&meta) {
+        Ok(a) => (a, None),
+        Err(e) => (Ativo::btcusdt(), Some(e)),
     };
     // Campos numéricos inválidos ou ausentes na gravação bloqueiam a sessão:
     // não se exibe cotação nem saldo a partir de dado malformado.
     let mut negocios = Vec::new();
     let mut acc = AcumuladorNegocios::com_tick(ativo.tick_micros);
     let mut max_hora_ms: i64 = 0;
-    for (n, v) in fita.iter().enumerate() {
-        if let Some(h) = hora_linha(v) {
-            if h > max_hora_ms {
-                max_hora_ms = h;
-            }
-        }
-        if let Some(nrow) = acc.acumular(v, n + 1, &mut bloqueios) {
+    let (mut val, mut n) = (Validador::default(), 0usize);
+    let mut dos_negocios = Vec::new();
+    let fita = Fita::ler(&arq_fita, |v| {
+        n += 1;
+        val.ver(v);
+        max_hora_ms = max_hora_ms.max(hora_linha(v).unwrap_or(0));
+        if let Some(nrow) = acc.acumular(v, n, &mut dos_negocios) {
             negocios.push(nrow);
         }
-    }
+    }).map_err(|e| format!("leitura da fita: {e}"))?;
+    negocios.shrink_to_fit();
+    let mut bloqueios = val.motivos(&meta);
+    bloqueios.extend(erro_ativo);
+    bloqueios.append(&mut dos_negocios);
     let origem = meta.get("fonte_dados").and_then(|x| x.as_str()).unwrap_or("origem não registrada").to_string();
     let simbolo = meta.get("simbolo").and_then(|x| x.as_str()).unwrap_or("?").to_string();
     Ok((SessaoCarregada {
         pasta: pasta.to_string(),
-        fita,
+        fita: Arc::new(fita),
         negocios,
         meta,
         origem,
@@ -1026,8 +1022,7 @@ fn estado_json_com(st: &EstadoFeed, recorte: Option<(i64, i64)>) -> Value {
     // Relógio EXIBIDO = instante do último evento processado (o relógio do
     // agendador, `tempo_replay_ms`, nunca aparece na tela nem nos indicadores).
     let relogio_ms = st.instante_ms;
-    let ini = sessao.fita.iter().take(st.pos)
-        .find_map(hora_linha);
+    let ini = (0..st.pos.min(total)).find_map(|i| sessao.fita.hora(i));
     // r47: candles de range com os negócios já processados (só o novo é lido)
     let range_json = match st.range.borrow_mut().as_mut() {
         None => Value::Null,
@@ -1415,7 +1410,7 @@ fn processar_proxima(st: &mut EstadoFeed) -> bool {
         st.terminou = true;
         return false;
     }
-    let v = &sessao.fita[st.pos];
+    let v = &*sessao.fita.linha(st.pos);
     let hora = hora_linha(v);
     if st.base_evento_ms.is_none() {
         if let Some(h) = hora {
@@ -1516,8 +1511,7 @@ fn pode_processar(st: &EstadoFeed) -> bool {
         return true; // ao vivo: sem ritmo artificial de replay; atraso e
         // fila são registrados na execução real, não escondidos por pacing
     }
-    let v = &sessao.fita[st.pos];
-    match (hora_linha(v), st.base_evento_ms) {
+    match (sessao.fita.hora(st.pos), st.base_evento_ms) {
         (None, _) => true, // linha sem hora (auditoria): processa imediato
         (Some(h), Some(base)) => (h - base) <= st.tempo_replay_ms,
         (Some(_), None) => true,
@@ -1743,7 +1737,7 @@ fn vivo_alimentar(st: &mut EstadoFeed, v: Value, linha: usize) {
     let dir = st.vivo.as_ref().map(|x| x.dir.clone()).unwrap_or_default();
     let sessao = st.sessao.get_or_insert_with(|| SessaoCarregada {
         pasta: dir,
-        fita: Vec::new(),
+        fita: Arc::default(),
         negocios: Vec::new(),
         meta: Value::Null,
         origem: "Binance Spot ao vivo (dados públicos; sem conta, sem sinal)".into(),
@@ -1760,7 +1754,7 @@ fn vivo_alimentar(st: &mut EstadoFeed, v: Value, linha: usize) {
     if let Some(nrow) = vivo.acc.acumular(&v, linha, &mut st.bloqueios) {
         sessao.negocios.push(nrow);
     }
-    sessao.fita.push(v);
+    Arc::make_mut(&mut sessao.fita).guardar(&v.to_string(), &v);
     // a fita viva voltou a crescer: o fim é transitório
     st.terminou = false;
     vivo.linha = vivo.linha.max(linha);
@@ -2440,7 +2434,7 @@ fn mesa_set_alertas(estado: State<'_, Arc<Mutex<EstadoFeed>>>, regras: RegrasAle
 /// r28: estratégia de fluxo testada na gravação carregada, pelo mesmo
 /// caminho governado do backtest (corretora simulada; nada sai da máquina).
 /// Só numa gravação fechada: no ao vivo a fita ainda não terminou.
-fn backtest_sessao(st: &EstadoFeed) -> Result<(Vec<Value>, Value), String> {
+fn backtest_sessao(st: &EstadoFeed) -> Result<(Arc<Fita>, Value), String> {
     if st.vivo.is_some() {
         return Err("o backtest roda numa gravação carregada; no ao vivo, carregue a gravação depois do fim da captura".into());
     }
@@ -2454,7 +2448,7 @@ fn mesa_backtest(estado: State<'_, Arc<Mutex<EstadoFeed>>>, params: ParamsBackte
     let r = dados.and_then(|(fita, meta)| {
         // em outra thread: o backtest monta o próprio executor e não pode
         // segurar a trava da mesa nem a thread da tela
-        std::thread::spawn(move || backtest_fita(&fita, &meta, None, &params))
+        std::thread::spawn(move || backtest_fita(&*fita, &meta, None, &params))
             .join()
             .unwrap_or_else(|_| Err("backtest interrompido".into()))
     });
@@ -2734,7 +2728,7 @@ fn cmd_passo(st: &mut EstadoFeed) -> Result<(), String> {
 
 /// Primeiro horário de recepção da fita (início da linha do tempo do replay).
 fn inicio_sessao_ms(s: &SessaoCarregada) -> Option<i64> {
-    s.fita.iter().find_map(hora_linha)
+    (0..s.fita.len()).find_map(|i| s.fita.hora(i))
 }
 
 /// r32: replay — ir para um instante da sessão gravada (hora local de
@@ -2765,7 +2759,7 @@ fn cmd_ir_para(st: &mut EstadoFeed, alvo_ms: i64) -> Result<i64, String> {
         if st.pos >= s.fita.len() {
             break;
         }
-        if hora_linha(&s.fita[st.pos]).is_some_and(|h| h > alvo) {
+        if s.fita.hora(st.pos).is_some_and(|h| h > alvo) {
             break;
         }
         processar_proxima(st);
@@ -2975,6 +2969,8 @@ async fn mesa_soltas(app: tauri::AppHandle, lista: Vec<SoltaPedido>, reposiciona
             .inner_size(w, h)
             .position(x, y)
             .resizable(true)
+            // o navegador embutido guardaria em disco o que se digita (usuário, chave)
+            .general_autofill_enabled(false)
             .build()
             .map_err(|e| format!("abrir janela solta: {e}"))?;
     }
@@ -3087,6 +3083,24 @@ fn mesa_ao_vivo_iniciar(estado: State<'_, Arc<Mutex<EstadoFeed>>>,
     cmd_ao_vivo_iniciar(&mut st, pasta.as_deref(), duracao.unwrap_or(90.0),
                         simbolo.as_deref().unwrap_or("BTCUSDT"))?;
     Ok(estado_json(&st))
+}
+
+/// Chave da ProfitDLL: só diz se está guardada, nunca o conteúdo.
+#[tauri::command]
+fn mesa_chave_situacao() -> Value {
+    profit::chave::situacao()
+}
+
+#[tauri::command]
+fn mesa_chave_guardar(chave: String, usuario: String, senha: String) -> Result<Value, String> {
+    profit::chave::guardar(&chave, &usuario, &senha)?;
+    Ok(profit::chave::situacao())
+}
+
+#[tauri::command]
+fn mesa_chave_apagar() -> Result<Value, String> {
+    profit::chave::apagar()?;
+    Ok(profit::chave::situacao())
 }
 
 /// Pregão passado da B3: pede ao gravador da ProfitDLL; a tela acompanha
@@ -3230,7 +3244,7 @@ fn backtest_pasta(pasta: &str, extra: Option<&str>) -> Result<Value, String> {
     if !bloqueios.is_empty() {
         return Err(format!("sessão bloqueada: {}", bloqueios.join("; ")));
     }
-    backtest_fita(&sessao.fita, &sessao.meta, None, &params)
+    backtest_fita(&*sessao.fita, &sessao.meta, None, &params)
 }
 
 fn modo_verificar(args: &[String]) -> ! {
@@ -3279,7 +3293,8 @@ fn modo_verificar(args: &[String]) -> ! {
     let mut metricas = Metricas::novo(1000);
     let mut instante: Option<i64> = None; // mesmo instante exibido da UI
     let mut saida = Vec::new();
-    for (n, v) in sessao.fita.iter().enumerate() {
+    for n in 0..sessao.fita.len() {
+        let v = &*sessao.fita.linha(n);
         let antes_prof_v = replay.livro.ultimo_update_id();
         replay.alimentar(v, (n + 1) as u64);
         if let Some(h) = hora_linha(v) {
@@ -4023,6 +4038,9 @@ fn main() {
             mesa_config,
             mesa_ao_vivo_parar,
             mesa_ao_vivo_iniciar,
+            mesa_chave_situacao,
+            mesa_chave_guardar,
+            mesa_chave_apagar,
             mesa_pregao_pedir,
             mesa_pregao_situacao,
             mesa_pregao_cancelar,
@@ -4074,7 +4092,7 @@ mod testes {
             json!({"tipo": "depth", "received_local_ms": 10, "raw": {}}),
         ];
         let meta = json!({"mensagens": 2, "depths": 1, "trades": 0, "snapshots": 1});
-        let motivos = validar_sessao(&fita, &meta);
+        let motivos = wt_core::fita_mesa::validar_sessao(&fita, &meta);
         assert!(motivos.iter().any(|m| m.contains("fim_coleta")));
         assert!(motivos.iter().any(|m| m.contains("metadados incompletos")));
     }
@@ -4778,7 +4796,7 @@ mod testes {
         // referência: tocar linha a linha até 2600
         let mut ref_ = EstadoFeed::novo();
         carregar_no_estado(&mut ref_, dir.to_str().unwrap()).unwrap();
-        while hora_linha(&ref_.sessao.as_ref().unwrap().fita[ref_.pos]).is_some_and(|h| h <= 2600) {
+        while ref_.sessao.as_ref().unwrap().fita.hora(ref_.pos).is_some_and(|h| h <= 2600) {
             processar_proxima(&mut ref_);
         }
         assert_eq!(cmd_ir_para(&mut st, 2600).unwrap(), 2600);
@@ -5037,7 +5055,7 @@ mod testes {
         assert!(st.bloqueios.is_empty(), "{:?}", st.bloqueios);
         let (fita, meta) = backtest_sessao(&st).unwrap();
         let p = ParamsBacktest { limiar_sats: 500_000_000, latencia_ms: 0, sem_entrada_no_fim: false, ..Default::default() };
-        let r = backtest_fita(&fita, &meta, None, &p).unwrap();
+        let r = backtest_fita(&*fita, &meta, None, &p).unwrap();
         // saldo comprador de 5 BTC: uma compra a mercado no ask da gravação
         assert_eq!(r["resumo"]["propostas"], 1, "{r}");
         assert_eq!(r["execucoes"][0]["lado"], "compra");
@@ -5291,7 +5309,7 @@ mod testes {
         let st = estado_com(&dir);
         let (fita, meta) = backtest_sessao(&st).unwrap();
         let p = ParamsBacktest { limiar_sats: 500_000_000, latencia_ms: 0, sem_entrada_no_fim: false, ..Default::default() };
-        let tela = backtest_fita(&fita, &meta, None, &p).unwrap();
+        let tela = backtest_fita(&*fita, &meta, None, &p).unwrap();
         let cli = backtest_pasta(pasta, Some(r#"{"limiar_sats":500000000,"latencia_ms":0,"sem_entrada_no_fim":false}"#)).unwrap();
         assert_eq!(cli, tela);
         assert_eq!(cli["resumo"]["propostas"], 1);

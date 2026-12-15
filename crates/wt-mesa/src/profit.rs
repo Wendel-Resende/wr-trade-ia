@@ -56,6 +56,34 @@ pub fn falha(pasta: &str) -> Option<String> {
     std::fs::read_to_string(Path::new(pasta).join("falha.txt")).ok().filter(|s| !s.trim().is_empty())
 }
 
+/// Chave, usuário e senha no cofre do Windows. A tela grava e apaga; daqui
+/// só volta se existe, nunca o conteúdo.
+#[cfg(windows)]
+pub mod chave {
+    use serde_json::{json, Value};
+    use wt_core::connectors::profit::cofre;
+
+    pub fn situacao() -> Value {
+        let ambiente = ["PROFIT_ACTIVATION_KEY", "PROFIT_USER", "PROFIT_PASSWORD"].iter()
+            .all(|k| std::env::var_os(k).is_some());
+        json!({"guardada": cofre::existe(), "ambiente": ambiente})
+    }
+    pub use cofre::{apagar, guardar};
+}
+
+#[cfg(not(windows))]
+pub mod chave {
+    pub fn situacao() -> serde_json::Value {
+        serde_json::json!({"guardada": false, "ambiente": false})
+    }
+    pub fn guardar(_: &str, _: &str, _: &str) -> Result<(), String> {
+        Err("a ProfitDLL só roda no Windows x64".into())
+    }
+    pub fn apagar() -> Result<(), String> {
+        Ok(())
+    }
+}
+
 /// Pedido de pregão passado em andamento (um por vez).
 #[derive(Default)]
 pub struct Pregao(Mutex<Option<(Child, String)>>);
