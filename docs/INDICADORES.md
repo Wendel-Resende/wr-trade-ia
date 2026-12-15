@@ -20,7 +20,8 @@ Range); descrevem o que já aconteceu, não são previsão.
 
 **Estilo × periodicidade.** Estilo: Candlestick, Barras (OHLC) ou Linha.
 Periodicidade: 1 s a 5 min, **Renko NR** (2R, 3R, 4R, 5R, 6R, 10R, 12R, 15R,
-20R ou N livre) ou **Range** (N passos). Renko pela regra da Nelogica: corpo
+20R, 30R, 50R ou N livre; em ativo de passo muito miúdo os prontos vêm × 10,
+× 100…, ex.: 200R a 5000R no BTC) ou **Range** (N passos). Renko pela regra da Nelogica: corpo
 `N − 1` passos, novo tijolo a `N` passos do fechamento, reversão a `2N − 1`;
 com sombra (máxima e mínima negociadas). Ao lado do N aparece o tamanho do
 tijolo em preço. **No BTC o passo é 0,01 USDT**: 12R dá tijolo de 0,11 USDT e

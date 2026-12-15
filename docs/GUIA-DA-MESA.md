@@ -24,8 +24,10 @@ envia ordem real e não usa conta de corretora.
 
 ## Gráfico da parte 2 (2026-12-14)
 
-- No gráfico: botões de tempo, seletor **Renko/Range** (2R… 20R, N livre,
-  Range N passos, com o tamanho do tijolo em preço) e seletor de estilo
+- No gráfico: botões de tempo, seletor **Renko/Range**, com tamanhos
+  prontos para o ativo (2R a 50R no mini índice, 200R a 5000R no BTC) e o
+  preço de cada tijolo. O campo ao lado aceita **qualquer tamanho**: digite
+  e tecle Enter; maior = tijolos maiores. Depois, o seletor de estilo
   (Candlestick, Barras, Linha).
 - **ƒx** abre a janela de indicadores: Keltner, HiLo, TR - Volume de
   Agressão, TR - Saldo Acumulado de Agressão, Cumulative Delta

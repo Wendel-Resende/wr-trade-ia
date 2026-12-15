@@ -17,7 +17,32 @@ registrarFerramenta({ id: "candles", nome: "Gráfico", arquivo: "ferramentas/can
 // vale com qualquer periodicidade. Guardado no desktop (ajustes.grafico).
 const GRAF_PADRAO = () => ({ estilo: "candle", periodo: { tipo: "tempo" } });
 let GRAF = GRAF_PADRAO();
-const RENKO_ATALHOS = [2, 3, 4, 5, 6, 10, 12, 15, 20];
+const RENKO_ATALHOS = [2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 50];
+// Os tamanhos prontos são os do mini índice (passo de 5 pontos, perto de
+// 32.700 passos de preço). Ativo com passo muito miúdo, como o BTC a 0,01,
+// recebe os mesmos tamanhos × 10, × 100…, para o tijolo ter tamanho parecido.
+let escala_passo = 1;
+let escala_de = "";       // ativo para o qual a escala foi calculada
+function escalaDoAtivo(preco_micros, tick_micros) {
+  if (!(preco_micros > 0) || !(tick_micros > 0)) return 1;
+  return Math.pow(10, Math.max(0, Math.min(3, Math.round(Math.log10(preco_micros / tick_micros / 32700)))));
+}
+const renkoProntos = () => RENKO_ATALHOS.map(n => n * escala_passo);
+function opcoesRenko() {
+  return `<option value="">tempo</option>` +
+    renkoProntos().map(n => `<option value="r${n}">Renko ${n}R (${px(corpoRenko(n))})</option>`).join("") +
+    `<option value="r-outro">Renko: outro tamanho…</option><option value="g">Range: N passos…</option>`;
+}
+// refaz a lista uma vez por ativo, assim que houver preço
+function ajustarRenkoAoAtivo(e) {
+  const v = (((e || {}).metricas) || {}).velas || [];
+  if (!v.length || escala_de === ATIVO.simbolo) return;
+  escala_de = ATIVO.simbolo;
+  escala_passo = escalaDoAtivo(v[v.length - 1].c_micros, ATIVO.tick_micros);
+  const sr = document.getElementById("sel-renko");
+  if (sr) sr.innerHTML = opcoesRenko();
+  desenharSeletoresGrafico();
+}
 const graficoAtual = () => JSON.parse(JSON.stringify(GRAF));
 // liga o Renko e o Range no motor conforme a periodicidade escolhida
 async function aplicarGrafico(g) {
@@ -222,8 +247,10 @@ function desenharSeletoresGrafico() {
   const p = GRAF.periodo;
   const tam = document.getElementById("per-tam");
   if (tam) tam.textContent = p.tipo === "renko" ? `= ${px(corpoRenko(p.n))} ${ATIVO.cotacao}` : "";
-  if (p.tipo === "renko") { sr.value = RENKO_ATALHOS.includes(p.n) ? `r${p.n}` : "r-outro"; inp.hidden = RENKO_ATALHOS.includes(p.n); inp.value = p.n; inp.min = 2; }
-  else if (p.tipo === "range") { sr.value = "g"; inp.hidden = false; inp.value = p.passos; inp.min = 1; }
+  // o campo do tamanho fica sempre à vista no Renko e no Range
+  inp.step = escala_passo;
+  if (p.tipo === "renko") { sr.value = renkoProntos().includes(p.n) ? `r${p.n}` : "r-outro"; inp.hidden = false; inp.value = p.n; inp.min = Math.max(2, escala_passo); }
+  else if (p.tipo === "range") { sr.value = "g"; inp.hidden = false; inp.value = p.passos; inp.min = escala_passo; }
   else { sr.value = ""; inp.hidden = true; }
   const sec = document.getElementById("sec-candles");
   if (sec) sec.classList.toggle("eixo-ordem", p.tipo !== "tempo");
@@ -232,19 +259,22 @@ function desenharSeletoresGrafico() {
 document.addEventListener("DOMContentLoaded", () => {
   const se = document.getElementById("sel-estilo"), sr = document.getElementById("sel-renko"), inp = document.getElementById("inp-per-n");
   if (!se || !sr || !inp) return;
-  sr.innerHTML = `<option value="">tempo</option>` + RENKO_ATALHOS.map(n => `<option value="r${n}">${n}R</option>`).join("") +
-    `<option value="r-outro">Renko N…</option><option value="g">Range N passos…</option>`;
+  sr.innerHTML = opcoesRenko();
   se.addEventListener("change", () => aplicarGrafico(Object.assign(graficoAtual(), { estilo: se.value })));
   sr.addEventListener("change", () => {
     const v = sr.value, g = graficoAtual();
     if (!v) g.periodo = { tipo: "tempo" };
-    else if (v === "g") g.periodo = { tipo: "range", passos: GRAF.periodo.tipo === "range" ? GRAF.periodo.passos : 10 };
-    else if (v === "r-outro") g.periodo = { tipo: "renko", n: GRAF.periodo.tipo === "renko" ? GRAF.periodo.n : 12 };
+    else if (v === "g") g.periodo = { tipo: "range", passos: GRAF.periodo.tipo === "range" ? GRAF.periodo.passos : 10 * escala_passo };
+    else if (v === "r-outro") g.periodo = { tipo: "renko", n: GRAF.periodo.tipo === "renko" ? GRAF.periodo.n : 12 * escala_passo };
     else g.periodo = { tipo: "renko", n: Number(v.slice(1)) };
     aplicarGrafico(g);
+    if (v === "r-outro" || v === "g") { inp.focus(); inp.select(); } // já pronto para digitar
   });
   inp.addEventListener("change", () => {
     const n = Math.round(Number(inp.value)), g = graficoAtual();
+    
+    // valor fora do limite não desfaz o gráfico: volta ao que estava
+    if (!(n >= 1 && n <= 100000)) { desenharSeletoresGrafico(); return; }
     if (g.periodo.tipo === "renko") g.periodo.n = n; else if (g.periodo.tipo === "range") g.periodo.passos = n; else return;
     aplicarGrafico(g);
   });

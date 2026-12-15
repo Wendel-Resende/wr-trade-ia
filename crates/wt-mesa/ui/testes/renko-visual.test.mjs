@@ -18,6 +18,18 @@ test("tamanho do tijolo em preço: corpo (N − 1) passos", () => {
   assert.equal(avaliar(c, "corpoRenko(1)"), 10000, "1R vira 2R");
 });
 
+test("tamanhos prontos conforme o passo do ativo", () => {
+  const esc = (preco, tick) => avaliar(c, `escalaDoAtivo(${preco * 1e6}, ${tick * 1e6})`);
+  assert.equal(esc(163700, 5), 1, "mini índice: 2R a 50R");
+  assert.equal(esc(5500, 0.5), 1, "mini dólar");
+  assert.equal(esc(47500, 0.01), 100, "BTC: 200R a 5000R");
+  assert.equal(avaliar(c, "escalaDoAtivo(undefined, 10000)"), 1);
+  const t = carregar(ORDEM_SCRIPTS);
+  avaliar(t, `ajustarRenkoAoAtivo({ metricas: { velas: [{ c_micros: 47500e6 }] } })`);
+  assert.ok(JSON.parse(avaliar(t, "JSON.stringify(renkoProntos())")).includes(1200));
+  assert.match(avaliar(t, "opcoesRenko()"), /Renko 1200R \(11\.99\)/);
+});
+
 test("aviso quando a maioria dos tijolos é de salto", () => {
   const t = (s) => ({ salto: s });
   assert.match(avaliar(c, `avisoSaltos([t(true), t(true), t(false)].map(x => x))`.replace(/t\((true|false)\)/g, "{ salto: $1 }")), /aumente o N/);

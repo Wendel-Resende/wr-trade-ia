@@ -17,6 +17,7 @@ test("seletor acompanha Renko → Range → tempo", () => {
   const { els, c } = comElementos();
   avaliar(c, `GRAF = { estilo: "candle", periodo: { tipo: "renko", n: 5 } }; desenharSeletoresGrafico()`);
   assert.equal(els["sel-renko"].value, "r5");
+  assert.equal(els["inp-per-n"].hidden, false, "o tamanho fica sempre à vista para mudar");
   avaliar(c, `GRAF = { estilo: "candle", periodo: { tipo: "range", passos: 30 } }; desenharSeletoresGrafico()`);
   assert.equal(els["sel-renko"].value, "g");
   assert.equal(els["inp-per-n"].hidden, false, "dá para mudar os passos");
