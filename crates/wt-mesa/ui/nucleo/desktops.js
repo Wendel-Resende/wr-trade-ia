@@ -49,9 +49,25 @@ function limparAjustes(a) {
   if (typeof o.marcas === "boolean") ok.marcas = o.marcas;
   if (typeof o.calor === "boolean") ok.calor = o.calor;
   if ([1, 10, 100, 1000].includes(o.dom_passo)) ok.dom_passo = o.dom_passo;
-  if (typeof o.saldo === "boolean") ok.saldo = o.saldo;
   if (Array.isArray(o.ind)) ok.ind = copiar(o.ind);
+  // parte 2: o "saldo acumulado embaixo" virou o indicador TR - Saldo
+  // Acumulado de Agressão, escolhido na janela de indicadores
+  if (o.saldo === true && !(ok.ind || []).some(x => x && x.tipo === "saldoacum"))
+    ok.ind = (ok.ind || []).concat([{ tipo: "saldoacum", cor: "#d7e0ea" }]);
+  const g = limparGrafico(o.grafico);
+  if (g) ok.grafico = g;
   return ok;
+}
+// parte 2: estilo (candle, barras, linha) × periodicidade (tempo, Renko NR,
+// Range); inválido = null (o gráfico fica em candle no período de tempo)
+function limparGrafico(g) {
+  if (!g || typeof g !== "object" || !["candle", "barras", "linha"].includes(g.estilo)) return null;
+  const p = g.periodo || {};
+  const inteiro = (v, a, b) => Number.isInteger(v) && v >= a && v <= b;
+  if (p.tipo === "tempo") return { estilo: g.estilo, periodo: { tipo: "tempo" } };
+  if (p.tipo === "renko" && inteiro(p.n, 1, 100000)) return { estilo: g.estilo, periodo: { tipo: "renko", n: Math.max(2, p.n) } };
+  if (p.tipo === "range" && inteiro(p.passos, 1, 100000)) return { estilo: g.estilo, periodo: { tipo: "range", passos: p.passos } };
+  return null;
 }
 const mesmaGeometria = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // janelas iguais às de fábrica, com tolerância de arredondamento

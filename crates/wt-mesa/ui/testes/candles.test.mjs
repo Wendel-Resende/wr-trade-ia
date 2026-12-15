@@ -12,10 +12,11 @@ test("dividirAltura: 70% preços e 30% saldo, saldo com no mínimo 60 px", () =>
 });
 
 test("o saldo embaixo é um ajuste do desktop e não vem ligado em nenhum desktop de fábrica", () => {
-  assert.equal(avaliar(c, "limparAjustes({ saldo: true }).saldo"), true);
+  // parte 2: o saldo embaixo virou o indicador TR - Saldo Acumulado de Agressão
+  assert.equal(avaliar(c, "limparAjustes({ saldo: true }).ind[0].tipo"), "saldoacum");
   assert.equal(avaliar(c, "limparAjustes({ saldo: 'x' }).saldo"), undefined);
   // regra do usuário: o gráfico abre sem indicador; ele escolhe o que usar
-  assert.equal(avaliar(c, "DESKTOPS_FABRICA.some(d => d.ajustes.saldo === true)"), false);
+  assert.equal(avaliar(c, "DESKTOPS_FABRICA.some(d => d.ajustes.saldo === true || (d.ajustes.ind || []).length > 0)"), false);
 });
 
 test("Gráfico se registra no próprio arquivo", () => {
