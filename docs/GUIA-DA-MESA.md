@@ -28,8 +28,8 @@ envia ordem real e não usa conta de corretora.
   Range N passos, com o tamanho do tijolo em preço) e seletor de estilo
   (Candlestick, Barras, Linha).
 - **ƒx** abre a janela de indicadores: Keltner, HiLo, TR - Volume de
-  Agressão, TR - Saldo Acumulado de Agressão, TR - Cumulative Delta
-  (candles do saldo), médias, Bollinger e VWAP.
+  Agressão, TR - Saldo Acumulado de Agressão, Cumulative Delta
+  (candles do saldo), TR - Histograma de Agressão, médias, Bollinger e VWAP.
   Detalhe em `docs/INDICADORES.md`.
 - **Zoom:** roda do mouse sobre o gráfico, botões **−** e **+** ou as teclas
   `-` e `+` mostram mais ou menos barras, em qualquer periodicidade. Roda

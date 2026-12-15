@@ -35,7 +35,30 @@ test("Cumulative Delta desenha um candle por barra visível", () => {
   assert.match(r.valor, /Abr .*Máx .*Mín .*Fch /);
   assert.ok(!/NaN|undefined/.test(r.svg));
   assert.equal(avaliar(c, `painelCumDelta(novoIndicador("cumdelta"), [{ compra_sats: 1, venda_sats: 0 }], i => i, 0, 1, 100, 6)`).svg, "");
-  assert.equal(avaliar(c, `indRotulo(Object.assign(novoIndicador("cumdelta"), { modo: "barra" }))`), "TR - Cumulative Delta (em cada barra)");
+  assert.equal(avaliar(c, `indRotulo(Object.assign(novoIndicador("cumdelta"), { modo: "barra" }))`), "Cumulative Delta (em cada barra)");
+});
+
+test("Cumulative Delta: só corpo por padrão, sombra como opção", () => {
+  const c = carregar(ORDEM_SCRIPTS);
+  avaliar(c, `globalThis.__b = [{ compra_sats: 5, venda_sats: 1, saldo_qtd_sats: 4, delta_max_sats: 5, delta_min_sats: -90, desconhecido_sats: 0 }]`);
+  const faixa = (s) => JSON.parse(avaliar(c, `JSON.stringify((({ lo, hi }) => [lo, hi])(painelCumDelta(Object.assign(novoIndicador("cumdelta"), { sombra: ${s} }), __b, i => i, 0, 1, 100, 6)))`));
+  assert.equal(avaliar(c, `novoIndicador("cumdelta").sombra`), false);
+  assert.deepEqual(faixa(false), [0, 4]);
+  assert.deepEqual(faixa(true), [-90, 5]);
+});
+
+test("Histograma: colunas para cima na cor do lado e escala com o valor atual", () => {
+  const c = carregar(ORDEM_SCRIPTS);
+  avaliar(c, `COR = Object.assign({}, COR, { compra: "#00f", venda: "#f00", eixo: "#999" });
+    globalThis.__b = [[3e8, 0], [2e8, 0], [0, 4e8]].map(([compra_sats, venda_sats]) => ({ compra_sats, venda_sats, desconhecido_sats: 0 }));
+    globalThis.__r = painelHistograma(novoIndicador("histagr"), __b, i => i * 10 + 5, 0, 3, 100, 6)`);
+  const cols = [...avaliar(c, "__r.svg").matchAll(/<rect [^>]*height='([^']+)' fill='([^']+)'/g)].map(m => [Math.round(m[1]), m[2]]);
+  assert.deepEqual(cols.map(x => x[1]), ["#00f", "#00f", "#f00"]);
+  assert.ok(cols[1][0] > cols[2][0] && cols[2][0] > cols[0][0], "5 > 4 > 3");
+  assert.match(avaliar(c, "__r.valor"), /^4 .*\(venda\)/);
+  assert.match(avaliar(c, "escalaPainel(__r, 500, 60, 100)"), />4,00</);
+  assert.deepEqual(JSON.parse(avaliar(c, "JSON.stringify([qtdEscala(-10193e8), qtdEscala(3.5e8), qtdEscala(3120000)])")), ["-10,19k", "3,50", "0,0312"]);
+  assert.equal(avaliar(c, `painelHistograma(novoIndicador("histagr"), [], i => i, 0, 0, 100, 6).valor`), "—");
 });
 
 test("vários painéis dividem a altura e não cobrem o gráfico", () => {
